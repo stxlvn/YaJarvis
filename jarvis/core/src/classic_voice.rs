@@ -56,8 +56,8 @@ impl Context {
         GeminiVoice{host:&self.host,settings:&self.settings,pool:self.gemini_pool.as_deref(),proxy:self.proxy.as_deref()}
     }
 }
-/// Синтез, который умеет шептать: первый выразительнее, второй быстрее и со своим лимитом.
-pub(crate) const WHISPER_MODELS:[&str;2]=["gemini-3.8-flash-tts","gemini-3.8-flash-lite-tts"];
+/// Синтез, который умеет шептать: на Мини 2 первый отвечает за 2,5 с, второй за 4,3 с, лимиты у них разные.
+pub(crate) const WHISPER_MODELS:[&str;2]=["gemini-3.8-flash-lite-tts","gemini-3.8-flash-tts"];
 fn whisper_body(text:&str,voice:&str)->Value{
     json!({
         "contents":[{"role":"user","parts":[{"text":text,"speech_metadata":{"style":"whispering, soft and calm"}}]}],
