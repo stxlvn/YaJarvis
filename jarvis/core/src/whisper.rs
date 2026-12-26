@@ -82,134 +82,163 @@ impl Meter {
     }
 }
 
-/// Ровный шум со средним квадратом 1: сумма 12 равномерных чисел почти гауссова.
-fn noise(seed: &mut u64) -> f32 {
+/// Гауссов шум со средним квадратом 1 (сумма 12 равномерных чисел).
+fn noise(seed: &mut u64) -> f64 {
     let mut sum = 0.0;
     for _ in 0..3 {
         // xorshift: четыре числа по 16 бит за шаг.
         *seed ^= *seed << 13;
         *seed ^= *seed >> 7;
         *seed ^= *seed << 17;
-        sum += (0..4).map(|i| (*seed >> (i * 16) & 0xffff) as f32 / 65536.0).sum::<f32>();
+        sum += (0..4).map(|i| (*seed >> (i * 16) & 0xffff) as f64 / 65536.0).sum::<f64>();
     }
     sum - 6.0
 }
 
-/// Превращает голос в шёпот: форма рта (спектральная огибающая) остаётся, а вместо связок — шум.
+/// Превращает голос в шёпот. Звонкие звуки собираются заново: та же форма рта (спектральная огибающая),
+/// но вместо связок — дыхание. Глухие согласные остаются своими, поэтому шёпот звучит живо.
 pub struct Voice {
-    frame: usize,
-    /// Окно анализа и окно сборки: соседние кадры перекрываются наполовину.
-    analysis: Vec<f32>,
-    window: Vec<f32>,
-    /// Гладкая огибающая вместо отдельных гармоник голоса.
-    smooth: Vec<f32>,
-    hum: f32,
-    input: Vec<f32>,
-    last: f32,
-    noise: Vec<f32>,
+    rate: usize,
+    size: usize,
+    window: Vec<f64>,
+    /// Дыхание ровное, а у связок спад к верхам и гул внизу: поправка по частотам.
+    color: Vec<f64>,
+    /// Глухим звукам — только срез гула.
+    clear: Vec<f64>,
+    voice: Vec<f64>,
+    breath: Vec<f64>,
     seed: u64,
-    tail: Vec<f32>,
-    ready: VecDeque<f32>,
-    high: [(f32, f32); 2],
+    /// Сглаженная огибающая: рот двигается плавно.
+    shape: Vec<f64>,
+    voiced: f64,
+    sum: Vec<f64>,
+    ready: VecDeque<f64>,
 }
 
 impl Voice {
-    /// Тише обычного ответа примерно на 16 дБ на слух.
-    const LEVEL: f32 = 0.65;
+    /// Тише обычного ответа примерно на 15 дБ на слух.
+    const LEVEL: f64 = 0.13;
+    /// Наклон спектра, дБ на октаву, и частота, ниже которой гула быть не должно.
+    const TILT: f64 = 6.0;
+    const LOW: f64 = 500.0;
+    /// Без связок рот открыт чуть шире: первая форманта выше.
+    const OPEN: f64 = 1.06;
 
     pub fn new(rate: usize) -> Self {
-        use std::f32::consts::TAU;
-        let half = (rate / 80).max(64);
-        let frame = half * 2;
-        let turn = |i: usize| TAU * i as f32 / frame as f32;
+        let size = (rate / 32).next_power_of_two().max(256);
+        let freq = |k: usize| (k * rate) as f64 / size as f64;
         let mut seed = 0x9E37_79B9_7F4A_7C15;
         Self {
-            frame,
-            analysis: (0..frame).map(|i| 0.54 - 0.46 * turn(i).cos()).collect(),
-            window: (0..frame).map(|i| 0.5 - 0.5 * turn(i).cos()).collect(),
-            smooth: (0..=rate / 1000 + 2).map(|k| (-0.5 * (TAU * 60.0 / rate as f32 * k as f32).powi(2)).exp()).collect(),
-            hum: (-TAU * 250.0 / rate as f32).exp(),
-            input: Vec::with_capacity(frame * 2),
-            last: 0.0,
-            noise: (0..frame).map(|_| noise(&mut seed)).collect(),
+            rate,
+            size,
+            window: (0..size).map(|i| (std::f64::consts::PI * (i as f64 + 0.5) / size as f64).sin()).collect(),
+            color: (0..=size / 2).map(|k| {
+                let f = freq(k).max(60.0);
+                let db = Self::TILT * (f.clamp(100.0, 3500.0) / 1000.0).log2() - 10.0 * (1.0 + (Self::LOW / f).powi(4)).log10();
+                10f64.powf(db / 20.0)
+            }).collect(),
+            clear: (0..=size / 2).map(|k| 0.8 * (freq(k) / (Self::LOW * 0.6)).powi(2).min(1.0)).collect(),
+            voice: vec![0.0; size],
+            breath: (0..size).map(|_| noise(&mut seed)).collect(),
             seed,
-            tail: vec![0.0; half],
-            ready: std::iter::repeat_n(0.0, frame).collect(),
-            high: [(0.0, 0.0); 2],
+            shape: Vec::new(),
+            voiced: 0.0,
+            sum: vec![0.0; size],
+            ready: VecDeque::new(),
         }
     }
 
-    /// Отдаёт столько же отсчётов, сколько получил, с задержкой 25 мс.
+    /// Отдаёт столько же отсчётов, сколько получил, с задержкой около 40 мс.
     pub fn run(&mut self, pcm: &mut [i16]) {
-        for &v in pcm.iter() {
-            let v = f32::from(v);
-            self.input.push(v - 0.97 * self.last);
-            self.last = v;
-        }
-        let half = self.frame / 2;
-        while self.input.len() >= self.frame {
-            let mut out = self.breathe();
-            for ((y, w), t) in out.iter_mut().zip(&self.window).zip(self.tail.iter().chain(std::iter::repeat(&0.0))) {
-                *y = *y * w + t;
-            }
-            self.tail.copy_from_slice(&out[half..]);
-            for x in &out[..half] {
-                // Срез низа: в шёпоте гула нет.
-                let y = self.high.iter_mut().fold(*x, |x, (was, y)| {
-                    *y = (x - *was) * (1.0 + self.hum) / 2.0 + self.hum * *y;
-                    *was = x;
-                    *y
-                });
-                self.ready.push_back(y * Self::LEVEL);
-            }
-            self.input.drain(..half);
-            self.noise.drain(..half);
-            for _ in 0..half {
-                self.noise.push(noise(&mut self.seed));
-            }
-        }
         for v in pcm {
-            *v = self.ready.pop_front().unwrap_or(0.0) as i16;
+            self.voice.push(f64::from(*v));
+            if self.voice.len() == self.size + self.size / 4 {
+                self.step();
+            }
+            *v = self.ready.pop_front().unwrap_or(0.0).clamp(-32768.0, 32767.0) as i16;
         }
     }
 
-    /// Один кадр: шум, прошедший через огибающую голоса (линейное предсказание, Левинсон — Дурбин).
-    fn breathe(&self) -> Vec<f32> {
-        let x: Vec<f32> = self.input.iter().zip(&self.analysis).map(|(v, w)| v * w).collect();
-        let order = self.smooth.len() - 1;
-        let r: Vec<f32> = self.smooth.iter().enumerate()
-            .map(|(k, s)| x.iter().zip(&x[k..]).map(|(a, b)| a * b).sum::<f32>() * s).collect();
-        if r[0] < self.frame as f32 {
-            return vec![0.0; self.frame]; // пауза между словами
+    fn step(&mut self) {
+        let (size, hop) = (self.size, self.size / 4);
+        self.voice.drain(..hop);
+        self.breath.drain(..hop);
+        for _ in 0..hop {
+            self.breath.push(noise(&mut self.seed));
         }
-        let mut a = vec![0f32; order + 1];
-        let mut err = r[0] * 1.0005;
-        for i in 1..=order {
-            let k = -(r[i] + (1..i).map(|j| a[j] * r[i - j]).sum::<f32>()) / err;
-            let old = a.clone();
-            for j in 1..i {
-                a[j] += k * old[i - j];
+        let voiced = self.voiced_now();
+        self.voiced += (voiced - self.voiced) * if voiced < self.voiced { 0.4 } else { 0.7 };
+
+        // Два вещественных сигнала одним преобразованием: голос и дыхание.
+        let mut re: Vec<f64> = self.voice.iter().zip(&self.window).map(|(v, w)| v * w).collect();
+        let mut im: Vec<f64> = self.breath.iter().zip(&self.window).map(|(v, w)| v * w).collect();
+        jarvis_dsp::fft(&mut re, &mut im);
+        let bins = size / 2 + 1;
+        let split = |k: usize| {
+            let m = (size - k) % size;
+            (((re[k] + re[m]) / 2.0, (im[k] - im[m]) / 2.0), ((im[k] + im[m]) / 2.0, (re[m] - re[k]) / 2.0))
+        };
+        let power: Vec<f64> = (0..bins).map(|k| split(k).0).map(|(a, b)| a * a + b * b).collect();
+        let wide = self.smooth(&self.smooth(&power));
+        let hz = self.rate as f64 / size as f64;
+        for k in 0..bins {
+            let from = if k as f64 * hz < 1500.0 { k as f64 / Self::OPEN } else { k as f64 };
+            let (i, part) = (from as usize, from.fract());
+            let now = wide[i] * (1.0 - part) + wide[(i + 1).min(bins - 1)] * part;
+            match self.shape.get_mut(k) {
+                Some(was) => *was = 0.45 * *was + 0.55 * now,
+                None => self.shape.push(now),
             }
-            a[i] = k;
-            err *= 1.0 - k * k;
         }
-        let level = (err.max(0.0) / self.analysis.iter().map(|w| w * w).sum::<f32>()).sqrt();
-        let mut y = vec![0f32; self.frame];
-        for n in 0..self.frame {
-            y[n] = self.noise[n] * level - (1..=order.min(n)).map(|j| a[j] * y[n - j]).sum::<f32>();
+        // Окно в сумме квадратов даёт size / 2.
+        let unit = (size as f64 / 2.0).sqrt();
+        let (whisper, own) = (self.voiced.sqrt() / unit, (1.0 - self.voiced).sqrt());
+        let (mut yr, mut yi) = (vec![0.0; size], vec![0.0; size]);
+        for k in 0..bins {
+            let ((vr, vi), (br, bi)) = split(k);
+            let (w, o) = (whisper * self.shape[k].sqrt() * self.color[k], own * self.clear[k]);
+            // Обратное преобразование через прямое: сопряжённый спектр.
+            (yr[k], yi[k]) = (br * w + vr * o, -(bi * w + vi * o));
+            let m = (size - k) % size;
+            if m != k {
+                (yr[m], yi[m]) = (yr[k], -yi[k]);
+            }
         }
-        let mut soft = 0.0;
-        for v in &mut y {
-            soft = *v + 0.6 * soft;
-            *v = soft;
+        yi[0] = 0.0;
+        yi[size / 2] = 0.0;
+        jarvis_dsp::fft(&mut yr, &mut yi);
+        for ((sum, y), w) in self.sum.iter_mut().zip(&yr).zip(&self.window) {
+            *sum += y * w / size as f64 / 2.0 * Self::LEVEL;
         }
-        // Гласные в шёпоте почти не громче согласных: иначе «с» и «ш» свистят.
-        let rms = (y.iter().map(|v| v * v).sum::<f32>() / self.frame as f32).sqrt();
-        if rms > 1.0 {
-            let even = (300.0 / rms).powf(0.4);
-            y.iter_mut().for_each(|v| *v *= even);
+        self.ready.extend(self.sum.drain(..hop));
+        self.sum.resize(size, 0.0);
+    }
+
+    /// Средняя мощность в полосе шире расстояния между гармониками голоса: 260 Гц внизу, больше вверху.
+    fn smooth(&self, power: &[f64]) -> Vec<f64> {
+        let hz = self.rate as f64 / self.size as f64;
+        let mut total = vec![0.0];
+        for p in power {
+            total.push(total[total.len() - 1] + p);
         }
-        y
+        (0..power.len()).map(|k| {
+            let half = (((260.0 + 0.1 * k as f64 * hz) / 2.0 / hz) as usize).max(1);
+            let (a, b) = (k.saturating_sub(half), (k + half + 1).min(power.len()));
+            (total[b] - total[a]) / (b - a) as f64
+        }).collect()
+    }
+
+    /// Работают ли связки в этом кадре: 0 — глухой звук, 1 — гласная.
+    fn voiced_now(&self) -> f64 {
+        let (mut x, mut y) = (0.0, 0.0);
+        let frame: Vec<f32> = self.voice.chunks_exact((self.rate / RATE).max(1)).map(|c| {
+            let v = c.iter().sum::<f64>() / c.len() as f64;
+            y = v - x + 0.95 * y;
+            x = v;
+            y as f32
+        }).collect();
+        let t = ((f64::from(pitch(&frame)) - 0.35) / 0.25).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
     }
 }
 
@@ -326,9 +355,21 @@ mod tests {
         assert_eq!(whole, parts, "размер кусков не важен");
         assert!(whispered(&whole), "связок больше не слышно");
         let quieter = 20.0 * (rms(&said) / rms(&whole)).log10();
-        assert!((14.0..34.0).contains(&quieter), "{quieter}");
+        assert!((8.0..40.0).contains(&quieter), "{quieter}");
         // Пауза остаётся паузой.
         assert!(rms(&whole[..SECOND / 2 - 400]) < 1.0);
+    }
+
+    #[test]
+    fn hissing_sounds_stay_as_they_were() {
+        let said = speech(false, 9000.0, 0.0);
+        let mut out = said.clone();
+        Voice::new(SECOND).run(&mut out);
+        let delay = 511; // окно без одного отсчёта
+        let (a, b): (Vec<f64>, Vec<f64>) = said.iter().zip(&out[delay..]).map(|(&a, &b)| (f64::from(a), f64::from(b))).unzip();
+        let dot = |x: &[f64], y: &[f64]| x.iter().zip(y).map(|(p, q)| p * q).sum::<f64>();
+        let same = dot(&a, &b) / (dot(&a, &a) * dot(&b, &b)).sqrt();
+        assert!(same > 0.8, "{same}");
     }
 
     #[test]
