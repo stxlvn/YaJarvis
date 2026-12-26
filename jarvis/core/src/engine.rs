@@ -3308,6 +3308,30 @@ impl Engine {
             .unwrap_or_default()
     }
 
+    /// Чем шептать ответ: синтез Gemini тем же голосом. У других движков голос свой, и чужим шёпотом
+    /// он не заменяется.
+    fn whisper_synth(&self, s: &Settings, p: &Profile) -> Option<crate::hushed::Synth> {
+        if p.engine != "gemini" || p.is_classic() || crate::gemini_pool::effective_keys(&s.gemini_keys, &s.gemini_key).is_empty() {
+            return None;
+        }
+        let shared = Arc::new((self.host.clone(), s.clone(), self.gemini_pool.clone(), self.proxy.clone(), p.voice.clone(),
+            crate::gemini::voice_for_model("", &p.voice, &p.voice_fallback).to_owned()));
+        Some(Arc::new(move |text| {
+            let shared = shared.clone();
+            Box::pin(async move {
+                let (host, settings, pool, proxy, voice, spare) = &*shared;
+                let mut why = String::new();
+                for model in crate::classic_voice::WHISPER_MODELS {
+                    match crate::classic_voice::whisper(host, settings, Some(pool), Some(proxy), model, &[voice, spare], &text).await {
+                        Ok(pcm) => return Ok(pcm),
+                        Err(err) => why = err,
+                    }
+                }
+                Err(why)
+            })
+        }))
+    }
+
     /// Открыть разговор с моделью тем движком, который выбран у ассистента.
     #[allow(dead_code)]
     fn new_session(&self, s: &Settings, p: &Profile) -> Arc<dyn Session> {
@@ -4190,6 +4214,8 @@ impl Engine {
             (st.in_phrase.is_some(), st.whispered)
         };
         let mut hushed = whispered; // последнюю реплику сказали шёпотом
+        let mut whisper: Option<crate::hushed::Reply> = None; // ответ, который шепчет синтез
+        let mut said_before = (0i64, 0usize); // сколько текста этой реплики уже прозвучало
         let active_session: Arc<Mutex<Option<std::sync::Weak<dyn Session>>>> = Arc::default();
         let wake_ctx = (by_word
             && source == "слово"
@@ -4430,6 +4456,14 @@ impl Engine {
         let mut output_error = false;
         loop {
             let received = out.recv_timeout(Duration::from_millis(20));
+            let received = match (whisper.as_mut(), received) {
+                (Some(reply), Ok(pcm)) => {
+                    reply.keep(pcm);
+                    reply.next().ok_or(RecvTimeoutError::Timeout)
+                }
+                (Some(reply), Err(RecvTimeoutError::Timeout)) => reply.next().ok_or(RecvTimeoutError::Timeout),
+                (_, received) => received,
+            };
             let waiting_for_audio = matches!(&received, Err(RecvTimeoutError::Timeout));
             if x.dialog().take_stop_all() {
                 self.stop_voice("голосовая команда «стоп»");
@@ -4492,17 +4526,24 @@ impl Engine {
                         x.dialog().mute();
                         not_called_flag.store(true, Ordering::SeqCst);
                     }
+                    if whisper.is_none() && !speaking && !x.dialog().muted() && loud(&pcm) {
+                        hushed = self.whisper.lock().unwrap().whispering(hushed).unwrap_or(hushed);
+                        if hushed {
+                            log::info!("Джарвис: отвечаю шёпотом");
+                            let turn = x.dialog().spoken().0;
+                            let given = if said_before.0 == turn { said_before.1 } else { 0 };
+                            let mut reply = crate::hushed::Reply::new(&self.rt, self.whisper_synth(&s, &p), turn, given, x.dialog().is_turn_complete());
+                            reply.keep(pcm);
+                            whisper = Some(reply);
+                            self.leds.set(Mode::Thinking);
+                            continue;
+                        }
+                    }
                     if !x.dialog().muted() {
-                        let is_loud = loud(&pcm);
+                        // Шёпот и тихий голос до обычного порога громкости не дотягивают.
+                        let is_loud = if whisper.is_some() { peak(&pcm) > 60.0 } else { loud(&pcm) };
                         if !self.player.playing() && is_loud {
                             let _ = self.start_voice(&*x); // после перебивания плеер был остановлен
-                        }
-                        if is_loud && !speaking {
-                            hushed = self.whisper.lock().unwrap().whispering(hushed).unwrap_or(hushed);
-                            if hushed {
-                                log::info!("Джарвис: отвечаю шёпотом");
-                            }
-                            self.player.set_whisper(hushed);
                         }
                         // Only the subscription RTC clock emits silence while idle.
                         // Other providers can deliver a whole sentence in a burst.
@@ -4574,7 +4615,23 @@ impl Engine {
                     }
                 }
             }
+            let whispering = whisper.as_mut().is_some_and(|reply| {
+                let (turn, text) = x.dialog().spoken();
+                if turn == reply.turn() {
+                    let more = reply.text(&text, x.dialog().is_turn_complete());
+                    said_before = (turn, text.len());
+                    more || reply.busy()
+                } else {
+                    reply.busy()
+                }
+            });
+            if whispering {
+                x.dialog().touch(); // синтез работает: это не тишина
+            } else if !speaking {
+                whisper = None;
+            }
             if x.interrupted() {
+                whisper = None;
                 if speaking {
                     let muted = self.st.lock().unwrap().echo.muted(Instant::now());
                     log::info!(
@@ -4622,7 +4679,7 @@ impl Engine {
                 close(&sess);
                 return None;
             }
-            if close_after_flag.load(Ordering::SeqCst) || x.dialog().close_after_reply_requested() {
+            if !whispering && (close_after_flag.load(Ordering::SeqCst) || x.dialog().close_after_reply_requested()) {
                 let armed = *close_armed_at.get_or_insert_with(Instant::now);
                 let wait = if x.dialog().is_turn_complete() {
                     Duration::from_millis(300)
@@ -4699,7 +4756,7 @@ impl Engine {
             if session_stuck_silent(
                 by_word,
                 answered,
-                speaking,
+                speaking || whispering,
                 x.dialog().delegations(),
                 x.dialog().user_turns(),
                 ready_at.elapsed(),
@@ -4743,7 +4800,7 @@ impl Engine {
                     lasts: began.elapsed(),
                     in_phrase,
                     moved_on: turn.user_turns > 1,
-                    acting: speaking || x.dialog().acted() || x.dialog().delegations() > 0,
+                    acting: speaking || whispering || x.dialog().acted() || x.dialog().delegations() > 0,
                 };
                 if talk_is_over(&phrase) {
                     not_called_flag.store(true, Ordering::SeqCst);
@@ -4951,10 +5008,10 @@ impl Engine {
             }
             // Gemini and Classic signal turn completion. Some other engines only supply audio.
             let reply_finished = reply_complete || (p.engine != "gemini" && !p.is_classic());
-            let single_reply_finished = p.single_reply && reply_finished && waiting_for_audio && !speaking && !working
+            let single_reply_finished = p.single_reply && reply_finished && waiting_for_audio && !speaking && !whispering && !working
                 && !x.dialog().awaiting_tool_reply()
                 && single_reply_drained(reply_complete, last_voice.map(|at| at.elapsed()));
-            if single_reply_finished || (!speaking && x.dialog().idle(idle)) {
+            if single_reply_finished || (!speaking && !whispering && x.dialog().idle(idle)) {
                 self.player.finish(Duration::from_secs(3));
                 // Older external players use this log line as their release signal.
                 if !self.player.wait_released(Duration::from_millis(1500)) || self.player.playing() {
