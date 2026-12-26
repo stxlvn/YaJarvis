@@ -297,6 +297,35 @@ fn main() {
         return;
     }
     sounds::system::init(&f.data);
+    // проверка шёпота без запуска Джарвиса: jarvis whisper-check -data /data/opt/jarvisd "текст" папка
+    if std::env::args().nth(1).as_deref() == Some("whisper-check") {
+        let store = settings::Store::open(f.data.join("settings.json")).expect("настройки").get();
+        let args: Vec<String> = std::env::args().skip(2).filter(|a| !a.starts_with('-') && std::path::Path::new(a) != f.data).collect();
+        let (text, dir) = (args[0].clone(), std::path::PathBuf::from(&args[1]));
+        let host = plugins::Host::new(dir.clone(), plugins::Hooks {
+            request: Box::new(|_, _, _| Box::pin(async { Ok(serde_json::json!({})) })), // сеть напрямую
+            ..Default::default()
+        });
+        let p = store.active_profile();
+        let spare = gemini::voice_for_model("", &p.voice, &p.voice_fallback).to_owned();
+        println!("движок {}, голос {}, запасной {}", p.engine, p.voice, spare);
+        tokio::runtime::Runtime::new().expect("tokio").block_on(async {
+        for model in classic_voice::WHISPER_MODELS {
+            for voice in [p.voice.as_str(), spare.as_str()] {
+                let t = std::time::Instant::now();
+                match classic_voice::whisper(&host, &store, None, None, model, &[voice], &text).await {
+                    Ok(pcm) => {
+                        println!("{model} {voice}: {:.2} с на {:.1} с звука", t.elapsed().as_secs_f64(), pcm.len() as f64 / 24000.0);
+                        let bytes: Vec<u8> = pcm.iter().flat_map(|v| v.to_le_bytes()).collect();
+                        std::fs::write(dir.join(format!("{model}-{voice}.pcm")), bytes).expect("запись");
+                    }
+                    Err(e) => println!("{model} {voice}: {:.2} с, ошибка: {}", t.elapsed().as_secs_f64(), e.chars().take(300).collect::<String>()),
+                }
+            }
+        }
+        });
+        return;
+    }
     // проверка слова на колонке без микрофона: jarvis wake-check -data /data/opt/jarvisd файл.wav…
     if std::env::args().nth(1).as_deref() == Some("wake-check") {
         let store = settings::Store::open(f.data.join("settings.json")).expect("настройки");
