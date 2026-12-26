@@ -25,6 +25,7 @@ mod music;
 mod multiroom;
 mod acoustics;
 mod addressed;
+mod whisper;
 mod engine;
 mod fallback;
 mod fastcmd;
