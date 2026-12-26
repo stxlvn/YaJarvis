@@ -1726,7 +1726,7 @@ impl Engine {
                 let bnr_wake = !e.data.join("no-bnr-wake").exists();
                 let mut det_bnr: Option<crate::wake::Detector> = None;
                 let mut wake_trace = crate::wake::WakeTrace::default();
-                let mut whisper_miss = crate::whisper::Miss::default();
+                let mut whispered_name = crate::whisper::Name::default();
                 let mut reported_input = false;
                 if e.mic.is_muted() {
                     log::info!("слово активации: при запуске микрофон выключен");
@@ -1962,6 +1962,19 @@ impl Engine {
                         }
                         (hit, _) => hit,
                     };
+                    // Шёпотом то же имя звучит для модели слова непривычно: у шёпота порог ниже.
+                    let mut hit = hit;
+                    if ready && enabled && !mic_muted && !busy && live.is_none() && !e.music_playing() {
+                        let now = Instant::now();
+                        let prob = det.default_prob().max(bnr.and_then(|_| det_bnr.as_ref()).map_or(0.0, |d| d.default_prob()));
+                        let whispered = || crate::whisper::whispered(e.st.lock().unwrap().ring.make_contiguous());
+                        if hit.is_none() && whispered_name.heard(now, prob) && whispered() {
+                            hit = det.default_hit(prob);
+                        }
+                        if let Some(best) = whispered_name.missed(now, prob, hit.is_some()) && whispered() {
+                            log::info!("слово активации: похоже на имя шёпотом, уверенность {best:.2} ниже порога");
+                        }
+                    }
                     if hit.is_some()
                         && let Some(d) = det_bnr.as_mut()
                     {
@@ -1981,13 +1994,6 @@ impl Engine {
                     e.listener.last_prob.store(prob.to_bits(), Ordering::Relaxed);
                     let secondary = bnr.and_then(|_| det_bnr.as_ref()).map_or(0.0, |d| d.last_prob());
                     e.listener.secondary_prob.store(secondary.to_bits(), Ordering::Relaxed);
-                    if ready && enabled && !mic_muted && !busy && live.is_none()
-                        && let Some(best) = whisper_miss.observe(Instant::now(), prob.max(secondary), hit.is_some())
-                        && !e.music_playing()
-                        && crate::whisper::whispered(e.st.lock().unwrap().ring.make_contiguous())
-                    {
-                        log::info!("слово активации: похоже на имя шёпотом, уверенность {best:.2} ниже порога");
-                    }
                     if training_enabled {
                         let collect = e.store.train_mode() && e.listener.is_default_phrase();
                         let background = if e.training_active.load(Ordering::Relaxed) {
@@ -4492,8 +4498,11 @@ impl Engine {
                             let _ = self.start_voice(&*x); // после перебивания плеер был остановлен
                         }
                         if is_loud && !speaking {
-                            hushed = self.whisper.lock().unwrap().whispering().unwrap_or(hushed);
-                            self.player.set_boost(x.out_boost() * if hushed { crate::whisper::GAIN } else { 1.0 });
+                            hushed = self.whisper.lock().unwrap().whispering(hushed).unwrap_or(hushed);
+                            if hushed {
+                                log::info!("Джарвис: отвечаю шёпотом");
+                            }
+                            self.player.set_whisper(hushed);
                         }
                         // Only the subscription RTC clock emits silence while idle.
                         // Other providers can deliver a whole sentence in a burst.

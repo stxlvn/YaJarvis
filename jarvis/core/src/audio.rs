@@ -390,6 +390,8 @@ struct Playing {
     up: Option<Upsampler>,
     boost: f64,
     direct: bool,
+    /// Отвечаем шёпотом: голос превращается в него перед самым динамиком.
+    whisper: Option<crate::whisper::Voice>,
     /// Голос идёт мимо Master (музыка Алисы приглушена): сами умножаем на прежний уровень Master.
     bypass_gain: Option<f32>,
     shaped: Vec<i16>,
@@ -608,6 +610,7 @@ impl Player {
             up,
             boost: 1.0,
             direct: false,
+            whisper: None,
             bypass_gain: bypass.map(|(g, _)| g as f32),
             shaped: Vec::new(),
             up_buf: Vec::new(),
@@ -624,6 +627,15 @@ impl Player {
     pub fn set_boost(&self, b: f64) {
         if let Some(p) = self.cur.lock().unwrap().as_mut() {
             p.boost = b;
+        }
+    }
+
+    /// Дальше голос звучит шёпотом (или снова обычно).
+    pub fn set_whisper(&self, on: bool) {
+        if let Some(p) = self.cur.lock().unwrap().as_mut()
+            && p.whisper.is_some() != on
+        {
+            p.whisper = on.then(|| crate::whisper::Voice::new(p.in_rate));
         }
     }
 
@@ -657,6 +669,10 @@ impl Player {
             for &s in pcm {
                 p.shaped.push(p.lim.next_f32(s as f32 * g));
             }
+        }
+        // После ограничителя: до него тише сделать нельзя, он поднял бы громкость обратно.
+        if let Some(whisper) = p.whisper.as_mut() {
+            whisper.run(&mut p.shaped);
         }
         if let Some(bg) = p.bypass_gain {
             for s in p.shaped.iter_mut() {
