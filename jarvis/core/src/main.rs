@@ -391,8 +391,13 @@ fn main() {
             tool("get_weather", "Погода сейчас и прогноз для города.", json!({"day":{"type":"string"},"city":{"type":"string"}})),
             tool("city_buses", "Ближайшие городские автобусы между остановками, время отправления.", json!({"from":{"type":"string"},"to":{"type":"string"}})),
             tool("play_music", "Включить музыку по запросу.", json!({"query":{"type":"string"}})),
+            tool("not_for_me", if variant.contains("старые") { "Промолчать и закончить: твоё имя прозвучало, но обращались не к тебе. Вызывай только на первую фразу разговора, если люди говорят между собой о тебе, о колонке или о персонаже с таким же именем. Не вызывай, если в фразе есть просьба или вопрос к тебе. Перед вызовом и после него ничего не говори." }
+                else { "Промолчать и закончить: говорят не с тобой. На первую фразу вызывай, если люди говорят между собой о тебе, о колонке или о персонаже с таким же именем. Дальше в разговоре — если люди вернулись к своей беседе, говорят по телефону или слышен телевизор. Не вызывай, если в фразе есть просьба или вопрос к тебе. Перед вызовом и после него ничего не говори." }, json!({})),
         ];
-        let mut text = "Ты Джарвис, голосовой ассистент в умной колонке. Говоришь по-русски, живо и коротко.".to_owned() + rules::SPEAKER_CONTENT_RULES + rules::SPEAKER_WAIT_RULES + &rules::identity("Джарвис") + &rules::addressing("Джарвис") + rules::WHISPER_RULES;
+        let phrase = "Джарвис";
+        let addressing = if variant.contains("старые") { format!("\n\nКолонка включается, когда слышит имя «{phrase}», даже если его просто упомянули. По первой фразе и интонации пойми, к тебе ли обращаются. Если люди говорят между собой о тебе, о колонке или о персонаже с таким именем («{phrase} вчера не понял», «смотрели кино, там {phrase}»), не отвечай и не вмешивайся: молча вызови инструмент not_for_me, а если его нет, просто промолчи. Если тебя позвали, спросили или попросили, отвечай как обычно, даже когда имя стоит в середине или в конце фразы («включи свет, {phrase}»). Сомневаешься, а в фразе есть просьба или вопрос к тебе — отвечай. Слова до имени бывают хвостом чужого разговора: не выполняй их, если просьба к тебе звучит после имени.") } else { rules::addressing(phrase)
+            + if variant.contains("посреди") { rules::MENTIONED } else if variant.contains("послышалось") { rules::MISHEARD } else { "" } };
+        let mut text = store.prompt_text(&p.prompt) + rules::SPEAKER_CONTENT_RULES + rules::SPEAKER_WAIT_RULES + &rules::identity(phrase) + &addressing + rules::WHISPER_RULES;
         if variant.contains("молча") {
             text += "\n\nПеред вызовом инструмента ничего не говори: сначала вызови его молча, а говори, только когда пришёл результат.";
         }
@@ -408,7 +413,7 @@ fn main() {
                 let send = |event: Value| { let (provider, id) = (provider.clone(), id.clone()); async move { provider.request("live.send", json!({"id":id,"event":event}), Duration::from_secs(5)).await } };
                 if let Err(e) = send(setup.clone()).await { println!("{variant}: настройки не ушли: {e}"); return; }
                 let mut pcm = question.clone();
-                pcm.resize(pcm.len() + 32_000 * 20, 0);
+                pcm.resize(pcm.len() + 32_000 * 12, 0);
                 let mut frames = pcm.chunks(1280);
                 let asked = question.len() as f64 / 32_000.0;
                 let (mut t0, mut started, mut out, mut answer_at, mut last) = (Instant::now(), false, Vec::<u8>::new(), None::<(Instant, Value)>, Instant::now());
@@ -417,11 +422,11 @@ fn main() {
                 let mut done = 0;
                 loop {
                     let at = |t0: Instant| t0.elapsed().as_secs_f64() - asked;
-                    if last.elapsed() > Duration::from_secs(14) || at(t0) > 18.0 { break; }
+                    if at(t0) > 11.0 { break; }
                     if let Some((when, call)) = answer_at.clone() && Instant::now() >= when {
                         answer_at = None;
                         println!("  {:6.2}  -> ответ инструмента", at(t0));
-                        let result = if call["name"] == "play_music" { "Включил (Яндекс Музыка): Кино — Группа крови" } else { "Завтра в Москве облачно, минус пять, небольшой снег. Ближайший автобус 122 в 14:35, следующий в 14:50." };
+                        let result = if call["name"] == "not_for_me" { "Разговор закрыт. Молчи." } else if call["name"] == "play_music" { "Включил (Яндекс Музыка): Кино — Группа крови" } else { "Завтра в Москве облачно, минус пять, небольшой снег. Ближайший автобус 122 в 14:35, следующий в 14:50." };
                         let mut reply = json!({"id":call["id"],"name":call["name"],"response":{"result":result}});
                         for how in ["WHEN_IDLE", "INTERRUPT", "SILENT"] { if variant.contains(how) { reply["scheduling"] = json!(how); } }
                         let _ = send(json!({"toolResponse":{"functionResponses":[reply]}})).await;
@@ -450,7 +455,7 @@ fn main() {
                                 answer_at = Some((Instant::now() + Duration::from_millis(variant.split('=').nth(1).and_then(|v| v.split(' ').next()?.parse().ok()).unwrap_or(1500)), call.clone()));
                             }
                             for (k, v) in event.as_object().into_iter().flatten() { if !["serverContent", "toolCall", "usageMetadata", "sessionResumptionUpdate"].contains(&k.as_str()) { println!("  {:6.2}  {k}: {}", at(t0), v.to_string().chars().take(200).collect::<String>()); } }
-                            if done > 0 && last.elapsed() > Duration::from_secs(3) { break; }
+                            let _ = done;
                         }
                     }
                 }
