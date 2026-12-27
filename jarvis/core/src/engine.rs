@@ -3084,7 +3084,9 @@ impl Engine {
         let by_word = matches!(source, "слово" | "алиса" | "яндекс");
         // Музыка из колонки звучит без пауз и сошла бы за речь.
         if by_word && !self.music_playing() {
-            self.st.lock().unwrap().in_phrase = crate::addressed::phrase_before(&clip);
+            let before = crate::addressed::phrase_before(&clip);
+            if before.is_some() { log::info!("отклик не звучит: имя прозвучало посреди фразы"); }
+            self.st.lock().unwrap().in_phrase = before;
         }
         let name = self.ear.lock().unwrap().wake(by_word);
         if let Some(name) = name {
