@@ -688,7 +688,8 @@ impl Classic {
             }
         }
         let parts=if provider=="gemini"{vec![text.to_owned()]}else{crate::speech_parts::split(text)};
-        let (asked,played)=(AtomicU64::new(0),AtomicU64::new(0));
+        // Ответ считается звучащим и между частями: перебить его можно в любой момент.
+        let (asked,sounding)=(AtomicU64::new(0),std::sync::OnceLock::new());
         crate::speech_parts::speak(parts,|part|{
             let start=asked.fetch_add(1,Ordering::SeqCst)==0;
             async move{
@@ -698,10 +699,11 @@ impl Classic {
                 sound
             }
         },|samples|{
-            if played.fetch_add(1,Ordering::SeqCst)==0{
+            sounding.get_or_init(||{
                 crate::lat::mark("TTS: синтез готов, отдаю в плеер");
                 if let Some((model,why))=&refused{stream_refused(model,why);}
-            }
+                Sounding::new(&self.sounding)
+            });
             self.play_samples(samples,generation)
         }).await
     }
@@ -715,9 +717,9 @@ impl Classic {
     /// Отдавать в плеер куски, пока запрос `make` их присылает. Ответ перебили — запрос отменяется.
     async fn play_stream(&self,make:impl Future<Output=Result<Result<(),String>,String>>,pieces:&mut mpsc::UnboundedReceiver<Vec<i16>>,generation:u64)->Result<(),String>{
         let play=async{
-            let mut first=true;
+            let mut sounding=None;
             while let Some(pcm)=pieces.recv().await{
-                if std::mem::take(&mut first){crate::lat::mark("TTS: первый звук, отдаю в плеер");}
+                sounding.get_or_insert_with(||{crate::lat::mark("TTS: первый звук, отдаю в плеер");Sounding::new(&self.sounding)});
                 if !matches!(self.play_samples(pcm,generation).await,Ok(Some(_))){return Err(None);}
             }
             Ok(())
@@ -766,7 +768,6 @@ impl Classic {
     }
     /// Отдать звук в плеер. `None` — ответ перебили или разговор закрыт.
     async fn play_samples(&self,samples:Vec<i16>,generation:u64)->Result<Option<Duration>,String>{
-        let _sounding=Sounding::new(&self.sounding);
         for chunk in samples.chunks(1200){
             let mut pcm=chunk.to_vec();
             loop {
@@ -1010,6 +1011,7 @@ pub(crate) fn wav(pcm:&[i16])->Vec<u8>{
         sess.speak(&ctx,&text,0).await.unwrap();
         let mut heard=vec![];while let Ok(pcm)=rx.try_recv(){heard.extend(pcm);}
         assert_eq!(heard,[vec![1i16;2400],vec![2;2400]].concat(),"две части по порядку");
+        assert!(!sess.sounding.load(Ordering::SeqCst),"ответ кончился");
         assert!(sess.last_failure().is_none(),"конец не озвучен, но разговор продолжается");
         // Начало не озвучилось совсем — это сбой, как и раньше.
         assert!(sess.speak(&ctx,"Привет.",0).await.is_err());
@@ -1028,14 +1030,17 @@ pub(crate) fn wav(pcm:&[i16])->Vec<u8>{
         let ms=Duration::from_millis;
         // Первый кусок слышно, пока остальное ещё готовится; обрыв в середине ответ не повторяет.
         let (sound,mut pieces)=mpsc::unbounded_channel();
+        let sess=&sess;
         let make=async move{
             sound.send(vec![1i16;10]).unwrap();tokio::time::sleep(ms(200)).await;
             assert_eq!(rx.try_recv().unwrap(),vec![1;10],"первый кусок не ждёт второго");
+            assert!(sess.sounding.load(Ordering::SeqCst),"между кусками ответ тоже звучит");
             sound.send(vec![2;10]).unwrap();drop(sound);tokio::time::sleep(ms(50)).await;
             assert_eq!(rx.try_recv().unwrap(),vec![2;10]);
             Ok(Err("оборвалось".to_owned()))
         };
         assert_eq!(sess.play_stream(make,&mut pieces,0).await,Ok(()));
+        assert!(!sess.sounding.load(Ordering::SeqCst),"ответ кончился");
         // Ничего не прозвучало: ошибка, ответ можно попросить целиком.
         let (sound,mut pieces)=mpsc::unbounded_channel();
         assert_eq!(sess.play_stream(async move{let _sound=sound;Err("404".to_owned())},&mut pieces,0).await,Err("404".into()));
