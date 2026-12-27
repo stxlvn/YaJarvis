@@ -1978,8 +1978,11 @@ impl Engine {
                     let mut hit = hit;
                     if ready && enabled && !mic_muted && !busy && live.is_none() && !e.music_playing() {
                         let now = Instant::now();
-                        let prob = det.default_prob().max(bnr.and_then(|_| det_bnr.as_ref()).map_or(0.0, |d| d.default_prob()));
-                        let quiet = !raw_alsa.unwrap_or(false) && e.ear.lock().unwrap().quiet_room();
+                        let second = bnr.and_then(|_| det_bnr.as_ref()).map_or(0.0, |d| d.default_prob());
+                        // На Станции 2 и в резервном режиме второй канал — уже усиленный микрофон, третий не нужен.
+                        let raw_alsa = raw_alsa.unwrap_or(false);
+                        let prob = if raw_alsa { crate::whisper::Name::sure(det.default_prob(), second) } else { det.default_prob().max(second) };
+                        let quiet = !raw_alsa && e.ear.lock().unwrap().quiet_room();
                         let prob = match multi.as_deref().filter(|_| quiet) {
                             Some(m) => {
                                 let (det, lift) = far.get_or_insert_with(|| (crate::wake::load_detector(&e.data, &e.store, training_enabled), Default::default()));

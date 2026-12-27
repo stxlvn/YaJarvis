@@ -318,6 +318,8 @@ mod tests {
         assert!(!name.heard(t, 0.17));
         assert!(name.heard(t, 0.26));
         assert!(!name.heard(t + ms(50), 0.6), "запись проверяем не на каждом кадре");
+        assert!(!Name::default().heard(t, Name::sure(0.1, 0.45)), "в усиленном канале порог выше");
+        assert!(Name::default().heard(t, Name::sure(0.1, 0.55)));
         assert!(name.heard(t + ms(100), 0.6));
     }
 
