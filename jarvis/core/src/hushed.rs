@@ -2,8 +2,16 @@
 //! голос модели не играет, а её слова по предложениям шепчет синтез. Не ответил — играет сам
 //! голос модели, только совсем тихо.
 use std::{collections::VecDeque, future::Future, pin::Pin, sync::{Arc, mpsc}, time::{Duration, Instant}};
+use tokio::sync::mpsc::UnboundedSender;
 
-pub type Synth = Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<Vec<i16>, String>> + Send>> + Send + Sync>;
+/// Озвучить текст: звук уходит кусками, пока фраза ещё готовится.
+pub type Synth = Arc<dyn Fn(String, UnboundedSender<Vec<i16>>) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync>;
+
+enum Piece {
+    Sound(Vec<i16>),
+    /// Озвучено столько отданных кусков текста.
+    End(usize, Result<(), String>),
+}
 
 /// Дольше начала шёпота не ждём: человек решит, что его не услышали.
 const FIRST: Duration = Duration::from_secs(7);
@@ -17,6 +25,8 @@ const QUIET: f64 = 0.08;
 /// Короче не отдаём отдельно: каждый кусок — запрос с лимитом, а обрывки звучат рублено.
 const PHRASE: usize = 24;
 const PIECE: usize = 400;
+/// Начало ответа отдаём уже по запятой, если набралось столько: иначе тишина тянется на всё предложение.
+const CLAUSE: usize = 36;
 
 /// Сколько байт в начале `text` — законченные предложения.
 fn sentences(text: &str) -> usize {
@@ -32,13 +42,47 @@ fn sentences(text: &str) -> usize {
     end
 }
 
-/// Ровная громкость для любого голоса: синтез шепчет то громче, то тише.
-fn even(pcm: &mut [i16], level: f64) {
-    let frames: Vec<f64> = pcm.chunks(480).map(|f| f.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() / f.len() as f64).collect();
-    let loudest = frames.iter().copied().fold(0.0, f64::max);
-    let said: Vec<f64> = frames.into_iter().filter(|&p| p > loudest * 0.01).collect();
-    if loudest > 0.0 {
-        scale(pcm, level / (said.iter().sum::<f64>() / said.len() as f64).sqrt());
+/// Сколько байт в начале `text` можно озвучить, не дожидаясь конца предложения.
+fn clause(text: &str) -> usize {
+    text.char_indices().enumerate()
+        .find(|&(n, (i, c))| n >= CLAUSE && matches!(c, ',' | ';' | ':' | '—') && text[i + c.len_utf8()..].starts_with(' '))
+        .map_or(0, |(_, (i, c))| i + c.len_utf8())
+}
+
+/// Ровная громкость для любого голоса: синтез шепчет то громче, то тише. Звук приходит кусками, поэтому
+/// меряем по всему, что уже слышали, а начало чуть придерживаем.
+#[derive(Default)]
+struct Even {
+    held: Vec<i16>,
+    frames: Vec<f64>,
+    gain: Option<f64>,
+}
+
+impl Even {
+    /// Тише этого в записи ещё не речь.
+    const SILENCE: f64 = 40.0 * 40.0;
+
+    fn target(&self, level: f64) -> Option<f64> {
+        let loudest = self.frames.iter().copied().fold(0.0, f64::max);
+        let said: Vec<f64> = self.frames.iter().copied().filter(|&p| p > Self::SILENCE && p > loudest * 0.01).collect();
+        // Четверть секунды речи: по одному звуку «с» громкость не понять.
+        (said.len() >= 12).then(|| level / (said.iter().sum::<f64>() / said.len() as f64).sqrt())
+    }
+
+    fn feed(&mut self, pcm: Vec<i16>, level: f64) -> Option<Vec<i16>> {
+        self.frames.extend(pcm.chunks(480).map(|f| f.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() / f.len() as f64));
+        self.held.extend(pcm);
+        let target = self.target(level)?;
+        let gain = self.gain.map_or(target, |gain| gain + (target - gain) * 0.2);
+        self.gain = Some(gain);
+        self.flush()
+    }
+
+    /// Фраза кончилась: играем и то, что придержали.
+    fn flush(&mut self) -> Option<Vec<i16>> {
+        let mut pcm = std::mem::take(&mut self.held);
+        scale(&mut pcm, self.gain.unwrap_or(1.0));
+        (!pcm.is_empty()).then_some(pcm)
     }
 }
 
@@ -51,7 +95,8 @@ pub struct Reply {
     turn: i64,
     given: usize,
     texts: tokio::sync::mpsc::UnboundedSender<String>,
-    sounds: mpsc::Receiver<(usize, Result<Vec<i16>, String>)>,
+    sounds: mpsc::Receiver<Piece>,
+    even: Even,
     /// Отдано синтезу и ещё не озвучено, предложений.
     waiting: usize,
     queue: VecDeque<Vec<i16>>,
@@ -93,13 +138,24 @@ impl Reply {
                     text = text + " " + &more;
                     count += 1;
                 }
-                if out.send((count, synth(text).await)).is_err() {
+                let (sound, mut pieces) = tokio::sync::mpsc::unbounded_channel();
+                let work = async {
+                    let result = synth(text, sound).await;
+                    Piece::End(count, result)
+                };
+                let play = async {
+                    while let Some(pcm) = pieces.recv().await {
+                        let _ = out.send(Piece::Sound(pcm));
+                    }
+                };
+                let (end, ()) = tokio::join!(work, play);
+                if out.send(end).is_err() {
                     return;
                 }
             }
         });
         Self {
-            turn, given, texts, sounds, waiting: 0, queue: VecDeque::new(), original: vec![],
+            turn, given, texts, sounds, even: Even::default(), waiting: 0, queue: VecDeque::new(), original: vec![],
             started: Instant::now(), stale, seen: given, grown: Instant::now(), asked: false, played: false, quiet, loud, task,
         }
     }
@@ -126,10 +182,17 @@ impl Reply {
 
     fn give(&mut self, all: &str, done: bool) {
         let Some(rest) = all.get(self.given..) else { return };
-        let end = if done { rest.len() } else { sentences(rest) };
+        let end = match sentences(rest) {
+            _ if done => rest.len(),
+            0 if !self.asked => clause(rest),
+            end => end,
+        };
         let piece = rest[..end].replace(['<', '>'], " ");
         self.given += end;
         if !self.quiet && piece.chars().any(char::is_alphanumeric) && self.texts.send(piece.trim().to_owned()).is_ok() {
+            if !self.asked {
+                log::info!("шёпот: первые слова ({}) через {:.2} с", piece.trim().chars().count(), self.started.elapsed().as_secs_f64());
+            }
             self.waiting += 1;
             self.asked = true;
         }
@@ -147,23 +210,25 @@ impl Reply {
 
     /// Что играть сейчас.
     pub fn next(&mut self) -> Option<Vec<i16>> {
-        while let Ok((count, sound)) = self.sounds.try_recv() {
-            self.waiting = self.waiting.saturating_sub(count);
-            match sound {
-                Ok(mut pcm) if !self.quiet => {
-                    if !self.played {
-                        log::info!("шёпот: первый звук синтеза через {:.2} с", self.started.elapsed().as_secs_f64());
+        while let Ok(piece) = self.sounds.try_recv() {
+            let sound = match piece {
+                Piece::Sound(pcm) => self.even.feed(pcm, LEVEL * self.loud),
+                Piece::End(count, result) => {
+                    self.waiting = self.waiting.saturating_sub(count);
+                    if let Err(why) = result {
+                        log::warn!("шёпот: синтез не ответил ({why}){}", if self.played { "" } else { " — отвечаю тихим голосом" });
+                        self.fall_back();
                     }
-                    self.played = true;
-                    self.original = vec![];
-                    even(&mut pcm, LEVEL * self.loud);
-                    self.queue.extend(pcm.chunks(960).map(<[i16]>::to_vec));
+                    self.even.flush()
                 }
-                Ok(_) => {}
-                Err(why) => {
-                    log::warn!("шёпот: синтез не ответил ({why}){}", if self.played { "" } else { " — отвечаю тихим голосом" });
-                    self.fall_back();
+            };
+            if let Some(pcm) = sound.filter(|_| !self.quiet) {
+                if !self.played {
+                    log::info!("шёпот: первый звук через {:.2} с", self.started.elapsed().as_secs_f64());
                 }
+                self.played = true;
+                self.original = vec![];
+                self.queue.extend(pcm.chunks(960).map(<[i16]>::to_vec));
             }
         }
         if self.waiting > 0 && !self.played && !self.quiet && self.started.elapsed() >= FIRST {
@@ -202,10 +267,14 @@ mod tests {
     /// Синтез, который запоминает запросы и отвечает звуком длиной с текст; «сбой» не озвучивает.
     fn synth(asked: &Arc<Mutex<Vec<String>>>) -> Option<Synth> {
         let asked = asked.clone();
-        Some(Arc::new(move |text: String| {
+        Some(Arc::new(move |text: String, sound: UnboundedSender<Vec<i16>>| {
             asked.lock().unwrap().push(text.clone());
             Box::pin(async move {
-                if text.contains("сбой") { Err("лимит".into()) } else { Ok([3000i16, -3000].repeat(text.chars().count() * 50)) }
+                if text.contains("сбой") { return Err("лимит".into()); }
+                for pcm in [3000i16, -3000].repeat(text.chars().count() * 200).chunks(1000) {
+                    let _ = sound.send(pcm.to_vec());
+                }
+                Ok(())
             })
         }))
     }
@@ -245,6 +314,54 @@ mod tests {
         reply.text("Секунду. Завтра минус пять, к вечеру снег. Одевайся <тепло>.", true);
         assert!(!reply.busy(), "договорили и больше ничего не ждём");
         assert_eq!(*asked.lock().unwrap(), ["Завтра минус пять, к вечеру снег.", "Одевайся  тепло ."]);
+    }
+
+    #[test]
+    fn the_first_words_do_not_wait_for_the_whole_sentence() {
+        let text = "Завтра в Москве весь день облачно, около минус пяти градусов, к вечеру пойдёт снег";
+        assert_eq!(&text[..clause(text)], "Завтра в Москве весь день облачно, около минус пяти градусов,");
+        assert_eq!(clause("Да, конечно, сейчас"), 0, "обрывки звучат рублено");
+        assert_eq!(clause("Температура воздуха на улице сейчас минус 2,5 градуса"), 0);
+    }
+
+    #[tokio::test]
+    async fn sound_plays_while_the_phrase_is_still_being_made() {
+        let (go, wait) = tokio::sync::oneshot::channel::<()>();
+        let wait = Arc::new(Mutex::new(Some(wait)));
+        let synth: Synth = Arc::new(move |_, sound| {
+            let wait = wait.lock().unwrap().take().unwrap();
+            Box::pin(async move {
+                let _ = sound.send([1000i16, -1000].repeat(6000));
+                let _ = wait.await;
+                let _ = sound.send([1000i16, -1000].repeat(6000));
+                Ok(())
+            })
+        });
+        let mut reply = Reply::new(&tokio::runtime::Handle::current(), Some(synth), 1, 0, false, 1.0);
+        reply.text("Завтра минус пять.", true);
+        let (mut early, t) = (0, Instant::now());
+        while early < 12_000 && t.elapsed() < Duration::from_secs(2) {
+            match reply.next() { Some(pcm) => early += pcm.len(), None => tokio::time::sleep(Duration::from_millis(5)).await }
+        }
+        assert_eq!(early, 12_000, "начало слышно до конца синтеза");
+        assert!(reply.busy());
+        go.send(()).unwrap();
+        assert_eq!(drain(&mut reply).await.len(), 12_000);
+    }
+
+    #[test]
+    fn loudness_is_even_from_the_first_piece() {
+        for amp in [300i16, 6000] {
+            let mut even = Even::default();
+            assert!(even.feed(vec![2; 4800], LEVEL).is_none(), "тишину в начале до уровня речи не тянем");
+            let mut out = vec![];
+            for pcm in [amp, -amp].repeat(12_000).chunks(700) {
+                out.extend(even.feed(pcm.to_vec(), LEVEL).unwrap_or_default());
+            }
+            assert_eq!(out.len(), 4800 + 24_000);
+            assert!((rms(&out[4800..]) - LEVEL).abs() < 8.0, "{}", rms(&out[4800..]));
+            assert!(rms(&out[..4800]) < 3.0);
+        }
     }
 
     #[tokio::test]

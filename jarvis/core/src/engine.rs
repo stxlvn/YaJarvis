@@ -3347,14 +3347,14 @@ impl Engine {
         }
         let shared = Arc::new((self.host.clone(), s.clone(), self.gemini_pool.clone(), self.proxy.clone(), p.voice.clone(),
             crate::gemini::voice_for_model("", &p.voice, &p.voice_fallback).to_owned()));
-        Some(Arc::new(move |text| {
+        Some(Arc::new(move |text, sound| {
             let shared = shared.clone();
             Box::pin(async move {
                 let (host, settings, pool, proxy, voice, spare) = &*shared;
                 let mut why = String::new();
                 for model in crate::classic_voice::WHISPER_MODELS {
-                    match crate::classic_voice::whisper(host, settings, Some(pool), Some(proxy), model, &[voice, spare], &text).await {
-                        Ok(pcm) => return Ok(pcm),
+                    match crate::classic_voice::whisper(host, settings, Some(pool), Some(proxy), model, &[voice, spare], &text, &sound).await {
+                        Ok(()) => return Ok(()),
                         Err(err) => why = err,
                     }
                 }
