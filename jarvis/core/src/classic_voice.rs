@@ -106,9 +106,10 @@ pub(crate) async fn whisper(host:&Host,settings:&Settings,pool:Option<&crate::ge
                     if let Err(err)=done{log::warn!("шёпот: фраза оборвалась ({err})");}
                     return Ok(());
                 }
-                Err(err)=>{log::info!("шёпот: поток не открылся ({}), прошу фразу целиком",err.chars().take(160).collect::<String>());why=err;}
+                Err(err)=>why=err,
             }
             if why.contains("429")||why.contains("лимит"){break;}
+            log::info!("шёпот: поток не открылся ({}), прошу фразу целиком",why.chars().take(160).collect::<String>());
         }
         match gemini_voice_request(&gemini,"tts",model,whisper_body(text,voice),Duration::from_secs(20)).await {
             Ok(result)=>{

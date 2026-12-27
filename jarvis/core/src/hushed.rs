@@ -1,6 +1,6 @@
 //! Ответ шёпотом. Живые голосовые модели шептать не умеют, зато умеет синтез речи Gemini:
-//! голос модели не играет, а её слова по предложениям шепчет синтез. Не ответил — играет сам
-//! голос модели, только совсем тихо.
+//! голос модели не играет, а её слова по предложениям шепчет синтез. Не ответил — с этого места
+//! играет сам голос модели, только совсем тихо.
 use std::{collections::VecDeque, future::Future, pin::Pin, sync::{Arc, mpsc}, time::{Duration, Instant}};
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -109,8 +109,12 @@ pub struct Reply {
     /// Отдано синтезу и ещё не озвучено, предложений.
     waiting: usize,
     queue: VecDeque<Vec<i16>>,
-    /// Голос модели, пока шёпота ещё нет.
-    original: Vec<Vec<i16>>,
+    /// Голос модели: договорит он, если синтез откажет.
+    original: Vec<i16>,
+    /// С какого байта текста он начинается, где кончаются отданные куски и докуда их уже озвучили.
+    base: usize,
+    ends: VecDeque<usize>,
+    voiced: usize,
     started: Instant,
     /// Признак «договорила» остался от прошлой части реплики (до инструмента): верим ему, только
     /// когда текст перестал расти.
@@ -166,6 +170,7 @@ impl Reply {
         });
         Self {
             turn, given, texts, sounds, even: Even::default(), waiting: 0, queue: VecDeque::new(), original: vec![],
+            base: given, ends: VecDeque::new(), voiced: given,
             started: Instant::now(), stale, seen: given, grown: Instant::now(), asked: false, pieces: 0, played: false, quiet, loud, task,
         }
     }
@@ -204,6 +209,7 @@ impl Reply {
                 log::info!("шёпот: первые слова ({}) через {:.2} с", piece.trim().chars().count(), self.started.elapsed().as_secs_f64());
             }
             self.waiting += 1;
+            self.ends.push_back(self.given);
             self.pieces += 1;
             self.asked = true;
         }
@@ -214,32 +220,38 @@ impl Reply {
         if self.quiet {
             scale(&mut pcm, QUIET * self.loud);
             self.queue.push_back(pcm);
-        } else if !self.played {
-            self.original.push(pcm);
+        } else {
+            self.original.extend(pcm);
         }
     }
 
     /// Что играть сейчас.
     pub fn next(&mut self) -> Option<Vec<i16>> {
         while let Ok(piece) = self.sounds.try_recv() {
-            let sound = match piece {
-                Piece::Sound(pcm) => self.even.feed(pcm, LEVEL * self.loud),
-                Piece::End(count, result) => {
-                    self.waiting = self.waiting.saturating_sub(count);
-                    if let Err(why) = result {
-                        log::warn!("шёпот: синтез не ответил ({why}){}", if self.played { "" } else { " — отвечаю тихим голосом" });
-                        self.fall_back();
-                    }
-                    self.even.flush()
-                }
+            if self.quiet {
+                continue;
+            }
+            let (sound, end) = match piece {
+                Piece::Sound(pcm) => (self.even.feed(pcm, LEVEL * self.loud), None),
+                Piece::End(count, result) => (self.even.flush(), Some((count, result))),
             };
-            if let Some(pcm) = sound.filter(|_| !self.quiet) {
+            if let Some(pcm) = sound {
                 if !self.played {
                     log::info!("шёпот: первый звук через {:.2} с", self.started.elapsed().as_secs_f64());
                 }
                 self.played = true;
-                self.original = vec![];
                 self.queue.extend(pcm.chunks(960).map(<[i16]>::to_vec));
+            }
+            if let Some((count, result)) = end {
+                self.waiting = self.waiting.saturating_sub(count);
+                let end = self.ends.drain(..count.min(self.ends.len())).last();
+                match result {
+                    Ok(()) => self.voiced = end.unwrap_or(self.voiced),
+                    Err(why) => {
+                        log::warn!("шёпот: синтез не ответил ({why}) — {} тихим голосом", if self.played { "договариваю" } else { "отвечаю" });
+                        self.fall_back();
+                    }
+                }
             }
         }
         if self.waiting > 0 && !self.played && !self.quiet && self.started.elapsed() >= FIRST {
@@ -249,15 +261,32 @@ impl Reply {
         self.queue.pop_front()
     }
 
-    /// Шёпот уже звучал — голосом его не продолжаем: где он остановился, по голосу модели не найти.
+    /// Дальше говорит сама модель, с того места, где кончился шёпот.
     fn fall_back(&mut self) {
-        if !self.played && !self.quiet {
+        if !self.quiet {
             self.quiet = true;
             self.waiting = 0;
-            for pcm in std::mem::take(&mut self.original) {
-                self.keep(pcm);
+            let rest = self.original.split_off(self.unsaid());
+            for pcm in rest.chunks(960) {
+                self.keep(pcm.to_vec());
             }
         }
+    }
+
+    /// С какого отсчёта голоса модели начинается то, чего шёпотом ещё не сказали. Речь ровная, поэтому место
+    /// ищем по доле текста, а точнее — по паузе рядом. Лучше повторить слово, чем проглотить.
+    fn unsaid(&self) -> usize {
+        const STEP: usize = 480;
+        if self.voiced <= self.base || self.seen <= self.base {
+            return 0;
+        }
+        let share = (self.voiced - self.base) as f64 / (self.seen - self.base) as f64;
+        let near = (self.original.len() as f64 * share.min(1.0)) as usize / STEP;
+        let loud: Vec<f64> = self.original.chunks(STEP).map(|f| f.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>()).collect();
+        // От секунды до этого места до 0,3 с после; пауза — самые тихие 0,1 с.
+        (near.saturating_sub(50)..(near + 15).min(loud.len().saturating_sub(5)))
+            .min_by(|&a, &b| loud[a..a + 5].iter().sum::<f64>().total_cmp(&loud[b..b + 5].iter().sum()))
+            .map_or(near * STEP, |n| n * STEP).min(self.original.len())
     }
 
     /// Ещё есть что сказать.
@@ -415,18 +444,21 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn failure_in_the_middle_does_not_start_the_answer_again() {
+    async fn a_whisper_cut_short_is_finished_in_a_quiet_voice() {
         let asked = Arc::default();
         let mut reply = Reply::new(&tokio::runtime::Handle::current(), synth(&asked), 1, 0, false, 1.0);
-        reply.keep(vec![9000; 480]);
+        // Модель: предложение, пауза, второе предложение тише.
+        reply.keep([[9000i16, -9000].repeat(21_600), vec![0; 7200]].concat());
         reply.text("Первое предложение прозвучало. ", false);
         assert!(!drain(&mut reply).await.is_empty());
+        reply.keep([5000i16, -5000].repeat(9600));
         reply.text("Первое предложение прозвучало. А тут сбой.", true);
-        let t = Instant::now();
-        while reply.busy() && t.elapsed() < Duration::from_secs(2) {
-            assert_eq!(reply.next(), None);
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        let rest = drain(&mut reply).await;
+        let said: Vec<i16> = rest.iter().copied().filter(|&v| v != 0).collect();
+        assert_eq!(said.len(), 19_200, "второе предложение целиком и ничего из первого");
+        assert!((rms(&said) - 400.0).abs() < 1.0, "{}", rms(&said));
+        reply.keep([5000i16, -5000].repeat(480));
+        assert!((rms(&drain(&mut reply).await) - 400.0).abs() < 1.0, "и дальше тем же голосом");
         assert!(!reply.busy());
     }
 }
