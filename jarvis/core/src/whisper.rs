@@ -18,6 +18,8 @@ const VOICED: f32 = 0.5;
 const WHISPER_SHARE: f32 = 0.35;
 /// Разговор уже идёт шёпотом: шорох или гул в комнате его не прерывает.
 const STILL_WHISPER_SHARE: f32 = 0.45;
+/// Тон, который держится 0,14 с подряд, — это голос, сколько бы шороха ни было вокруг.
+const STEADY: usize = 7;
 /// Столько после своего звука не слушаем: хвост отклика в комнате громче шёпота и весь из чистого тона.
 const ECHO: usize = MIC_RATE as usize * 2 / 5;
 
@@ -107,8 +109,8 @@ impl Meter {
 
     /// Шепчет ли человек, если до этого разговор шёл шёпотом (`already`) или голосом; `None` — речи пока мало.
     pub fn whispering(&self, already: bool) -> Option<bool> {
-        let limit = if already { STILL_WHISPER_SHARE } else { WHISPER_SHARE };
-        self.voiced().map(|share| share < limit)
+        let (limit, steady) = if already { (STILL_WHISPER_SHARE, STEADY + 3) } else { (WHISPER_SHARE, STEADY) };
+        self.voiced().map(|share| share < limit && self.steady() < steady)
     }
 
     /// С какой громкости кадр — речь: по согласным и по голосу.
@@ -128,6 +130,15 @@ impl Meter {
         let (said, voiced) = self.frames.iter().filter(|f| f.hiss >= hiss || f.voice >= voice)
             .fold((0usize, 0usize), |(n, v), f| (n + 1, v + usize::from(f.pitch > VOICED && f.voice >= voice)));
         (said >= ENOUGH).then(|| voiced as f32 / said as f32)
+    }
+
+    /// Самый длинный отрезок голоса без перерыва, кадров.
+    fn steady(&self) -> usize {
+        let Some((_, voice)) = self.speech() else { return 0 };
+        self.frames.iter().scan(0, |run, f| {
+            *run = if f.pitch > VOICED && f.voice >= voice { *run + 1 } else { 0 };
+            Some(*run)
+        }).max().unwrap_or(0)
     }
 
     /// Насколько громко слышно речь.
@@ -243,6 +254,16 @@ mod tests {
         assert!(whispered(&speech(false, 300.0, 20.0)));
         assert!(!whispered(&speech(true, 1200.0, 20.0)));
         assert!(!whispered(&speech(true, 150.0, 20.0)), "тихий голос — не шёпот");
+    }
+
+    #[test]
+    fn a_word_among_rustling_is_still_a_voice() {
+        let rustle = [speech(false, 200.0, 5.0), speech(false, 200.0, 5.0)].concat();
+        let word: Vec<i16> = speech(true, 500.0, 0.0)[SECOND / 2..SECOND * 9 / 10].to_vec();
+        let mut meter = Meter::default();
+        meter.feed(&[rustle.clone(), word, rustle].concat());
+        assert!(meter.voiced() < Some(WHISPER_SHARE), "{}", meter.describe());
+        assert_eq!(meter.whispering(false), Some(false));
     }
 
     #[test]

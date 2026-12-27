@@ -102,6 +102,8 @@ impl Ear {
         }
         self.meter.feed(pcm);
         match self.meter.whispering(self.level.is_some()) {
+            // Среди шороха и воды шёпот не отличить: посреди разговора верим ему только в тихой комнате.
+            Some(true) if self.level.is_none() && !self.quiet_room() => {}
             Some(true) => self.level = self.meter.level(),
             Some(false) => self.level = None,
             None => {}
@@ -113,12 +115,12 @@ impl Ear {
         }
     }
 
-    /// В комнате тихо: можно искать имя в усиленном микрофоне.
+    /// В комнате тихо: в паузах речи почти ничего не слышно.
     pub fn quiet_room(&mut self) -> bool {
         let mut levels: Vec<f32> = self.room.iter().copied().collect();
         levels.sort_by(f32::total_cmp);
         let limit = if self.quiet_room { QUIET_ROOM * 1.5 } else { QUIET_ROOM };
-        self.quiet_room = levels.len() >= 50 && levels[levels.len() / 2] < limit;
+        self.quiet_room = levels.len() >= 50 && levels[levels.len() / 4] < limit;
         self.quiet_room
     }
 
@@ -224,6 +226,18 @@ mod tests {
         assert_eq!(ear.level(), None, "заговорили в голос");
         assert!(ear.first(0).is_none());
         assert!(ear.wake(false).is_none(), "разговор начали кнопкой");
+    }
+
+    #[test]
+    fn a_noisy_kitchen_does_not_start_a_whisper() {
+        let mut ear = Ear::default();
+        let water: Vec<i16> = (0..RATE * 4).map({ let mut seed = 5; move |_| (noise(&mut seed) * 300.0) as i16 }).collect();
+        hear(&mut ear, &water, false, false);
+        ear.wake(false);
+        let splash: Vec<i16> = whisper(900.0).iter().zip(&water).map(|(a, b)| a + b).collect();
+        hear(&mut ear, &splash, false, true);
+        assert_eq!(ear.meter.whispering(false), Some(true), "сам по себе плеск неотличим от шёпота");
+        assert_eq!(ear.level(), None);
     }
 
     #[test]
