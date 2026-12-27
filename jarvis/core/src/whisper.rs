@@ -13,11 +13,13 @@ const LAGS: std::ops::Range<usize> = RATE / 400..RATE / 75;
 const KEEP: usize = 250;
 /// Короче 0,25 с речи не судим.
 const ENOUGH: usize = 12;
-/// Звонких отрезков у голоса больше 60%, у шёпота меньше 12%.
+/// Звонких отрезков в короткой фразе у голоса больше 36%, обычно за 85%, у шёпота около 10%, редко до 35%.
 const VOICED: f32 = 0.5;
-const WHISPER_SHARE: f32 = 0.25;
+const WHISPER_SHARE: f32 = 0.35;
 /// Разговор уже идёт шёпотом: шорох или гул в комнате его не прерывает.
-const STILL_WHISPER_SHARE: f32 = 0.4;
+const STILL_WHISPER_SHARE: f32 = 0.45;
+/// Столько после своего звука не слушаем: хвост отклика в комнате громче шёпота и весь из чистого тона.
+const ECHO: usize = MIC_RATE as usize * 2 / 5;
 
 /// Насколько кадр похож сам на себя через период голоса: 0 — шум, 1 — чистый тон.
 fn pitch(frame: &[f32]) -> f32 {
@@ -42,11 +44,20 @@ pub struct Meter {
     hum: (f32, f32),
     /// Громкость и звонкость кадров.
     frames: VecDeque<(f32, f32)>,
+    /// Сколько ещё отсчётов занято хвостом своего звука.
+    echo: usize,
 }
 
 impl Meter {
+    /// Играет сама колонка: дальше — новая реплика человека, но сначала стихнет эхо.
+    pub fn playing(&mut self) {
+        *self = Self { echo: ECHO, ..Self::default() };
+    }
+
     pub fn feed(&mut self, pcm: &[i16]) {
-        for &v in pcm {
+        let echo = self.echo.min(pcm.len());
+        self.echo -= echo;
+        for &v in &pcm[echo..] {
             let Some(a) = self.odd.take() else { self.odd = Some(v); continue };
             let x = (f32::from(a) + f32::from(v)) / 2.0;
             let y = x - self.hum.0 + 0.95 * self.hum.1;
@@ -70,7 +81,7 @@ impl Meter {
     }
 
     /// Доля звонких отрезков в речи.
-    fn voiced(&self) -> Option<f32> {
+    pub fn voiced(&self) -> Option<f32> {
         let mut levels: Vec<f32> = self.frames.iter().map(|f| f.0).collect();
         levels.sort_by(f32::total_cmp);
         let (floor, loud) = (levels.get(levels.len() / 10)?, levels.get(levels.len() * 9 / 10)?);
@@ -81,11 +92,21 @@ impl Meter {
     }
 }
 
-/// Имя в конце записи сказали шёпотом.
-pub fn whispered(clip: &[i16]) -> bool {
+/// Доля звонких отрезков для журнала.
+pub fn percent(share: Option<f32>) -> String {
+    share.map_or("— речи мало".into(), |share| format!("{:.0}%", share * 100.0))
+}
+
+/// Как сказали имя в конце записи.
+pub fn name(clip: &[i16]) -> Meter {
     let mut meter = Meter::default();
     meter.feed(&clip[clip.len().saturating_sub(MIC_RATE as usize * 3 / 2)..]);
-    meter.whispering(false) == Some(true)
+    meter
+}
+
+/// Имя в конце записи сказали шёпотом.
+pub fn whispered(clip: &[i16]) -> bool {
+    name(clip).whispering(false) == Some(true)
 }
 
 /// Имя шёпотом: модель слова училась на голосе и уверена в нём меньше. Порог для шёпота свой, но
@@ -98,9 +119,10 @@ pub struct Name {
 }
 
 impl Name {
-    /// Обычный голос вдалеке, шум воды и шипение до такой уверенности не доходят.
-    const ENOUGH: f32 = 0.4;
-    const WORTH: f32 = 0.2;
+    /// Живой шёпот даёт 0,29–0,52. Другие слова шёпотом («барбарис», «кипарис»), шум воды и шипение
+    /// выше 0,16 не поднимаются.
+    const ENOUGH: f32 = 0.25;
+    const WORTH: f32 = 0.15;
 
     /// Пора проверить запись: уверенности для шёпота хватает. Не чаще раза в 100 мс.
     pub fn heard(&mut self, now: Instant, prob: f32) -> bool {
@@ -169,6 +191,28 @@ mod tests {
         assert_eq!({ let mut m = Meter::default(); m.feed(&click); m.whispering(false) }, None);
     }
 
+    /// Сразу после имени звучит отклик, и его хвост в комнате слышен вместе с вопросом.
+    #[test]
+    fn echo_of_the_wake_sound_is_not_a_voice() {
+        let question = speech(false, 60.0, 6.0);
+        let heard: Vec<i16> = question.iter().enumerate().map(|(i, &v)| {
+            let t = i as f32 / SECOND as f32;
+            let cue = (t * std::f32::consts::TAU * 220.0).sin() * 6000.0 * (-6.9 * t / 0.35).exp();
+            v.saturating_add(cue as i16)
+        }).collect();
+        let mut meter = Meter::default();
+        meter.feed(&heard);
+        assert_ne!(meter.whispering(false), Some(true), "без паузы на эхо шёпот не узнать");
+        for chunk in [320, 7000] {
+            meter.playing();
+            heard.chunks(chunk).for_each(|c| meter.feed(c));
+            assert_eq!(meter.whispering(false), Some(true));
+        }
+        meter.playing();
+        meter.feed(&speech(true, 800.0, 6.0));
+        assert_eq!(meter.whispering(true), Some(false), "ответили голосом — это голос");
+    }
+
     #[test]
     fn chunk_size_does_not_matter() {
         let clip = speech(true, 800.0, 20.0);
@@ -186,8 +230,8 @@ mod tests {
     fn whispered_name_has_its_own_threshold() {
         let (t, ms) = (Instant::now(), Duration::from_millis);
         let mut name = Name::default();
-        assert!(!name.heard(t, 0.39));
-        assert!(name.heard(t, 0.45));
+        assert!(!name.heard(t, 0.2));
+        assert!(name.heard(t, 0.29));
         assert!(!name.heard(t + ms(50), 0.6), "запись проверяем не на каждом кадре");
         assert!(name.heard(t + ms(100), 0.6));
     }

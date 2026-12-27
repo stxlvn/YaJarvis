@@ -1837,7 +1837,7 @@ impl Engine {
                     if live.is_some() || holding {
                         let mut whisper = e.whisper.lock().unwrap();
                         if muted_input || playing_voice || mic_muted {
-                            *whisper = Default::default(); // слышен сам ответ, дальше — новая реплика
+                            whisper.playing();
                         } else {
                             whisper.feed(&raw);
                         }
@@ -3012,9 +3012,11 @@ impl Engine {
             self.st.lock().unwrap().in_phrase = crate::addressed::phrase_before(&clip);
         }
         *self.whisper.lock().unwrap() = Default::default();
-        if by_word && crate::whisper::whispered(&clip) {
-            log::info!("Джарвис: позвали шёпотом — отвечу так же");
-            self.st.lock().unwrap().whispered = true;
+        if by_word {
+            let name = crate::whisper::name(&clip);
+            let whispered = name.whispering(false) == Some(true);
+            log::info!("Джарвис: позвали {} (звонких отрезков {})", if whispered { "шёпотом — отвечу так же" } else { "голосом" }, crate::whisper::percent(name.voiced()));
+            self.st.lock().unwrap().whispered = whispered;
         }
         // хвост перед срабатыванием: фразу часто начинают говорить сразу за «Джарвис»
         if by_word && source == "слово" && !self.store.with(|s| s.standalone_no_alice) {
@@ -4530,9 +4532,13 @@ impl Engine {
                         not_called_flag.store(true, Ordering::SeqCst);
                     }
                     if whisper.is_none() && !speaking && !x.dialog().muted() && loud(&pcm) {
-                        hushed = self.whisper.lock().unwrap().whispering(hushed).unwrap_or(hushed);
+                        let voiced = {
+                            let heard = self.whisper.lock().unwrap();
+                            hushed = heard.whispering(hushed).unwrap_or(hushed);
+                            heard.voiced()
+                        };
+                        log::info!("Джарвис: отвечаю {} (звонких отрезков в вопросе {})", if hushed { "шёпотом" } else { "голосом" }, crate::whisper::percent(voiced));
                         if hushed {
-                            log::info!("Джарвис: отвечаю шёпотом");
                             let turn = x.dialog().spoken().0;
                             let given = if said_before.0 == turn { said_before.1 } else { 0 };
                             let mut reply = crate::hushed::Reply::new(&self.rt, self.whisper_synth(&s, &p), turn, given, x.dialog().is_turn_complete());
