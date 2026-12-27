@@ -1739,6 +1739,7 @@ impl Engine {
                 let mut whispered_name = crate::whisper::Name::default();
                 // Шёпот издалека слышно только в усиленном микрофоне, и только в тихой комнате.
                 let mut far: Option<(crate::wake::Detector, crate::faint::Lift)> = None;
+                let mut far_paused = false;
                 let mut reported_input = false;
                 if e.mic.is_muted() {
                     log::info!("слово активации: при запуске микрофон выключен");
@@ -1899,7 +1900,7 @@ impl Engine {
                         if let Some(d) = det_bnr.as_mut() {
                             d.reset();
                         }
-                        far = None;
+                        far_paused = true;
                     }
                     let (want_alice_spotter, want_yandex_spotter) = e.store.with(|s| (
                         s.has_profile_wake("alice"),
@@ -1986,11 +1987,14 @@ impl Engine {
                         let prob = match multi.as_deref().filter(|_| quiet) {
                             Some(m) => {
                                 let (det, lift) = far.get_or_insert_with(|| (crate::wake::load_detector(&e.data, &e.store, training_enabled), Default::default()));
+                                if std::mem::take(&mut far_paused) {
+                                    det.reset();
+                                }
                                 det.feed_secondary(&lift.feed(m.iter().map(|f| f[2])), None, true);
                                 crate::whisper::Name::sure(prob, det.default_prob())
                             }
                             None => {
-                                far = None;
+                                far_paused = true;
                                 prob
                             }
                         };

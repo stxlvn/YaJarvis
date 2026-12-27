@@ -24,18 +24,20 @@ const LEVEL: f64 = 280.0;
 const QUIET: f64 = 0.08;
 /// Короче не отдаём отдельно: каждый кусок — запрос с лимитом, а обрывки звучат рублено.
 const PHRASE: usize = 24;
+/// Но ответ начинаем с первого же предложения: модель отдаёт слова со скоростью речи, и тишина тянется.
+const OPENING: usize = 8;
 const PIECE: usize = 400;
 /// Начало ответа отдаём уже по запятой, если набралось столько: иначе тишина тянется на всё предложение.
 const CLAUSE: usize = 36;
 
-/// Сколько байт в начале `text` — законченные предложения.
-fn sentences(text: &str) -> usize {
+/// Сколько байт в начале `text` — законченные предложения, всего не короче `least` букв.
+fn sentences(text: &str, least: usize) -> usize {
     let mut end = 0;
     let mut chars = text.char_indices().peekable();
     while let Some((i, c)) = chars.next() {
         let stop = matches!(c, '.' | '!' | '?' | '…' | '\n') && chars.peek().is_none_or(|(_, next)| next.is_whitespace());
         // Точка в самом конце — ещё не точно конец: дальше может прийти «5» из «2.5».
-        if stop && chars.peek().is_some() && text[..i].chars().count() >= PHRASE {
+        if stop && chars.peek().is_some() && text[..i].chars().count() >= least {
             end = i + c.len_utf8();
         }
     }
@@ -56,6 +58,8 @@ struct Even {
     held: Vec<i16>,
     frames: Vec<f64>,
     gain: Option<f64>,
+    /// Начало ответа уже отдано.
+    begun: bool,
 }
 
 impl Even {
@@ -81,6 +85,11 @@ impl Even {
     /// Фраза кончилась: играем и то, что придержали.
     fn flush(&mut self) -> Option<Vec<i16>> {
         let mut pcm = std::mem::take(&mut self.held);
+        if !std::mem::replace(&mut self.begun, true) {
+            // Синтез начинает запись с тишины, бывает до 0,8 с. Оставляем 40 мс перед речью.
+            let speech = pcm.chunks(480).position(|f| f.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() / f.len() as f64 > Self::SILENCE);
+            pcm.drain(..speech.map_or(0, |n| n.saturating_sub(2) * 480));
+        }
         scale(&mut pcm, self.gain.unwrap_or(1.0));
         (!pcm.is_empty()).then_some(pcm)
     }
@@ -109,6 +118,7 @@ pub struct Reply {
     seen: usize,
     grown: Instant,
     asked: bool,
+    pieces: usize,
     played: bool,
     quiet: bool,
     /// Во сколько раз громче, чем человеку рядом.
@@ -156,7 +166,7 @@ impl Reply {
         });
         Self {
             turn, given, texts, sounds, even: Even::default(), waiting: 0, queue: VecDeque::new(), original: vec![],
-            started: Instant::now(), stale, seen: given, grown: Instant::now(), asked: false, played: false, quiet, loud, task,
+            started: Instant::now(), stale, seen: given, grown: Instant::now(), asked: false, pieces: 0, played: false, quiet, loud, task,
         }
     }
 
@@ -182,9 +192,9 @@ impl Reply {
 
     fn give(&mut self, all: &str, done: bool) {
         let Some(rest) = all.get(self.given..) else { return };
-        let end = match sentences(rest) {
+        let end = match sentences(rest, if self.asked { PHRASE } else { OPENING }) {
             _ if done => rest.len(),
-            0 if !self.asked => clause(rest),
+            0 if self.pieces < 2 => clause(rest),
             end => end,
         };
         let piece = rest[..end].replace(['<', '>'], " ");
@@ -194,6 +204,7 @@ impl Reply {
                 log::info!("шёпот: первые слова ({}) через {:.2} с", piece.trim().chars().count(), self.started.elapsed().as_secs_f64());
             }
             self.waiting += 1;
+            self.pieces += 1;
             self.asked = true;
         }
     }
@@ -292,11 +303,11 @@ mod tests {
 
     #[test]
     fn only_finished_sentences_are_spoken() {
-        assert_eq!(sentences("Завтра минус пять, к вечеру"), 0);
+        assert_eq!(sentences("Завтра минус пять, к вечеру", PHRASE), 0);
         let text = "Завтра минус пять, к вечеру снег. Одевайся";
-        assert_eq!(&text[..sentences(text)], "Завтра минус пять, к вечеру снег.");
-        assert_eq!(sentences("Температура на улице сейчас 2."), 0, "может быть «2.5»");
-        assert_eq!(sentences("Да. Сейчас"), 0, "короткое ждёт продолжения");
+        assert_eq!(&text[..sentences(text, PHRASE)], "Завтра минус пять, к вечеру снег.");
+        assert_eq!(sentences("Температура на улице сейчас 2.", PHRASE), 0, "может быть «2.5»");
+        assert_eq!(sentences("Да. Сейчас", PHRASE), 0, "короткое ждёт продолжения");
     }
 
     #[tokio::test]
@@ -321,6 +332,9 @@ mod tests {
         let text = "Завтра в Москве весь день облачно, около минус пяти градусов, к вечеру пойдёт снег";
         assert_eq!(&text[..clause(text)], "Завтра в Москве весь день облачно, около минус пяти градусов,");
         assert_eq!(clause("Да, конечно, сейчас"), 0, "обрывки звучат рублено");
+        let text = "Завтра облачно. Около минус";
+        assert_eq!(&text[..sentences(text, OPENING)], "Завтра облачно.");
+        assert_eq!(sentences("Да. Сейчас", OPENING), 0);
         assert_eq!(clause("Температура воздуха на улице сейчас минус 2,5 градуса"), 0);
     }
 
@@ -353,14 +367,13 @@ mod tests {
     fn loudness_is_even_from_the_first_piece() {
         for amp in [300i16, 6000] {
             let mut even = Even::default();
-            assert!(even.feed(vec![2; 4800], LEVEL).is_none(), "тишину в начале до уровня речи не тянем");
+            assert!(even.feed(vec![2; 4800], LEVEL).is_none(), "тишину в начале не играем");
             let mut out = vec![];
             for pcm in [amp, -amp].repeat(12_000).chunks(700) {
                 out.extend(even.feed(pcm.to_vec(), LEVEL).unwrap_or_default());
             }
-            assert_eq!(out.len(), 4800 + 24_000);
-            assert!((rms(&out[4800..]) - LEVEL).abs() < 8.0, "{}", rms(&out[4800..]));
-            assert!(rms(&out[..4800]) < 3.0);
+            assert_eq!(out.len(), 960 + 24_000, "от тишины остаётся 40 мс");
+            assert!((rms(&out[960..]) - LEVEL).abs() < 8.0, "{}", rms(&out[960..]));
         }
     }
 
