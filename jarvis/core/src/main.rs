@@ -340,6 +340,89 @@ fn main() {
         });
         return;
     }
+    // разговор с Gemini без колонки: jarvis live-check -data /data/opt/jarvisd вопрос.raw папка вариант повторов
+    if std::env::args().nth(1).as_deref() == Some("live-check") {
+        use serde_json::{Value, json};
+        use std::time::{Duration, Instant};
+        let store = settings::Store::open(f.data.join("settings.json")).expect("настройки").get();
+        let args: Vec<String> = std::env::args().skip(2).filter(|a| !a.starts_with('-') && std::path::Path::new(a) != f.data).collect();
+        let (question, dir, variant) = (std::fs::read(&args[0]).expect("вопрос"), std::path::PathBuf::from(&args[1]), args[2].clone());
+        let host = plugins::Host::new(dir.clone(), plugins::Hooks {
+            request: Box::new(|_, _, _| Box::pin(async { Ok(json!({})) })),
+            ..Default::default()
+        });
+        let p = store.active_profile();
+        let key = gemini_pool::effective_keys(&store.gemini_keys, &store.gemini_key).into_iter().next().expect("ключ");
+        let tool = |name: &str, about: &str, fields: Value| json!({"type":"function","name":name,"description":about,"parameters":{"type":"object","properties":fields}});
+        let tools = [
+            tool("get_weather", "Погода сейчас и прогноз для города.", json!({"day":{"type":"string"},"city":{"type":"string"}})),
+            tool("city_buses", "Ближайшие городские автобусы между остановками, время отправления.", json!({"from":{"type":"string"},"to":{"type":"string"}})),
+            tool("play_music", "Включить музыку по запросу.", json!({"query":{"type":"string"}})),
+        ];
+        let mut text = "Ты Джарвис, голосовой ассистент в умной колонке. Говоришь по-русски, живо и коротко.".to_owned() + rules::SPEAKER_CONTENT_RULES + rules::SPEAKER_WAIT_RULES + &rules::identity("Джарвис") + &rules::addressing("Джарвис") + rules::WHISPER_RULES;
+        if variant.contains("молча") {
+            text += "\n\nПеред вызовом инструмента ничего не говори: сначала вызови его молча, а говори, только когда пришёл результат.";
+        }
+        let mut setup = gemini::live_setup("gemini-4-live", &p.voice, &p.voice_fallback, &text, "ru", &tools, false);
+        if variant.contains("blocking") {
+            for d in setup["setup"]["tools"][0]["functionDeclarations"].as_array_mut().unwrap() { d["behavior"] = json!("BLOCKING"); }
+        }
+        tokio::runtime::Runtime::new().expect("tokio").block_on(async {
+            for n in 0..args.get(3).and_then(|n| n.parse().ok()).unwrap_or(1usize) {
+                let provider = host.provider("gemini").expect("gemini");
+                let opened = match provider.request("live.open", json!({"key":key,"session":setup}), Duration::from_secs(20)).await { Ok(v) => v, Err(e) => { println!("{variant}: не открылся: {e}"); return; } };
+                let id = opened["id"].clone();
+                let send = |event: Value| { let (provider, id) = (provider.clone(), id.clone()); async move { provider.request("live.send", json!({"id":id,"event":event}), Duration::from_secs(5)).await } };
+                let mut pcm = question.clone();
+                pcm.resize(pcm.len() + 32_000 * 20, 0);
+                let mut frames = pcm.chunks(1280);
+                let asked = question.len() as f64 / 32_000.0;
+                let (mut t0, mut started, mut out, mut answer_at, mut last) = (Instant::now(), false, Vec::<u8>::new(), None::<(Instant, Value)>, Instant::now());
+                let mut tick = tokio::time::interval(Duration::from_millis(40));
+                println!("== {variant} #{n}");
+                let mut done = 0;
+                loop {
+                    let at = |t0: Instant| t0.elapsed().as_secs_f64() - asked;
+                    if last.elapsed() > Duration::from_secs(9) || at(t0) > 18.0 { break; }
+                    if let Some((when, call)) = answer_at.clone() && Instant::now() >= when {
+                        answer_at = None;
+                        println!("  {:6.2}  -> ответ инструмента", at(t0));
+                        let _ = send(json!({"toolResponse":{"functionResponses":[{"id":call["id"],"name":call["name"],"response":{"result":"Завтра в Москве облачно, минус пять, небольшой снег. Ближайший автобус 122 в 14:35, следующий в 14:50."}}]}})).await;
+                    }
+                    tokio::select! {
+                        _ = tick.tick(), if started => if let Some(frame) = frames.next() {
+                            let _ = send(json!({"realtimeInput":{"audio":{"mimeType":"audio/pcm;rate=16000","data":base64::Engine::encode(&base64::engine::general_purpose::STANDARD, frame)}}})).await;
+                        },
+                        reply = provider.request("live.recv", json!({"id":id}), Duration::from_millis(400)) => {
+                            let Ok(mut message) = reply else { continue };
+                            if message.is_null() || message.get("close").is_some() { println!("  закрыт: {message}"); break; }
+                            let event = message["event"].take();
+                            if event.get("setupComplete").is_some() { started = true; t0 = Instant::now(); last = t0; continue; }
+                            let c = &event["serverContent"];
+                            let mut heard = 0;
+                            for part in c.pointer("/modelTurn/parts").and_then(Value::as_array).into_iter().flatten() {
+                                if let Some(b) = part.pointer("/inlineData/data").and_then(Value::as_str).and_then(|d| base64::Engine::decode(&base64::engine::general_purpose::STANDARD, d).ok()) { heard += b.len(); out.extend(b); }
+                            }
+                            if heard > 0 { last = Instant::now(); println!("  {:6.2}  звук {:.2} с, всего {:.2}", at(t0), heard as f64 / 48_000.0, out.len() as f64 / 48_000.0); }
+                            if let Some(t) = c.pointer("/outputTranscription/text").and_then(Value::as_str) { println!("  {:6.2}  говорит: {t:?}", at(t0)); }
+                            if let Some(t) = c.pointer("/inputTranscription/text").and_then(Value::as_str) { println!("  {:6.2}  услышал: {t:?}", at(t0)); }
+                            for k in ["interrupted", "generationComplete", "turnComplete"] { if c[k] == true { println!("  {:6.2}  {k}", at(t0)); if k == "turnComplete" && answer_at.is_none() { done += 1; } } }
+                            for call in event.pointer("/toolCall/functionCalls").and_then(Value::as_array).into_iter().flatten() {
+                                last = Instant::now(); done = 0;
+                                println!("  {:6.2}  ВЫЗОВ {} {}", at(t0), call["name"], call["args"]);
+                                answer_at = Some((Instant::now() + Duration::from_millis(1500), call.clone()));
+                            }
+                            for (k, v) in event.as_object().into_iter().flatten() { if !["serverContent", "toolCall", "usageMetadata", "sessionResumptionUpdate"].contains(&k.as_str()) { println!("  {:6.2}  {k}: {}", at(t0), v.to_string().chars().take(200).collect::<String>()); } }
+                            if done > 0 && last.elapsed() > Duration::from_secs(3) { break; }
+                        }
+                    }
+                }
+                let _ = provider.request("live.close", json!({"id":id}), Duration::from_secs(3)).await;
+                std::fs::write(dir.join(format!("{}-{n}.pcm", variant.replace(' ', "_"))), &out).expect("запись");
+            }
+        });
+        return;
+    }
     // проверка слова на колонке без микрофона: jarvis wake-check -data /data/opt/jarvisd файл.wav…
     if std::env::args().nth(1).as_deref() == Some("wake-check") {
         let store = settings::Store::open(f.data.join("settings.json")).expect("настройки");
