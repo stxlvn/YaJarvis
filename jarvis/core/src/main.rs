@@ -314,13 +314,26 @@ fn main() {
         for model in classic_voice::WHISPER_MODELS {
             for voice in [p.voice.as_str(), spare.as_str()] {
                 let t = std::time::Instant::now();
-                match classic_voice::whisper(&host, &store, None, None, model, &[voice], &text).await {
-                    Ok(pcm) => {
-                        println!("{model} {voice}: {:.2} с на {:.1} с звука", t.elapsed().as_secs_f64(), pcm.len() as f64 / 24000.0);
-                        let bytes: Vec<u8> = pcm.iter().flat_map(|v| v.to_le_bytes()).collect();
-                        std::fs::write(dir.join(format!("{model}-{voice}.pcm")), bytes).expect("запись");
+                let (sound, mut pieces) = tokio::sync::mpsc::unbounded_channel::<Vec<i16>>();
+                let (host, store, text) = (&host, &store, &text);
+                let work = async move { classic_voice::whisper(host, store, None, None, model, &[voice], text, &sound).await };
+                let listen = async {
+                    let (mut pcm, mut first, mut count) = (vec![], None, 0);
+                    while let Some(piece) = pieces.recv().await {
+                        first.get_or_insert_with(|| t.elapsed().as_secs_f64());
+                        count += 1;
+                        pcm.extend(piece);
                     }
+                    (pcm, first.unwrap_or(0.0), count)
+                };
+                let (result, (pcm, first, count)) = tokio::join!(work, listen);
+                match result {
+                    Ok(()) => println!("{model} {voice}: первый звук {first:.2} с, весь {:.2} с, кусков {count}, звука {:.1} с", t.elapsed().as_secs_f64(), pcm.len() as f64 / 24000.0),
                     Err(e) => println!("{model} {voice}: {:.2} с, ошибка: {}", t.elapsed().as_secs_f64(), e.chars().take(300).collect::<String>()),
+                }
+                if !pcm.is_empty() {
+                    let bytes: Vec<u8> = pcm.iter().flat_map(|v| v.to_le_bytes()).collect();
+                    std::fs::write(dir.join(format!("{model}-{voice}.pcm")), bytes).expect("запись");
                 }
             }
         }
