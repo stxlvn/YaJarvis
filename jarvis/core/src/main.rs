@@ -388,7 +388,10 @@ fn main() {
                     if let Some((when, call)) = answer_at.clone() && Instant::now() >= when {
                         answer_at = None;
                         println!("  {:6.2}  -> ответ инструмента", at(t0));
-                        let _ = send(json!({"toolResponse":{"functionResponses":[{"id":call["id"],"name":call["name"],"response":{"result":"Завтра в Москве облачно, минус пять, небольшой снег. Ближайший автобус 122 в 14:35, следующий в 14:50."}}]}})).await;
+                        let result = if call["name"] == "play_music" { "Включил (Яндекс Музыка): Кино — Группа крови" } else { "Завтра в Москве облачно, минус пять, небольшой снег. Ближайший автобус 122 в 14:35, следующий в 14:50." };
+                        let mut reply = json!({"id":call["id"],"name":call["name"],"response":{"result":result}});
+                        for how in ["WHEN_IDLE", "INTERRUPT", "SILENT"] { if variant.contains(how) { reply["scheduling"] = json!(how); } }
+                        let _ = send(json!({"toolResponse":{"functionResponses":[reply]}})).await;
                     }
                     tokio::select! {
                         _ = tick.tick(), if started => if let Some(frame) = frames.next() {
@@ -411,7 +414,7 @@ fn main() {
                             for call in event.pointer("/toolCall/functionCalls").and_then(Value::as_array).into_iter().flatten() {
                                 last = Instant::now(); done = 0;
                                 println!("  {:6.2}  ВЫЗОВ {} {}", at(t0), call["name"], call["args"]);
-                                answer_at = Some((Instant::now() + Duration::from_millis(1500), call.clone()));
+                                answer_at = Some((Instant::now() + Duration::from_millis(variant.split('=').nth(1).and_then(|v| v.split(' ').next()?.parse().ok()).unwrap_or(1500)), call.clone()));
                             }
                             for (k, v) in event.as_object().into_iter().flatten() { if !["serverContent", "toolCall", "usageMetadata", "sessionResumptionUpdate"].contains(&k.as_str()) { println!("  {:6.2}  {k}: {}", at(t0), v.to_string().chars().take(200).collect::<String>()); } }
                             if done > 0 && last.elapsed() > Duration::from_secs(3) { break; }
@@ -419,7 +422,7 @@ fn main() {
                     }
                 }
                 let _ = provider.request("live.close", json!({"id":id}), Duration::from_secs(3)).await;
-                std::fs::write(dir.join(format!("{}-{n}.pcm", variant.replace(' ', "_"))), &out).expect("запись");
+                std::fs::write(dir.join(format!("{}-{n}.pcm", variant.replace([' ', '='], "_"))), &out).expect("запись");
             }
         });
         return;
