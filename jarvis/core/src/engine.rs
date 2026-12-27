@@ -74,6 +74,8 @@ struct St {
     /// То же, что в `hold`, и звук до слова, но уже без эха отклика и шума: это слышит модель.
     hold_clean: Vec<i16>,
     preroll_clean: Vec<i16>,
+    /// Начало разговора шёпотом: это модель услышит вместо очищенного звука.
+    first_whisper: Option<Vec<i16>>,
     /// Имя прозвучало внутри фразы: столько звука до срабатывания она занимает.
     in_phrase: Option<usize>,
     /// Имя сказали шёпотом: отклик не звучит, ответ тоже шёпотом.
@@ -440,6 +442,11 @@ fn handoff_initial_audio(
     let mut first = Vec::with_capacity(before.len() + hold.len());
     first.extend_from_slice(before);
     first.extend_from_slice(hold);
+    if let Some(mut whisper) = st.first_whisper.take() {
+        // Без звука до слова, если вместо него уже прозвучал отклик.
+        whisper.drain(..whisper.len().min(preroll.len() - preroll_slice.len()));
+        first = whisper;
+    }
 
     if heard_input {
         session.dialog().heard_input(Instant::now());
@@ -695,8 +702,8 @@ pub struct Engine {
     /// пока Джарвис говорит, отличает голос хозяина от остатка эха и открывает шлюз перебивания раньше.
     human_vad: std::sync::OnceLock<crate::cmdspot::CmdSpotter>,
     intonation: std::sync::OnceLock<crate::cmdspot::CmdSpotter>,
-    /// Последняя реплика человека: шёпот или голос.
-    whisper: Mutex<crate::whisper::Meter>,
+    /// Необработанный микрофон: там слышно шёпот и как далеко человек.
+    ear: Mutex<crate::faint::Ear>,
     human_until: Mutex<Option<Instant>>,
     /// Ассистент последнего разговора — чат на главной показывает его.
     last_profile: Mutex<Option<String>>,
@@ -1323,7 +1330,7 @@ impl Engine {
             recording_word: AtomicBool::new(false), training_active: AtomicBool::new(false), training_until: Mutex::new(None),
             alice_interaction: Default::default(),
             speech_epoch: AtomicU64::new(0), speech_notify: tokio::sync::Notify::new(), saying: AtomicBool::new(false), previews: Default::default(),
-            wake_replies: Default::default(), wake_reply_sequence: AtomicU64::new(0), cmds: Default::default(), alice_wake: Default::default(), yandex_wake: Default::default(), human_vad: Default::default(), intonation: Default::default(), whisper: Default::default(), human_until: Mutex::new(None), last_profile: Mutex::new(None), pauses: Default::default(),
+            wake_replies: Default::default(), wake_reply_sequence: AtomicU64::new(0), cmds: Default::default(), alice_wake: Default::default(), yandex_wake: Default::default(), human_vad: Default::default(), intonation: Default::default(), ear: Default::default(), human_until: Mutex::new(None), last_profile: Mutex::new(None), pauses: Default::default(),
             phrase_spot: Default::default(), phrases: Default::default(),
             last_error_notice: Mutex::default(), last_music_cmd: Mutex::default(), error_speaking: AtomicBool::new(false),
             alarm_preview: AtomicBool::new(false),
@@ -1730,6 +1737,8 @@ impl Engine {
                 let mut det_bnr: Option<crate::wake::Detector> = None;
                 let mut wake_trace = crate::wake::WakeTrace::default();
                 let mut whispered_name = crate::whisper::Name::default();
+                // Шёпот издалека слышно только в усиленном микрофоне, и только в тихой комнате.
+                let mut far: Option<(crate::wake::Detector, crate::faint::Lift)> = None;
                 let mut reported_input = false;
                 if e.mic.is_muted() {
                     log::info!("слово активации: при запуске микрофон выключен");
@@ -1741,6 +1750,7 @@ impl Engine {
                     if let Some(replacement) = e.listener.take_reload(&e.data, &e.store, training_enabled) {
                         det = replacement;
                         det_bnr = None;
+                        far = None;
                         wake_trace = crate::wake::WakeTrace::default();
                     }
                     // три канала Яндекса для этого же кадра (только в режиме без Алисы, от jarvis-vqe)
@@ -1834,15 +1844,11 @@ impl Engine {
                     } else {
                         &raw
                     };
-                    if live.is_some() || holding {
-                        let mut whisper = e.whisper.lock().unwrap();
-                        if muted_input || playing_voice || mic_muted {
-                            whisper.playing();
-                        } else {
-                            whisper.feed(&raw);
-                        }
-                    }
-                    let heard = !muted_input && !input_locked && !activity_pcm.is_empty() && activity.observe(activity_pcm, busy, boost_db);
+                    // Под музыку колонки необработанный микрофон слышит в основном её.
+                    let bare: Option<Vec<i16>> = multi.as_deref().filter(|_| !e.music_playing()).map(|m| m.iter().map(|f| f[2]).collect());
+                    let faint = e.ear.lock().unwrap().hear(bare.as_deref().unwrap_or(&raw), muted_input || playing_voice || mic_muted, holding, live.is_some());
+                    let heard = !muted_input && !input_locked && !activity_pcm.is_empty()
+                        && (activity.observe(activity_pcm, busy, boost_db) || faint.speaking);
                     e.input_bg_bits.store(activity.background().to_bits(), Ordering::Relaxed);
                     if heard {
                         let now = Instant::now();
@@ -1891,6 +1897,7 @@ impl Engine {
                         if let Some(d) = det_bnr.as_mut() {
                             d.reset();
                         }
+                        far = None;
                     }
                     let (want_alice_spotter, want_yandex_spotter) = e.store.with(|s| (
                         s.has_profile_wake("alice"),
@@ -1970,7 +1977,19 @@ impl Engine {
                     if ready && enabled && !mic_muted && !busy && live.is_none() && !e.music_playing() {
                         let now = Instant::now();
                         let prob = det.default_prob().max(bnr.and_then(|_| det_bnr.as_ref()).map_or(0.0, |d| d.default_prob()));
-                        let whispered = || crate::whisper::whispered(e.st.lock().unwrap().ring.make_contiguous());
+                        let quiet = !raw_alsa.unwrap_or(false) && e.ear.lock().unwrap().quiet_room();
+                        let prob = match multi.as_deref().filter(|_| quiet) {
+                            Some(m) => {
+                                let (det, lift) = far.get_or_insert_with(|| (crate::wake::load_detector(&e.data, &e.store, training_enabled), Default::default()));
+                                det.feed_secondary(&lift.feed(m.iter().map(|f| f[2])), None, true);
+                                crate::whisper::Name::sure(prob, det.default_prob())
+                            }
+                            None => {
+                                far = None;
+                                prob
+                            }
+                        };
+                        let whispered = || e.ear.lock().unwrap().whispered();
                         if hit.is_none() && whispered_name.heard(now, prob) && whispered() {
                             hit = det.default_hit(prob);
                         }
@@ -2072,6 +2091,9 @@ impl Engine {
                         }
                     }
                     if let Some(live) = live {
+                        if let Some(whisper) = faint.whisper {
+                            clean = whisper;
+                        }
                         if !mic_muted && let Some(replay) = e.st.lock().unwrap().replay.as_mut() {
                             replay.push(&clean);
                         }
@@ -3011,11 +3033,10 @@ impl Engine {
         if by_word && !self.music_playing() {
             self.st.lock().unwrap().in_phrase = crate::addressed::phrase_before(&clip);
         }
-        *self.whisper.lock().unwrap() = Default::default();
-        if by_word {
-            let name = crate::whisper::name(&clip);
+        let name = self.ear.lock().unwrap().wake(by_word);
+        if let Some(name) = name {
             let whispered = name.whispering(false) == Some(true);
-            log::info!("Джарвис: позвали {} (звонких отрезков {})", if whispered { "шёпотом — отвечу так же" } else { "голосом" }, crate::whisper::percent(name.voiced()));
+            log::info!("Джарвис: позвали {} ({})", if whispered { "шёпотом — отвечу так же" } else { "голосом" }, name.describe());
             self.st.lock().unwrap().whispered = whispered;
         }
         // хвост перед срабатыванием: фразу часто начинают говорить сразу за «Джарвис»
@@ -4366,7 +4387,9 @@ impl Engine {
                 self.wait_for_local_phrase(opening_at);
             }
             let (_, init_stats) = {
+                let first_whisper = self.ear.lock().unwrap().first(preroll.len());
                 let mut st = self.st.lock().unwrap();
+                st.first_whisper = first_whisper;
                 handoff_initial_audio(
                     &mut st,
                     if p.is_classic() { "classic" } else { &p.engine },
@@ -4532,16 +4555,18 @@ impl Engine {
                         not_called_flag.store(true, Ordering::SeqCst);
                     }
                     if whisper.is_none() && !speaking && !x.dialog().muted() && loud(&pcm) {
-                        let voiced = {
-                            let heard = self.whisper.lock().unwrap();
-                            hushed = heard.whispering(hushed).unwrap_or(hushed);
-                            heard.voiced()
+                        let loud = {
+                            let ear = self.ear.lock().unwrap();
+                            hushed = ear.meter.whispering(hushed).unwrap_or(hushed);
+                            let loud = crate::faint::loudness(ear.level());
+                            log::info!("Джарвис: отвечаю {} (вопрос: {}{})", if hushed { "шёпотом" } else { "голосом" }, ear.meter.describe(),
+                                if hushed { format!(", громче обычного шёпота на {:.0} дБ", 20.0 * loud.log10()) } else { String::new() });
+                            loud
                         };
-                        log::info!("Джарвис: отвечаю {} (звонких отрезков в вопросе {})", if hushed { "шёпотом" } else { "голосом" }, crate::whisper::percent(voiced));
                         if hushed {
                             let turn = x.dialog().spoken().0;
                             let given = if said_before.0 == turn { said_before.1 } else { 0 };
-                            let mut reply = crate::hushed::Reply::new(&self.rt, self.whisper_synth(&s, &p), turn, given, x.dialog().is_turn_complete());
+                            let mut reply = crate::hushed::Reply::new(&self.rt, self.whisper_synth(&s, &p), turn, given, x.dialog().is_turn_complete(), loud);
                             reply.keep(pcm);
                             whisper = Some(reply);
                             self.leds.set(Mode::Thinking);
@@ -7313,6 +7338,22 @@ mod tests {
                 else { (vec![500; super::RATE / 4], vec![900; 5120]) };
             assert_eq!(got, [before, hold].concat());
             assert!(st.hold_clean.is_empty() && st.preroll_clean.is_empty());
+        }
+    }
+
+    /// Шёпот прошивка глушит: модель слышит начало разговора с необработанного микрофона.
+    #[test]
+    fn model_gets_the_whispered_opening_from_the_bare_microphone() {
+        let now = std::time::Instant::now();
+        let preroll = vec![5i16; super::RATE];
+        let whisper = [vec![700i16; super::RATE], vec![800; 5120]].concat();
+        for (cue, before) in [(false, super::RATE / 4), (true, 0)] {
+            let mut st = super::St { holding: true, hold: vec![9; 5120], hold_clean: vec![9; 5120], first_whisper: Some(whisper.clone()), ..Default::default() };
+            let spy = SpySession::new(now);
+            let sess: std::sync::Arc<dyn super::Session> = spy.clone();
+            super::handoff_initial_audio(&mut st, "chatgpt", &preroll, now, 0, cue, &sess);
+            assert_eq!(spy.fed.lock().unwrap().concat(), [vec![700; before], vec![800; 5120]].concat());
+            assert!(st.first_whisper.is_none());
         }
     }
 

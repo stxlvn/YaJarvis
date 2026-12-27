@@ -35,15 +35,37 @@ fn pitch(frame: &[f32]) -> f32 {
     .fold(0.0, f32::max)
 }
 
+/// Срез низких частот: прошлый вход и выход.
+#[derive(Clone, Copy, Default)]
+struct Cut(f32, f32);
+
+impl Cut {
+    fn pass(&mut self, x: f32, keep: f32) -> f32 {
+        self.1 = x - self.0 + keep * self.1;
+        self.0 = x;
+        self.1
+    }
+}
+
+/// Кадр речи: громкость согласных (выше 1,5 кГц) и голоса (ниже 4 кГц без гула комнаты), звонкость.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Frame {
+    hiss: f32,
+    voice: f32,
+    pitch: f32,
+}
+
 /// Слушает речь человека по кускам с микрофона.
 #[derive(Default)]
 pub struct Meter {
     rest: Vec<f32>,
-    odd: Option<i16>,
-    /// Срез гула ниже 65 Гц: прошлый вход и выход.
-    hum: (f32, f32),
-    /// Громкость и звонкость кадров.
-    frames: VecDeque<(f32, f32)>,
+    /// Энергия согласных: мощность верхних частот по отсчётам `rest`.
+    hiss: Vec<f32>,
+    odd: Option<(f32, f32)>,
+    low: [Cut; 2],
+    high: [Cut; 2],
+    last: f32,
+    frames: VecDeque<Frame>,
     /// Сколько ещё отсчётов занято хвостом своего звука.
     echo: usize,
 }
@@ -58,18 +80,27 @@ impl Meter {
         let echo = self.echo.min(pcm.len());
         self.echo -= echo;
         for &v in &pcm[echo..] {
-            let Some(a) = self.odd.take() else { self.odd = Some(v); continue };
-            let x = (f32::from(a) + f32::from(v)) / 2.0;
-            let y = x - self.hum.0 + 0.95 * self.hum.1;
-            self.hum = (x, y);
-            self.rest.push(y);
+            let v = f32::from(v);
+            let mut hiss = v;
+            self.high.iter_mut().for_each(|cut| hiss = cut.pass(hiss, 0.555));
+            let Some((a, power)) = self.odd.take() else { self.odd = Some((v, hiss * hiss)); continue };
+            let mut x = (a + v) / 2.0;
+            self.low.iter_mut().for_each(|cut| x = cut.pass(x, 0.889));
+            self.rest.push((x + self.last) / 2.0);
+            self.last = x;
+            self.hiss.push((power + hiss * hiss) / 2.0);
             if self.rest.len() == FRAME {
-                let level = (self.rest.iter().map(|v| v * v).sum::<f32>() / FRAME as f32).sqrt();
                 if self.frames.len() == KEEP {
                     self.frames.pop_front();
                 }
-                self.frames.push_back((level, pitch(&self.rest)));
+                let level = |power: f32| (power / FRAME as f32).sqrt();
+                self.frames.push_back(Frame {
+                    hiss: level(self.hiss.iter().sum()),
+                    voice: level(self.rest.iter().map(|v| v * v).sum()),
+                    pitch: pitch(&self.rest),
+                });
                 self.rest.drain(..HOP);
+                self.hiss.drain(..HOP);
             }
         }
     }
@@ -80,21 +111,48 @@ impl Meter {
         self.voiced().map(|share| share < limit)
     }
 
-    /// Доля звонких отрезков в речи.
+    /// С какой громкости кадр — речь: по согласным и по голосу.
+    fn speech(&self) -> Option<(f32, f32)> {
+        let limit = |level: fn(&Frame) -> f32| {
+            let mut levels: Vec<f32> = self.frames.iter().map(level).collect();
+            levels.sort_by(f32::total_cmp);
+            let (floor, loud) = (levels.get(levels.len() / 10)?, levels.get(levels.len() * 9 / 10)?);
+            Some((floor * 2.2).max(loud * 0.25).max(2.0))
+        };
+        Some((limit(|f| f.hiss)?, limit(|f| f.voice)?))
+    }
+
+    /// Доля звонких отрезков в речи. Ровный гул с тоном сам по себе звонким отрезком не считается.
     pub fn voiced(&self) -> Option<f32> {
-        let mut levels: Vec<f32> = self.frames.iter().map(|f| f.0).collect();
-        levels.sort_by(f32::total_cmp);
-        let (floor, loud) = (levels.get(levels.len() / 10)?, levels.get(levels.len() * 9 / 10)?);
-        let speech = (floor * 2.2).max(loud * 0.25).max(12.0);
-        let (said, voiced) = self.frames.iter().filter(|f| f.0 >= speech)
-            .fold((0usize, 0usize), |(n, v), f| (n + 1, v + usize::from(f.1 > VOICED)));
+        let (hiss, voice) = self.speech()?;
+        let (said, voiced) = self.frames.iter().filter(|f| f.hiss >= hiss || f.voice >= voice)
+            .fold((0usize, 0usize), |(n, v), f| (n + 1, v + usize::from(f.pitch > VOICED && f.voice >= voice)));
         (said >= ENOUGH).then(|| voiced as f32 / said as f32)
     }
-}
 
-/// Доля звонких отрезков для журнала.
-pub fn percent(share: Option<f32>) -> String {
-    share.map_or("— речи мало".into(), |share| format!("{:.0}%", share * 100.0))
+    /// Насколько громко слышно речь.
+    pub fn level(&self) -> Option<f32> {
+        let (hiss, voice) = self.speech()?;
+        let mut levels: Vec<f32> = self.frames.iter().filter(|f| f.hiss >= hiss || f.voice >= voice)
+            .map(|f| f.hiss.hypot(f.voice)).collect();
+        levels.sort_by(f32::total_cmp);
+        levels.get(levels.len() * 3 / 4).copied()
+    }
+
+    /// Для журнала.
+    pub fn describe(&self) -> String {
+        match (self.voiced(), self.level()) {
+            (Some(share), Some(level)) => format!("звонких отрезков {:.0}%, громкость {level:.0}", share * 100.0),
+            _ => "речи мало".into(),
+        }
+    }
+
+    /// Говорят прямо сейчас.
+    pub fn speaking(&self) -> bool {
+        self.speech().is_some_and(|(hiss, voice)| {
+            self.frames.iter().rev().take(5).filter(|f| f.hiss >= hiss || f.voice >= voice).count() >= 3
+        })
+    }
 }
 
 /// Как сказали имя в конце записи.
@@ -102,11 +160,6 @@ pub fn name(clip: &[i16]) -> Meter {
     let mut meter = Meter::default();
     meter.feed(&clip[clip.len().saturating_sub(MIC_RATE as usize * 3 / 2)..]);
     meter
-}
-
-/// Имя в конце записи сказали шёпотом.
-pub fn whispered(clip: &[i16]) -> bool {
-    name(clip).whispering(false) == Some(true)
 }
 
 /// Имя шёпотом: модель слова училась на голосе и уверена в нём меньше. Порог для шёпота свой, но
@@ -119,10 +172,17 @@ pub struct Name {
 }
 
 impl Name {
-    /// Живой шёпот даёт 0,26–0,52. Другие слова шёпотом («барбарис», «кипарис»), шум воды и шипение
-    /// выше 0,16 не поднимаются.
+    /// В основном канале живой шёпот даёт 0,26–0,52. Другие слова шёпотом («барбарис», «кипарис»),
+    /// шум воды и шипение выше 0,17 не поднимаются.
     const ENOUGH: f32 = 0.2;
     const WORTH: f32 = 0.12;
+    /// В усиленном канале уверенность выше у всех слов.
+    const LIFTED: f32 = 0.5;
+
+    /// Уверенность по двум каналам, приведённая к основному.
+    pub fn sure(main: f32, lifted: f32) -> f32 {
+        main.max(lifted * Self::ENOUGH / Self::LIFTED)
+    }
 
     /// Пора проверить запись: уверенности для шёпота хватает. Не чаще раза в 100 мс.
     pub fn heard(&mut self, now: Instant, prob: f32) -> bool {
@@ -156,7 +216,7 @@ mod tests {
 
     const SECOND: usize = MIC_RATE as usize;
 
-    fn hiss(seed: &mut u32) -> f32 {
+    fn noise(seed: &mut u32) -> f32 {
         *seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
         ((*seed >> 16) as i32 % 2001 - 1000) as f32 / 1000.0
     }
@@ -168,9 +228,13 @@ mod tests {
             let on = i > SECOND / 2 && i % (SECOND * 3 / 10) < SECOND / 5;
             let t = i as f32 / SECOND as f32 * std::f32::consts::TAU * 130.0;
             let tone = (1..12).map(|k| (t * k as f32).sin() / k as f32).sum::<f32>();
-            let sound = if voice { tone } else { hiss(&mut seed) };
-            (if on { sound * level } else { 0.0 } + hiss(&mut seed) * room) as i16
+            let sound = if voice { tone } else { noise(&mut seed) };
+            (if on { sound * level } else { 0.0 } + noise(&mut seed) * room) as i16
         }).collect()
+    }
+
+    fn whispered(clip: &[i16]) -> bool {
+        name(clip).whispering(false) == Some(true)
     }
 
     #[test]
@@ -195,18 +259,18 @@ mod tests {
     #[test]
     fn echo_of_the_wake_sound_is_not_a_voice() {
         let question = speech(false, 60.0, 6.0);
-        let heard: Vec<i16> = question.iter().enumerate().map(|(i, &v)| {
+        let heard: Vec<i16> = question[..SECOND * 11 / 10].iter().enumerate().map(|(i, &v)| {
             let t = i as f32 / SECOND as f32;
             let cue = (t * std::f32::consts::TAU * 220.0).sin() * 6000.0 * (-6.9 * t / 0.35).exp();
             v.saturating_add(cue as i16)
         }).collect();
         let mut meter = Meter::default();
         meter.feed(&heard);
-        assert_ne!(meter.whispering(false), Some(true), "без паузы на эхо шёпот не узнать");
+        assert!(meter.voiced() > Some(0.2), "эхо похоже на голос: {}", meter.describe());
         for chunk in [320, 7000] {
             meter.playing();
             heard.chunks(chunk).for_each(|c| meter.feed(c));
-            assert_eq!(meter.whispering(false), Some(true));
+            assert!(meter.voiced().is_some_and(|share| share < 0.1), "{}", meter.describe());
         }
         meter.playing();
         meter.feed(&speech(true, 800.0, 6.0));
