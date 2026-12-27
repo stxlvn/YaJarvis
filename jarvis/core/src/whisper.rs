@@ -119,10 +119,10 @@ pub struct Name {
 }
 
 impl Name {
-    /// Живой шёпот даёт 0,29–0,52. Другие слова шёпотом («барбарис», «кипарис»), шум воды и шипение
+    /// Живой шёпот даёт 0,26–0,52. Другие слова шёпотом («барбарис», «кипарис»), шум воды и шипение
     /// выше 0,16 не поднимаются.
-    const ENOUGH: f32 = 0.25;
-    const WORTH: f32 = 0.15;
+    const ENOUGH: f32 = 0.2;
+    const WORTH: f32 = 0.12;
 
     /// Пора проверить запись: уверенности для шёпота хватает. Не чаще раза в 100 мс.
     pub fn heard(&mut self, now: Instant, prob: f32) -> bool {
@@ -230,8 +230,8 @@ mod tests {
     fn whispered_name_has_its_own_threshold() {
         let (t, ms) = (Instant::now(), Duration::from_millis);
         let mut name = Name::default();
-        assert!(!name.heard(t, 0.2));
-        assert!(name.heard(t, 0.29));
+        assert!(!name.heard(t, 0.17));
+        assert!(name.heard(t, 0.26));
         assert!(!name.heard(t + ms(50), 0.6), "запись проверяем не на каждом кадре");
         assert!(name.heard(t + ms(100), 0.6));
     }
