@@ -99,6 +99,22 @@ async fn gemini_stream(gemini:&GeminiVoice<'_>,model:&str,body:Value,timeout:Dur
         match result {Err(err) if !heard=>Err(err),result=>Ok(result)}
     }).await
 }
+/// Проверка скорости: весь ответ одним запросом (`stream` = false) или потоком. Когда пришёл первый звук и сам звук.
+pub(crate) async fn speech_check(host:&Host,settings:&Settings,model:&str,voice:&str,text:&str,stream:bool)->Result<(Duration,Vec<i16>,Vec<(Duration,usize)>),String>{
+    let gemini=GeminiVoice{host,settings,pool:None,proxy:None};
+    let start=std::time::Instant::now();
+    if !stream{
+        let result=gemini_voice_request(&gemini,"tts",model,gemini_tts_body(text,voice),Duration::from_secs(60)).await?;
+        let pcm=tts_samples(&result)?;let at=start.elapsed();
+        return Ok((at,pcm.clone(),vec![(at,pcm.len())]));
+    }
+    let (sound,mut pieces)=mpsc::unbounded_channel();
+    let make=async move{gemini_stream(&gemini,model,gemini_stream_body(model,text,voice,None),Duration::from_secs(60),&sound).await};
+    let listen=async{let (mut all,mut times)=(vec![],vec![]);while let Some(pcm)=pieces.recv().await{times.push((start.elapsed(),pcm.len()));all.extend(pcm);}(all,times)};
+    let (made,(all,times))=tokio::join!(make,listen);
+    made??;
+    Ok((times.first().map_or(start.elapsed(),|t|t.0),all,times))
+}
 /// Текст шёпотом, куски 24 кГц уходят в `sound`. Голоса каталога и обычные называются по-разному: не подошёл первый, берём следующий.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn whisper(host:&Host,settings:&Settings,pool:Option<&crate::gemini_pool::GeminiPool>,proxy:Option<&crate::vpn::Proxy>,model:&str,voices:&[&str],text:&str,sound:&mpsc::UnboundedSender<Vec<i16>>)->Result<(),String>{

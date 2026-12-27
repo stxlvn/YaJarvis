@@ -341,6 +341,38 @@ fn main() {
         });
         return;
     }
+    // скорость озвучки «Своего пайплайна»: jarvis speech-check -data /data/opt/jarvisd "текст" папка
+    if std::env::args().nth(1).as_deref() == Some("speech-check") {
+        let store = settings::Store::open(f.data.join("settings.json")).expect("настройки").get();
+        let args: Vec<String> = std::env::args().skip(2).filter(|a| !a.starts_with('-') && std::path::Path::new(a) != f.data).collect();
+        let (text, dir) = (args[0].clone(), std::path::PathBuf::from(&args[1]));
+        let host = plugins::Host::new(dir.clone(), plugins::Hooks {
+            request: Box::new(|_, _, _| Box::pin(async { Ok(serde_json::json!({})) })),
+            ..Default::default()
+        });
+        tokio::runtime::Runtime::new().expect("tokio").block_on(async {
+            for model in [settings::GEMINI_TTS_DEFAULT_MODEL, "gemini-3.8-flash-tts", "gemini-3.8-flash-lite-tts"] {
+                for stream in [false, true] {
+                    let how = if stream { "потоком" } else { "целиком" };
+                    match classic_voice::speech_check(&host, &store, model, settings::GEMINI_TTS_DEFAULT_VOICE, &text, stream).await {
+                        Ok((first, pcm, times)) => {
+                            // Запас: сколько звука уже есть к моменту, когда плеер до него дойдёт. Меньше нуля — пауза.
+                            let (mut have, mut spare) = (0.0, f64::MAX);
+                            for (at, n) in &times {
+                                if have > 0.0 { spare = spare.min(have - (at.as_secs_f64() - first.as_secs_f64())); }
+                                have += *n as f64 / 24000.0;
+                            }
+                            let spare = if spare == f64::MAX { "-".to_owned() } else { format!("{spare:.2} с") };
+                            println!("{model} {how}: первый звук {:.2} с, последний {:.2} с, кусков {}, звука {:.1} с, запас {spare}", first.as_secs_f64(), times.last().map_or(0.0, |t| t.0.as_secs_f64()), times.len(), pcm.len() as f64 / 24000.0);
+                            std::fs::write(dir.join(format!("{model}-{}.pcm", if stream { "stream" } else { "whole" })), pcm.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>()).expect("запись");
+                        }
+                        Err(e) => println!("{model} {how}: ошибка: {}", e.chars().take(300).collect::<String>()),
+                    }
+                }
+            }
+        });
+        return;
+    }
     // разговор с Gemini без колонки: jarvis live-check -data /data/opt/jarvisd вопрос.raw папка вариант повторов
     if std::env::args().nth(1).as_deref() == Some("live-check") {
         use serde_json::{Value, json};
