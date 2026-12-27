@@ -370,9 +370,10 @@ fn main() {
         tokio::runtime::Runtime::new().expect("tokio").block_on(async {
             for n in 0..args.get(3).and_then(|n| n.parse().ok()).unwrap_or(1usize) {
                 let provider = host.provider("gemini").expect("gemini");
-                let opened = match provider.request("live.open", json!({"key":key,"session":setup}), Duration::from_secs(20)).await { Ok(v) => v, Err(e) => { println!("{variant}: не открылся: {e}"); return; } };
+                let opened = match provider.request("live.open", json!({"key":key,"session":null}), Duration::from_secs(20)).await { Ok(v) => v, Err(e) => { println!("{variant}: не открылся: {e}"); return; } };
                 let id = opened["id"].clone();
                 let send = |event: Value| { let (provider, id) = (provider.clone(), id.clone()); async move { provider.request("live.send", json!({"id":id,"event":event}), Duration::from_secs(5)).await } };
+                if let Err(e) = send(setup.clone()).await { println!("{variant}: настройки не ушли: {e}"); return; }
                 let mut pcm = question.clone();
                 pcm.resize(pcm.len() + 32_000 * 20, 0);
                 let mut frames = pcm.chunks(1280);
@@ -383,7 +384,7 @@ fn main() {
                 let mut done = 0;
                 loop {
                     let at = |t0: Instant| t0.elapsed().as_secs_f64() - asked;
-                    if last.elapsed() > Duration::from_secs(9) || at(t0) > 18.0 { break; }
+                    if last.elapsed() > Duration::from_secs(14) || at(t0) > 18.0 { break; }
                     if let Some((when, call)) = answer_at.clone() && Instant::now() >= when {
                         answer_at = None;
                         println!("  {:6.2}  -> ответ инструмента", at(t0));
@@ -394,7 +395,7 @@ fn main() {
                             let _ = send(json!({"realtimeInput":{"audio":{"mimeType":"audio/pcm;rate=16000","data":base64::Engine::encode(&base64::engine::general_purpose::STANDARD, frame)}}})).await;
                         },
                         reply = provider.request("live.recv", json!({"id":id}), Duration::from_millis(400)) => {
-                            let Ok(mut message) = reply else { continue };
+                            let mut message = match reply { Ok(m) => m, Err(e) if e.contains("вовремя") => continue, Err(e) => { println!("  ошибка: {e}"); break; } };
                             if message.is_null() || message.get("close").is_some() { println!("  закрыт: {message}"); break; }
                             let event = message["event"].take();
                             if event.get("setupComplete").is_some() { started = true; t0 = Instant::now(); last = t0; continue; }
