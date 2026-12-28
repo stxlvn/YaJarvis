@@ -157,11 +157,11 @@
   .cat-tools select {width:auto;height:var(--pref-h,34px);min-height:var(--pref-h,34px);border-radius:var(--pref-r,8px);font-size:13.5px}
   .cat-sources {margin:0;width:fit-content;max-width:100%;flex-wrap:wrap;border-radius:var(--pref-r,8px)}
   .cat-sources button {height:calc(var(--pref-h,34px) - 6px);min-height:0;padding:0 12px;border-radius:calc(var(--pref-r,8px) - 2px);font-size:13px}
-  .cat-sources small {margin-left:6px;color:var(--fg3)}
+  .cat-sources small {margin-left:6px;color:var(--fg2)}
   .cat-row {display:grid;grid-template-columns:36px minmax(0,1fr) auto;align-items:center;gap:14px;padding:13px 0;border-top:1px solid var(--soft-line);border-radius:0;box-shadow:none}
   .cat-row:first-child {border-top:0}
   .cat-ic {display:grid;place-items:center;width:36px;height:36px;border-radius:10px;background:var(--raise);color:var(--fg2)}
-  .cat-ic.installed {color:#ff9044;background:rgb(255 144 68 / .13)}
+  .cat-ic.installed {color:var(--acc-ink);background:var(--acc-soft)}
   .cat-ic :global(.ic) {width:18px;height:18px}
   .cat-t {display:grid;gap:2px;min-width:0}
   .cat-t b {font-size:14px;font-weight:620;display:flex;align-items:center;gap:8px;flex-wrap:wrap}

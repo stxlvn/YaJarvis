@@ -1,6 +1,8 @@
 <script>
   import { onMount } from "svelte";
   import { icon, toast } from "#helpers/core.js";
+  import { QUESTION, trackDraft } from "#helpers/drafts.js";
+  import { SCHEME_COLORS, schemeColors, switchScheme, themeVars, unreadable } from "#helpers/themeColors.js";
   import {
     activateTheme,
     deleteCustomTheme,
@@ -63,85 +65,59 @@
   let editName = $state("Моя тема");
   let editScheme = $state("dark");
   let editPreviewScreen = $state("home");
-  let editBg0 = $state("#121218");
-  let editBg = $state("#14141a");
-  let editCard = $state("#1b1b22");
-  let editSide = $state("#15151a");
-  let editChat = $state("#15151b");
-  let editFg = $state("#f7f5f4");
-  let editFg2 = $state("#b0afb9");
-  let editAcc = $state("#ff8c43");
+  let editColors = $state.raw(SCHEME_COLORS.dark);
+  let editOriginal = $state.raw(null); // тема, из которой открыли редактор: её оттенки не теряем
   let editRadius = $state(16);
   let editBlur = $state(0);
   let editBgOpacity = $state(30);
   let editCustomCss = $state("");
   let editHasBg = $state(false);
+  let savedDraft = "";
   let fileInput = $state();
   let bgInput = $state();
 
-  const hexOr = (v, fallback) => (/^#[0-9a-f]{6}$/i.test(String(v || "").trim()) ? v.trim() : fallback);
   const norm = (value) => String(value || "").toLowerCase().replaceAll("ё", "е");
 
   let liveEditTheme = $derived({
     id: editId || "preview",
     name: editName || "Моя тема",
     scheme: editScheme,
-    vars: {
-      "--bg0": editBg0,
-      "--bg": editBg,
-      "--card": editCard,
-      "--side-bg": editSide,
-      "--chat-bg": editChat,
-      "--fg": editFg,
-      "--fg2": editFg2,
-      "--acc": editAcc,
-      "--raise": editScheme === "light" ? "#e9edf5" : "#25252e",
-      "--line": editScheme === "light" ? "#d4dae6" : "#303039",
-      "--acc-soft": editScheme === "light" ? "#ffebdc" : "#432d23",
-    },
+    vars: themeVars(editOriginal, editColors, editRadius),
   });
+  let poorText = $derived(unreadable(editColors));
+
+  const draftState = () => JSON.stringify([editName, editScheme, editColors, editRadius, editBlur, editBgOpacity, editCustomCss]);
+  const draftChanged = () => view === "editor" && draftState() !== savedDraft;
+  onMount(() => trackDraft(draftChanged));
 
   function openEditorFor(theme) {
     if (!theme) return;
-    const isLight = theme.scheme === "light";
-    const v = theme.vars || {};
+    editOriginal = theme;
     editId = theme.builtin ? "" : (theme.installed ? theme.id : "");
     editName = theme.builtin ? `${theme.name} (копия)` : theme.name;
-    editScheme = isLight ? "light" : "dark";
-    editBg0 = hexOr(v["--bg0"], isLight ? "#eef1f6" : "#121218");
-    editBg = hexOr(v["--bg"], isLight ? "#f5f7fb" : "#14141a");
-    editCard = hexOr(v["--card"], isLight ? "#ffffff" : "#1b1b22");
-    editSide = hexOr(v["--side-bg"], isLight ? "#f8f9fc" : "#15151a");
-    editChat = hexOr(v["--chat-bg"], isLight ? "#f1f4f9" : "#15151b");
-    editFg = hexOr(v["--fg"], isLight ? "#14161f" : "#f7f5f4");
-    editFg2 = hexOr(v["--fg2"], isLight ? "#4d5364" : "#b0afb9");
-    editAcc = hexOr(v["--acc"], isLight ? "#e56a1c" : "#ff8c43");
-    editRadius = parseInt(String(v["--radius"] || "16"), 10) || 16;
+    editScheme = theme.scheme === "light" ? "light" : "dark";
+    editColors = schemeColors(theme.vars, editScheme);
+    editRadius = parseInt(String(theme.vars?.["--radius"] || "16"), 10) || 16;
     editBlur = Number(theme.backdrop_blur || 0);
     editBgOpacity = Math.round(Number(theme.bg_opacity ?? 0.3) * 100);
     editCustomCss = theme.custom_css || "";
-    editHasBg = Boolean(theme.has_bg);
+    editHasBg = Boolean(editId && theme.has_bg);
+    savedDraft = draftState();
     view = "editor";
   }
 
   function startNewTheme() {
-    editId = "";
-    editName = "Моя тема";
-    editScheme = "dark";
-    editBg0 = "#121218";
-    editBg = "#14141a";
-    editCard = "#1b1b22";
-    editSide = "#15151a";
-    editChat = "#15151b";
-    editFg = "#f7f5f4";
-    editFg2 = "#b0afb9";
-    editAcc = "#ff8c43";
-    editRadius = 16;
-    editBlur = 0;
-    editBgOpacity = 30;
-    editCustomCss = "";
-    editHasBg = false;
-    view = "editor";
+    openEditorFor({ name: "Моя тема", scheme: "dark", vars: {} });
+  }
+
+  function closeEditor() {
+    if (draftChanged() && !confirm(QUESTION)) return;
+    view = "catalog";
+  }
+
+  function pickScheme(event) {
+    editScheme = event.currentTarget.value;
+    editColors = switchScheme(editColors, editScheme);
   }
 
   async function refreshThemes() {
@@ -375,9 +351,9 @@
     if (!file || !editId) return;
     void run("bg", async () => {
       const res = await uploadThemeWallpaper(editId, file);
-      editHasBg = true;
+      // Редактор не перечитываем: в нём могут быть несохранённые цвета.
+      editHasBg = Boolean(res.theme?.has_bg);
       await refreshThemes();
-      if (res.theme) openEditorFor({ ...res.theme, installed: true });
       toast("Обои загружены");
     });
   }
@@ -387,26 +363,12 @@
       toast("Укажите название темы", true);
       return;
     }
-    const isLight = editScheme === "light";
     await run("save", async () => {
       const res = await saveCustomTheme({
         id: editId,
         name: editName.trim(),
         scheme: editScheme,
-        vars: {
-          "--bg0": editBg0,
-          "--bg": editBg,
-          "--card": editCard,
-          "--soft": editCard,
-          "--fg": editFg,
-          "--fg2": editFg2,
-          "--acc": editAcc,
-          "--acc-ink": editAcc,
-          "--side-bg": editSide,
-          "--chat-bg": editChat,
-          "--radius": `${editRadius}px`,
-          "--on-acc": isLight ? "#ffffff" : "#1a1109",
-        },
+        vars: themeVars(editOriginal, editColors, editRadius),
         backdrop_blur: Number(editBlur) || 0,
         bg_opacity: Math.max(5, Math.min(100, Number(editBgOpacity) || 30)) / 100,
         custom_css: editCustomCss,
@@ -418,16 +380,16 @@
     });
   }
 
-  let paletteFields = $derived([
-    { key: "bg0", label: "Фон страницы", value: editBg0, set: (v) => (editBg0 = v) },
-    { key: "bg", label: "Область окна", value: editBg, set: (v) => (editBg = v) },
-    { key: "card", label: "Карточки", value: editCard, set: (v) => (editCard = v) },
-    { key: "side", label: "Боковое меню", value: editSide, set: (v) => (editSide = v) },
-    { key: "chat", label: "Фон чата", value: editChat, set: (v) => (editChat = v) },
-    { key: "fg", label: "Основной текст", value: editFg, set: (v) => (editFg = v) },
-    { key: "fg2", label: "Вторичный текст", value: editFg2, set: (v) => (editFg2 = v) },
-    { key: "acc", label: "Акцент", value: editAcc, set: (v) => (editAcc = v) },
-  ]);
+  const paletteFields = [
+    ["--bg0", "Фон страницы"],
+    ["--bg", "Область окна"],
+    ["--card", "Карточки"],
+    ["--side-bg", "Боковое меню"],
+    ["--chat-bg", "Фон чата"],
+    ["--fg", "Основной текст"],
+    ["--fg2", "Вторичный текст"],
+    ["--acc", "Акцент"],
+  ];
 </script>
 
 {#if view === "editor"}
@@ -437,13 +399,14 @@
       <p class="sub">Тема сохраняется на колонке и сразу применяется на ПК и телефоне.</p>
     </div>
     <div class="actions">
-      <button type="button" class="btn sm ghost ed-back-btn" onclick={() => (view = "catalog")}>
+      <button type="button" class="btn sm ghost ed-back-btn" onclick={closeEditor}>
         {@html icon("right")} К каталогу тем
       </button>
     </div>
   </header>
 
-  <section class="sec">
+  <div class="ed-grid">
+  <section class="sec ed-preview">
     <div class="sec-h">
       <h2>Предпросмотр</h2>
       <p>Изменения палитры сразу видны на макете панели.</p>
@@ -463,6 +426,7 @@
     </div>
   </section>
 
+  <div class="ed-form">
   <section class="sec">
     <div class="sec-h"><h2>Основные параметры</h2></div>
     <div class="sec-b">
@@ -472,7 +436,7 @@
       </div>
       <div class="f">
         <label for="th-scheme">Базовая схема</label>
-        <select id="th-scheme" bind:value={editScheme}>
+        <select id="th-scheme" value={editScheme} onchange={pickScheme}>
           <option value="dark">Тёмная</option>
           <option value="light">Светлая</option>
         </select>
@@ -485,11 +449,12 @@
         </div>
       </div>
       <div class="f">
-        <label for="th-blur">Размытие / Glass</label>
+        <label for="th-blur">Эффект стекла</label>
         <div class="ctl rng">
           <input id="th-blur" type="range" min="0" max="28" step="2" bind:value={editBlur}>
-          <span class="val">{editBlur} px</span>
+          <span class="val">{editBlur ? `${editBlur} px` : "нет"}</span>
         </div>
+        <small>Карточки становятся полупрозрачными, фон под ними размывается. Заметнее всего с обоями.</small>
       </div>
     </div>
   </section>
@@ -501,21 +466,24 @@
     </div>
     <div class="sec-b ed-palette-wrap">
       <div class="color-grid">
-        {#each paletteFields as cf (cf.key)}
+        {#each paletteFields as [key, label] (key)}
           <label class="color-card">
             <span class="color-dot-wrap">
               <svg class="color-dot" viewBox="0 0 28 28" aria-hidden="true">
-                <circle cx="14" cy="14" r="12.5" fill={cf.value} stroke="currentColor" stroke-opacity="0.22" stroke-width="1.5" />
+                <circle cx="14" cy="14" r="12.5" fill={editColors[key]} stroke="currentColor" stroke-opacity="0.22" stroke-width="1.5" />
               </svg>
-              <input type="color" value={cf.value} oninput={(e) => cf.set(e.currentTarget.value)}>
+              <input type="color" value={editColors[key]} oninput={(e) => { editColors = { ...editColors, [key]: e.currentTarget.value }; }}>
             </span>
             <span class="color-info">
-              <b>{cf.label}</b>
-              <code>{cf.value}</code>
+              <b>{label}</b>
+              <code>{editColors[key]}</code>
             </span>
           </label>
         {/each}
       </div>
+      {#if poorText.length}
+        <p class="note bad ed-poor" role="status">Плохо читается: {poorText.join(", ").toLowerCase()}. Сделайте текст контрастнее.</p>
+      {/if}
     </div>
   </section>
 
@@ -527,7 +495,7 @@
     <div class="sec-b">
       <div class="f">
         <label for="th-bg-btn">Фоновое изображение</label>
-        <span class="ctl">
+        <span class="ctl ed-bg">
           <input type="file" bind:this={bgInput} accept=".png,.jpg,.jpeg,.webp,.svg,image/*" hidden onchange={onUploadBg}>
           <button id="th-bg-btn" type="button" class="btn" disabled={!editId || !!busy} onclick={() => bgInput.click()}>
             {editHasBg ? "Заменить обои" : "Загрузить обои"}
@@ -561,7 +529,7 @@
             type="button"
             class={["btn", confirmDeleteId === editId ? "danger" : "ghost danger"]}
             disabled={!!busy}
-            onclick={() => askDelete({ id: editId, name: editName })}
+            onclick={() => askDelete({ id: editId, name: editOriginal?.name || editName })}
           >
             {confirmDeleteId === editId ? "Точно удалить?" : "Удалить"}
           </button>
@@ -569,6 +537,8 @@
       </div>
     </div>
   </section>
+  </div>
+  </div>
 {:else}
   <header class="ph">
     <h1>Темы и оформление</h1>
@@ -817,7 +787,7 @@
   .cat-tools select { width: auto; height: var(--pref-h, 34px); min-height: var(--pref-h, 34px); border-radius: var(--pref-r, 8px); font-size: 13.5px; }
   .cat-sources { margin: 0; width: fit-content; max-width: 100%; flex-wrap: wrap; border-radius: var(--pref-r, 8px); }
   .cat-sources button { height: calc(var(--pref-h, 34px) - 6px); min-height: 0; padding: 0 12px; border-radius: calc(var(--pref-r, 8px) - 2px); font-size: 13px; }
-  .cat-sources small { margin-left: 6px; color: var(--fg3); }
+  .cat-sources small { margin-left: 6px; color: var(--fg2); }
   .cat-row { display: grid; grid-template-columns: 44px minmax(0, 1fr) auto; align-items: center; gap: 14px; padding: 13px 0; border-top: 1px solid var(--soft-line); border-radius: 0; box-shadow: none; }
   .cat-row:first-child { border-top: 0; }
   .cat-ic { display: grid; place-items: center; width: 44px; height: 34px; padding: 0; border-radius: 9px; border: 1px solid var(--line2); background: var(--raise); overflow: hidden; cursor: pointer; transition: transform .15s, border-color .15s; }
@@ -858,6 +828,13 @@
   :global(#view.pinned-page) .ed-ph h1 { display: block; }
   .ed-back-btn { white-space: nowrap; }
   .ed-back-btn :global(.ic) { width: 14px; height: 14px; transform: rotate(180deg); }
+  /* Макет рядом с настройками: цвет меняется на виду, без прокрутки туда и обратно. */
+  .ed-grid, .ed-form { min-width: 0; }
+  @container (min-width: 860px) {
+    .ed-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 44%); gap: 0 28px; align-items: start; }
+    .ed-form { grid-column: 1; grid-row: 1; }
+    .ed-preview { grid-column: 2; grid-row: 1; position: sticky; top: 12px; }
+  }
   .ed-preview-box { padding: 14px 16px !important; display: grid; gap: 10px; }
   .ed-preview-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; border: 0 !important; padding: 0 !important; }
   .ed-live-meta { font-size: 12.5px; color: var(--fg2); }
@@ -875,6 +852,7 @@
   .color-dot-wrap input[type="color"] { position: absolute; inset: 0; opacity: 0; width: 100%; height: 100%; cursor: pointer; border: 0; padding: 0; }
   .color-info { display: grid; gap: 1px; min-width: 0; }
   .color-info b { font-size: 13px; font-weight: 600; color: var(--fg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .ed-poor { margin: 12px 0 0; }
   .color-info code { font-size: 11.5px; color: var(--fg2); text-transform: uppercase; }
   .ed-save-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-block: 14px !important; }
 
@@ -920,6 +898,8 @@
     :global(#view.pinned-page) .cat-row { padding: 15px 0; }
   }
   @media (max-width: 560px) {
+    .ed-ph .ed-back-btn { margin-left: -13px; }
+    .ed-form .ctl > .btn { flex: 1; }
     .cat-tools { grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.22fr); }
     .cat-search { grid-column: 1 / -1; }
     .cat-tools select { width: 100%; height: 40px; min-height: 40px; font-size: 13px; padding-inline: 10px 26px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

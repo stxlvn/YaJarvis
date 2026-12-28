@@ -3,6 +3,7 @@ import { api, toast } from "#helpers/core.js";
 import { reload } from "#state/panelState.js";
 
 let appliedRevision = -1;
+let latest = null;
 
 export function applyThemeCss(revision) {
   if (typeof document === "undefined") return;
@@ -10,18 +11,23 @@ export function applyThemeCss(revision) {
   if (appliedRevision === rev && document.getElementById("jarvis-theme-css")) return;
   appliedRevision = rev;
 
-  const href = `/api/panel/theme.css?v=${rev}-${Date.now()}`;
-  const prev = document.getElementById("jarvis-theme-css");
   const next = document.createElement("link");
   next.rel = "stylesheet";
-  next.href = href;
+  next.href = `/api/panel/theme.css?v=${rev}-${Date.now()}`;
+  next.dataset.theme = "";
+  latest = next;
   next.addEventListener("load", () => {
-    if (prev && prev !== next) prev.remove();
+    // Тему успели сменить ещё раз: эти стили уже не нужны. Иначе от прошлой темы оставался её CSS.
+    if (latest !== next) return next.remove();
+    for (const old of document.querySelectorAll("#jarvis-theme-css, link[data-theme]")) {
+      if (old !== next) old.remove();
+    }
     next.id = "jarvis-theme-css";
     syncMetaColors();
   }, { once: true });
   next.addEventListener("error", () => {
     next.remove();
+    if (latest === next) appliedRevision = -1;
   }, { once: true });
   document.head.appendChild(next);
 }

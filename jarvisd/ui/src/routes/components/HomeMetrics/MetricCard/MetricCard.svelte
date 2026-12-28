@@ -29,4 +29,7 @@
   @container (max-width: 140px) {
     .detail {display:none}
   }
+  @container (max-width: 78px) {
+    .spark {display:none}
+  }
 </style>

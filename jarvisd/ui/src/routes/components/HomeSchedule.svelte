@@ -6,6 +6,7 @@
   import ScheduleSheet from "./ScheduleSheet.svelte";
   import { page } from "$app/state";
   import { goto } from "$app/navigation";
+  import { fitRows } from "#helpers/fitRows.js";
 
   const labels = { alarm: "Будильник", timer: "Таймер", reminder: "Напоминание" };
   const shortLabels = { alarm: "Будил.", timer: "Таймер", reminder: "Напомн." };
@@ -135,7 +136,7 @@
   {#if !populated}
     <p class="none">{loaded || error ? "Сейчас ничего нет" : ""}</p>
   {:else}
-    <div class="events">
+    <div class="events" use:fitRows>
       {#if ringing}
         <div class="ringing" role="alert">
           <strong>{ringing.label || (ringing.kind === "timer" ? "Время вышло" : labels[ringing.kind])} {ringing.kind === "alarm" ? ringing.time : ""}</strong>
@@ -184,9 +185,9 @@
   {/if}
   <div class="create">
     {#each Object.entries(labels) as [kind, label]}
-      <button type="button" class={"add-" + kind} disabled={busy} aria-haspopup="dialog"
+      <button type="button" class={"add-" + kind} disabled={busy} aria-haspopup="dialog" aria-label={"Добавить: " + label.toLowerCase()}
         onclick={() => editor = {kind}}>
-        {@html icon("plus")}<span class="add-full">{label}</span><span class="add-short">{shortLabels[kind]}</span>
+        {@html icon("plus")}<span class="add-full">{label}</span><span class="add-short">{shortLabels[kind]}</span><span class="add-icon">{@render symbol(kind)}</span>
       </button>
     {/each}
   </div>
@@ -220,7 +221,8 @@
     padding:6px 0;width:100%;border-top:1px solid var(--soft-line);
   }
   .create button {flex-direction:row;font-size:clamp(11px,3.3cqi,13.5px);gap:4px;padding:0 4px;white-space:nowrap;min-width:0;overflow:hidden}
-  .add-short {display:none}
+  .add-short,.add-icon {display:none}
+  .create .symbol {width:18px;height:18px;flex:none}
   .create :global(.ic) {width:15px;height:15px;flex:none;color:var(--acc-ink);stroke-width:2}
   .none {flex:1;display:grid;place-items:center;min-height:96px;margin:0;color:var(--fg2);font:500 14px/1.4 var(--sans);text-align:center}
   .agenda-top {display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 0 4px;min-width:0}
@@ -278,5 +280,9 @@
     .summary small::before {content:"· ";opacity:.65}
     .create button {gap:2px;font-size:11.5px;padding:0 2px}
     .create :global(.ic) {width:13px;height:13px}
+  }
+  @container(max-width:235px) {
+    .create .add-short {display:none}
+    .create .add-icon {display:inline-flex}
   }
 </style>

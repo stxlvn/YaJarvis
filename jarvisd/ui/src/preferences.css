@@ -61,7 +61,7 @@
 :is(#view.settings-list) .f>label:not(.sw) {font-size:14px;font-weight:520;color:var(--fg);line-height:1.45;margin:0}
 :is(#view.settings-list) .f .val {font-size:13px;font-weight:550;color:var(--fg2);font-variant-numeric:tabular-nums}
 :is(#view.settings-list) :is(.f,input,select,textarea,.sec-b,.row,.grid,.seg) {min-width:0;max-width:100%}
-:is(#view.settings-list) input[type=range] {width:100%;margin:0;accent-color:var(--acc);cursor:pointer}
+:is(#view.settings-list) input[type=range] {width:100%;margin:0;accent-color:var(--acc-ink);cursor:pointer}
 :is(#view.settings-list) .btn {display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:0 13px;border-radius:var(--pref-r);min-height:var(--pref-h);height:auto;font-size:13.5px;font-weight:600;white-space:normal;overflow-wrap:break-word}
 :is(#view.settings-list) :is(select,input:not([type=checkbox],[type=radio],[type=range],[type=color],[type=file],[type=search]),textarea) {border-radius:var(--pref-r);box-shadow:none}
 :is(#view.settings-list) :is(select,input[type=text],input[type=password],input[type=url]) {height:var(--pref-h);min-height:var(--pref-h);font-size:13.5px}
@@ -84,7 +84,7 @@
 /* Единая строка поиска во всех разделах настроек. */
 :is(#view.settings-list) :is(.cat-search,.service-search,.cx-search) {
   display:flex;align-items:center;gap:8px;height:var(--pref-h);min-height:var(--pref-h);padding:0 11px;margin:0;
-  border:1px solid var(--line2);border-radius:var(--pref-r);background:color-mix(in srgb,var(--fg) 3.5%,transparent);color:var(--fg2)
+  border:1px solid var(--line2);border-radius:var(--pref-r);background:var(--field-bg,color-mix(in srgb,var(--fg) 3.5%,transparent));color:var(--fg2)
 }
 :is(#view.settings-list) :is(.cat-search,.service-search,.cx-search):focus-within {border-color:var(--acc)}
 :is(#view.settings-list) :is(.cat-search,.service-search,.cx-search) .ic {position:static;flex:none;width:15px;height:15px;color:var(--fg2)}
@@ -95,7 +95,7 @@
 :is(#view.settings-list) .sec-b>:not(.hidden,.seg):first-child {border-top:0}
 /* Группы как в T3 Code: заголовок снаружи, строки на мягкой скруглённой подложке. */
 :is(#view.settings-list) .sec>.sec-b:not(:has(.sec)):not(dialog *) {
-  background:color-mix(in srgb,var(--fg) 2.8%,transparent);border:1px solid color-mix(in srgb,var(--fg) 5%,transparent);
+  background:var(--group-bg,color-mix(in srgb,var(--fg) 2.8%,transparent));border:1px solid color-mix(in srgb,var(--fg) 5%,transparent);
   border-radius:12px;padding:0 18px
 }
 :is(#view.settings-list) .sec>.sec-b:not(:has(>*)) {display:none}

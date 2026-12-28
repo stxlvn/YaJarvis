@@ -4,18 +4,20 @@
 
   let { pluginId, widgetId, title = "Виджет", refreshS = 60 } = $props();
   let view = $state.raw(null);
-  let loading = $state(true);
+  let loading = $state(false);
   let error = $state("");
   let busy = $state("");
 
   async function load(fresh = false) {
+    if (loading) return;
     loading = true;
-    error = "";
     try {
-      view = await api(
+      const next = await api(
         "GET",
         `/api/panel/widgets/plugin/${encodeURIComponent(pluginId)}/${encodeURIComponent(widgetId)}${fresh ? "?fresh=1" : ""}`,
       );
+      view = next;
+      error = "";
     } catch (e) {
       error = e.message;
     } finally {
@@ -49,23 +51,23 @@
   });
 </script>
 
-<section class="card pw-card" aria-label={view?.title || title}>
+<section class="card hw-w pw-card" aria-label={view?.title || title}>
   <div class="card-head">
     <div class="pw-head">
-      <h2>{@html icon("puzzle")} {view?.title || title}</h2>
+      <h2 title={view?.title || title}>{@html icon("puzzle")}<span class="hw-tl">{view?.title || title}</span></h2>
       {#if view?.subtitle}<small>{view.subtitle}</small>{/if}
     </div>
     <div class="pw-head-r">
       {#if view?.badge}<span class={["badge", view.accent]}>{view.badge}</span>{/if}
-      <button type="button" class="ib" disabled={loading} onclick={() => load(true)} aria-label="Обновить виджет">
+      <button type="button" class="ib hw-refresh" disabled={loading} onclick={() => load(true)} aria-label="Обновить виджет">
         {@html icon("refresh")}
       </button>
     </div>
   </div>
 
-  {#if loading && !view}
+  {#if !view && !error}
     <p class="muted">Загружаю виджет…</p>
-  {:else if error}
+  {:else if error && !view}
     <p class="err">{error}</p>
   {:else if view?.blocks?.length}
     <div class="pw-blocks">
@@ -98,7 +100,7 @@
             <span class="tr"></span>
           </label>
         {:else if b.type === "actions"}
-          <div class="row">
+          <div class="pw-acts">
             {#each b.items as actItem, j (j)}
               <button
                 type="button"
@@ -119,58 +121,75 @@
 </section>
 
 <style>
-  .pw-card { container-type: size; display: flex; flex-direction: column; gap: 10px; height: 100%; min-height: 0; overflow: hidden; }
-  .pw-card > .card-head { margin-bottom: 0; flex: none; flex-wrap: nowrap; gap: 6px; }
-  .pw-head { display: grid; gap: 2px; min-width: 0; }
-  .pw-head h2 { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .pw-head small { font-size: 12px; color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .pw-head-r { display: flex; align-items: center; gap: 4px; flex: none; }
-  .pw-blocks { display: flex; flex-direction: column; justify-content: flex-start; gap: 10px; flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; }
+  .pw-card { container-type: size; }
+  .pw-head { display: grid; gap: 1px; flex: 1; min-width: 0; }
+  .pw-head small { font-size: 12px; line-height: 1.3; color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pw-head-r { display: flex; align-items: center; gap: 6px; flex: 0 1 auto; min-width: 0; }
+  .pw-head-r .badge { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .pw-blocks {
+    display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; padding-bottom: 12px;
+    overflow-y: auto; scrollbar-width: none;
+    -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent);
+    mask-image: linear-gradient(to bottom, #000 calc(100% - 16px), transparent);
+  }
   .pw-blocks::-webkit-scrollbar { display: none; }
-  .pw-stat { display: grid; gap: 2px; }
-  .pw-stat b { font-size: clamp(24px, min(11cqi, 15cqh), 48px); line-height: 1.08; font-weight: 800; }
+  .pw-blocks > :global(*) { flex: none; }
+  .pw-stat { display: grid; gap: 2px; min-width: 0; }
+  .pw-stat b { font-size: clamp(22px, min(12cqi, 15cqh), 48px); line-height: 1.15; font-weight: 800; overflow-wrap: anywhere; }
   .pw-stat.ok b { color: var(--ok); }
   .pw-stat.warn b { color: var(--warn); }
   .pw-stat.bad b { color: var(--bad); }
-  .pw-stat.acc b { color: var(--acc); }
+  .pw-stat.acc b { color: var(--acc-ink); }
   .pw-stat span { font-size: 13.5px; font-weight: 600; }
   .pw-stat small { font-size: 12px; color: var(--fg2); }
-  .pw-list { display: grid; gap: 4px; }
-  .pw-row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--soft-line); font-size: 13px; }
+  .pw-list { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .pw-row { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; padding: 5px 0; border-bottom: 1px solid var(--soft-line); font-size: 13px; min-width: 0; }
   .pw-row:last-child { border-bottom: 0; }
+  .pw-row span { min-width: 0; overflow-wrap: anywhere; }
   .pw-row small { display: block; font-size: 11.5px; color: var(--fg2); }
-  .pw-row b { white-space: nowrap; flex: none; }
+  .pw-row b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: none; max-width: 60%; }
   .pw-row b.ok { color: var(--ok); }
   .pw-row b.warn { color: var(--warn); }
   .pw-row b.bad { color: var(--bad); }
-  .pw-prog { display: grid; gap: 4px; }
-  .pw-prog-h { display: flex; justify-content: space-between; gap: 8px; font-size: 12.5px; }
-  .pw-prog-h small { color: var(--fg2); white-space: nowrap; }
+  .pw-row b.acc { color: var(--acc-ink); }
+  .pw-prog { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+  .pw-prog-h { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; font-size: 12.5px; min-width: 0; }
+  .pw-prog-h span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .pw-prog-h small { font-size: 12px; color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .pw-prog progress.bar { width: 100%; height: 7px; }
-  .pw-sw { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; font-size: 13.5px; }
+  .pw-sw { display: flex; justify-content: space-between; align-items: center; gap: 12px; width: 100%; min-height: 0; font-size: 13.5px; }
   .pw-sw small { display: block; font-size: 11.5px; color: var(--fg2); }
-  .pw-text { margin: 0; font-size: 13px; line-height: 1.5; }
+  .pw-acts { display: flex; flex-wrap: wrap; gap: 6px; }
+  .pw-acts .btn { flex: 1 1 auto; justify-content: center; }
+  .pw-text { margin: 0; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 
-  @container (max-height: 155px) {
-    .pw-card { gap: 5px; padding: 10px 12px; }
+  @container (max-width: 210px) {
     .pw-head small { display: none; }
-    .pw-blocks { gap: 5px; overflow: hidden; }
-    .pw-stat { display: flex; align-items: baseline; flex-wrap: nowrap; gap: 6px; min-width: 0; }
-    .pw-stat b { font-size: 21px; flex: none; }
-    .pw-stat span { font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .pw-stat small { display: none; }
+  }
+  /* Низкий виджет: только то, что помещается целиком, без обрезанных строк */
+  @container (max-height: 160px) {
+    .pw-head small { display: none; }
+    .pw-blocks { gap: 6px; overflow: hidden; padding: 0; mask-image: none; -webkit-mask-image: none; }
+    .pw-blocks > :global(:nth-child(n+4)) { display: none; }
+    .pw-stat { display: flex; align-items: baseline; gap: 6px; }
+    .pw-stat b { font-size: 20px; flex: none; max-width: 70%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pw-stat span { font-size: 12px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pw-stat small, .pw-row small, .pw-sw small { display: none; }
     .pw-prog { gap: 3px; }
-    .pw-prog-h { font-size: 11.5px; }
-    .pw-row { padding: 3px 0; font-size: 12px; }
+    .pw-list { gap: 0; }
+    .pw-row { padding: 2px 0; font-size: 12px; border: 0; }
+    .pw-row span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .pw-list:first-child .pw-row:nth-child(n+4), .pw-list:not(:first-child) .pw-row:nth-child(n+2) { display: none; }
+    .pw-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; line-clamp: 3; overflow: hidden; font-size: 12.5px; line-height: 1.4; }
+    .pw-text:not(:first-child) { -webkit-line-clamp: 1; line-clamp: 1; }
   }
-  @container (max-height: 120px) {
-    .pw-list { display: none; }
+  @container (max-height: 127px) {
+    .pw-blocks > :global(:nth-child(n+3)) { display: none; }
   }
-  @container (min-height: 360px) {
-    .pw-blocks { justify-content: space-between; gap: 12px; }
-    .pw-stat { padding: 12px 14px; border-radius: 12px; background: var(--raise); border: 1px solid var(--soft-line); }
-    .pw-prog { padding: 11px 14px; border-radius: 12px; background: var(--raise); border: 1px solid var(--soft-line); gap: 7px; }
+  @container (min-height: 340px) {
+    .pw-blocks { gap: 12px; }
+    .pw-stat, .pw-prog, .pw-sw { padding: 11px 14px; border-radius: 12px; background: var(--raise); border: 1px solid var(--soft-line); }
     .pw-list { gap: 8px; }
-    .pw-row { padding: 10px 12px; border-bottom: 0; border-radius: 11px; background: var(--raise); border: 1px solid var(--soft-line); }
+    .pw-row, .pw-row:last-child { padding: 9px 12px; border-radius: 11px; background: var(--raise); border: 1px solid var(--soft-line); }
   }
 </style>

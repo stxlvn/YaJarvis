@@ -79,6 +79,7 @@ code, .mono { font: 12px/16px var(--mono); color: var(--fg2); }
 .prof .meta { min-width: 0; flex: 1; }
 .prof .n, .prof .s { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .prof .s { font-size: 12px; line-height: 16px; color: var(--fg3); }
+.prof.on .s { color: var(--fg2); }
 .mbar { display: none; }
 .view { padding: 32px 40px 96px; width: 100%; max-width: 1120px; margin: 0 auto; }
 
@@ -123,7 +124,7 @@ h2 { font-size: 15px; line-height: 20px; font-weight: 500; margin: 0; display: f
 .tg-body::before { content: ""; flex: 1; }   /* мало сообщений — прижаты к низу, как в мессенджере */
 .b { max-width: min(78%, 560px); padding: 8px 12px; border-radius: 16px; display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: flex-end; gap: 0 12px; overflow-wrap: anywhere; }
 .b .t { flex: 1 1 auto; white-space: pre-wrap; }
-.b .m { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; line-height: 16px; color: var(--fg3); white-space: nowrap; }
+.b .m { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; line-height: 16px; color: var(--fg2); white-space: nowrap; }
 .b .m .ic { width: 14px; height: 14px; }
 .b .m .heard { display: inline-flex; align-items: center; gap: 3px; margin-right: 4px; padding: 1px 7px 1px 5px; border: 0; border-radius: 9px; background: color-mix(in srgb, currentColor 14%, transparent); color: inherit; font: inherit; cursor: pointer; }
 .b .m .heard .ic { width: 11px; height: 11px; }
@@ -644,7 +645,8 @@ input[type=text], input[type=password], input[type=number], input[type=url], inp
   transition: border-color .15s, box-shadow .15s; }
 textarea { height: auto; padding: 10px 12px; }
 :is(input[type=text], input[type=password], input[type=number], input[type=url], input[type=time], select, textarea):focus { border-color: var(--acc); box-shadow: 0 0 0 3px var(--acc-soft); }
-input[type=range] { accent-color: var(--acc); }
+/* acc-ink контрастен карточке; со светлым акцентом браузер сам рисует тёмную дорожку на светлой теме. */
+input[type=range] { accent-color: var(--acc-ink); }
 .seg { background: var(--raise); border: 0; border-radius: 12px; padding: 3px; gap: 2px; }
 .seg button { height: 34px; padding: 0 14px; border-radius: 9px; font-weight: 600; font-size: 13.5px; color: var(--fg2); }
 .seg button.on { background: var(--raise2); color: var(--fg); font-weight: 700; box-shadow: 0 1px 2px rgb(0 0 0 / .16); }
@@ -668,6 +670,8 @@ input[type=range] { accent-color: var(--acc); }
 .toast { border-radius: 12px; background: var(--card); border: 1px solid var(--line2); font-weight: 600; }
 .colors button.on, .swatch.on { outline-color: var(--acc); }
 .av { border-radius: 9px; font-weight: 800; }
+/* На светлой теме яркая буква сливалась со своей же подложкой. */
+@supports (color: light-dark(#000, #fff)) { .av { color: light-dark(color-mix(in srgb, var(--c) 42%, #000), color-mix(in srgb, var(--c) 68%, #fff)); } }
 .vpn, .nr, .upd, .bg-run, .play-led, .rvp { border-radius: 14px; background: var(--bg0); }
 progress.bar::-webkit-progress-value { background: var(--acc); }
 progress.bar::-moz-progress-bar { background: var(--acc); }
@@ -703,7 +707,7 @@ progress.bar::-moz-progress-bar { background: var(--acc); }
 .tg-body { background-color: var(--chat-bg, var(--bg0)); background-image: radial-gradient(color-mix(in srgb, var(--fg) 7%, transparent) 1px, transparent 1px); }
 .b { border-radius: 18px; }
 .b.me { background: color-mix(in srgb, var(--acc) 26%, var(--card)); }
-.b.me .m { color: color-mix(in srgb, var(--acc-ink) 70%, var(--fg)); }
+.b.me .m { color: color-mix(in srgb, var(--acc-ink) 35%, var(--fg)); }
 .b.him { background: var(--raise); }
 .svc { background: var(--raise); font-weight: 600; }
 .tg-st.live { color: var(--acc); }
@@ -754,7 +758,7 @@ progress.bar::-moz-progress-bar { background: var(--acc); }
 .cbtn.k-prev { animation: k-prev .26s ease; } .cbtn.k-next { animation: k-next .26s ease; } .cbtn.k-pop { animation: k-pop .3s var(--spring); }
 @keyframes k-prev { 45% { transform: translateX(-5px); } } @keyframes k-next { 45% { transform: translateX(5px); } } @keyframes k-pop { 40% { transform: scale(.82); } }
 .badge { font-size: 12px; font-weight: 700; padding: 3px 9px; border-radius: 999px; background: var(--raise2); color: var(--fg2); white-space: nowrap; }
-.badge.acc { background: var(--acc); color: #fff; } .badge.ok { background: var(--ok-soft); color: var(--ok); }
+.badge.acc { background: var(--acc); color: var(--on-acc); } .badge.ok { background: var(--ok-soft); color: var(--ok); }
 .empty { color: var(--fg2); font-size: 13.5px; padding: 12px 8px; }
 
 
@@ -937,7 +941,7 @@ h1 { font-size: 34px; line-height: 40px; }
 .modal { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; padding: 20px; }
 .modal-bg { position: absolute; inset: 0; background: rgb(5 5 8 / .6); backdrop-filter: blur(6px); opacity: 0; transition: opacity .25s ease; }
 .modal-card { position: relative; width: min(680px, 100%); max-height: calc(100vh - 40px); overflow: auto; display: grid; gap: 16px; padding: 26px; border-radius: 26px;
-  background: #1c1c24; border: 1px solid var(--soft-line); box-shadow: 0 30px 80px -20px rgb(0 0 0 / .8); opacity: 0; transform: translateY(16px) scale(.96); }
+  background: var(--card); border: 1px solid var(--soft-line); box-shadow: 0 30px 80px -20px rgb(0 0 0 / .8); opacity: 0; transform: translateY(16px) scale(.96); }
 .modal.in .modal-bg { opacity: 1; }
 .modal.in .modal-card { animation: modal-in .45s cubic-bezier(.34, 1.4, .64, 1) forwards; }
 #cn-modal.in .modal-card { opacity: 1; transform: none; animation: none; }
@@ -995,7 +999,7 @@ h1 { font-size: 34px; line-height: 40px; }
 .home-logs { display: none; }
 .home-logs .logbox { flex: 1; min-height: 0; overflow: auto; padding: 12px 0 16px; font: 12px/19px var(--mono); color: var(--ink2); scrollbar-width: thin; }
 .home-logs .ll { padding: 1px 20px; white-space: pre-wrap; word-break: break-word; }
-.home-logs .ll:hover { background: rgb(255 255 255 / .03); }
+.home-logs .ll:hover { background: color-mix(in srgb,var(--fg) 4%,transparent); }
 .home-logs .lt { color: var(--fg3); margin-right: 8px; }
 .home-logs .ll.bad { color: var(--bad); }
 .home-logs .ll.warn { color: var(--warn); }

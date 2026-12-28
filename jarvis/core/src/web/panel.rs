@@ -19,12 +19,14 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-pub const THEME_ZIP_MAX: usize = 4 << 20;
+/// С запасом на base64: обои до 3 МБ внутри `.json` занимают 4 МБ.
+pub const THEME_ZIP_MAX: usize = 5 << 20;
 pub const THEME_BG_MAX: usize = 3 << 20;
 const CUSTOM_CSS_MAX: usize = 64 * 1024;
 const NOTES_MAX: usize = 100;
 const NOTES_TEXT_MAX: usize = 500;
 const MAX_WIDGETS: usize = 32;
+const MAX_WIDGET_ROW: u8 = 120;
 
 pub const ALLOWED_VARS: &[&str] = &[
     "--bg0",
@@ -144,16 +146,16 @@ const BUILTIN_THEMES: &[BuiltinTheme] = &[
             ("--soft", "#ffffff"),
             ("--fg", "#14161f"),
             ("--fg2", "#4d5364"),
-            ("--fg3", "#6f768a"),
+            ("--fg3", "#666d7f"),
             ("--ink2", "#282c38"),
             ("--acc", "#e56a1c"),
-            ("--acc-ink", "#b54a06"),
+            ("--acc-ink", "#aa4606"),
             ("--acc-soft", "#ffebdc"),
-            ("--on-acc", "#ffffff"),
-            ("--ok", "#189653"),
+            ("--on-acc", "#200f04"),
+            ("--ok", "#147b44"),
             ("--ok-soft", "#dcf5e7"),
-            ("--warn", "#c47c08"),
-            ("--bad", "#d6362c"),
+            ("--warn", "#955e06"),
+            ("--bad", "#c53228"),
             ("--bad-soft", "#fde7e5"),
             ("--radius", "16px"),
             ("--bg-glow", "rgb(229 106 28 / 0.10)"),
@@ -183,7 +185,7 @@ const BUILTIN_THEMES: &[BuiltinTheme] = &[
             ("--acc", "#5b8cff"),
             ("--acc-ink", "#9dbcff"),
             ("--acc-soft", "#1d2d52"),
-            ("--on-acc", "#ffffff"),
+            ("--on-acc", "#0d1424"),
             ("--ok", "#3dd68c"),
             ("--ok-soft", "#143528"),
             ("--warn", "#f0b24a"),
@@ -431,6 +433,39 @@ fn bg_mime(file: &str) -> &'static str {
     }
 }
 
+/// Свободный ID для новой темы: вторая «Моя тема» не должна затереть первую.
+fn free_id(data_dir: &FsPath, name: &str) -> String {
+    let base = slugify_id(name);
+    if !themes_root(data_dir).join(&base).exists() {
+        return base;
+    }
+    (2..100)
+        .map(|n| format!("{}-{n}", base.chars().take(28).collect::<String>().trim_end_matches('-')))
+        .find(|id| !themes_root(data_dir).join(id).exists())
+        .unwrap_or_else(|| format!("theme-{}", rand_hex(3)))
+}
+
+/// Название из заголовка: панель шлёт его процентным кодом, заголовки кириллицу не переносят.
+fn header_text(headers: &HeaderMap, name: &str) -> String {
+    let raw = headers.get(name).and_then(|v| v.to_str().ok()).unwrap_or("").trim();
+    percent_decode(raw).trim().to_string()
+}
+
+fn percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let code = (bytes[i] == b'%')
+            .then(|| raw.get(i + 1..i + 3))
+            .flatten()
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        out.push(code.unwrap_or(bytes[i]));
+        i += if code.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
 fn read_custom_theme(dir: &FsPath) -> Option<ThemeManifest> {
     let raw = fs::read(dir.join("theme.json")).ok()?;
     let mut t: ThemeManifest = serde_json::from_slice(&raw).ok()?;
@@ -540,6 +575,52 @@ fn save_custom_theme(
     Ok(theme)
 }
 
+/// Относительная яркость цвета `#rrggbb` (WCAG). Другие записи цвета не разбираем.
+fn hex_luminance(color: &str) -> Option<f64> {
+    let hex = color.trim().strip_prefix('#').filter(|h| h.len() == 6)?;
+    let channel = |i: usize| {
+        let v = f64::from(u8::from_str_radix(hex.get(i..i + 2)?, 16).ok()?) / 255.0;
+        Some(if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) })
+    };
+    Some(0.2126 * channel(0)? + 0.7152 * channel(2)? + 0.0722 * channel(4)?)
+}
+
+fn contrast(a: f64, b: f64) -> f64 {
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// Оттенки, которых в теме нет, но которые обязаны следовать за её цветами: иначе у зелёной
+/// темы подложки выделений остаются янтарными от стандартной.
+fn derived_vars(vars: &BTreeMap<String, String>, is_light: bool) -> Vec<(&'static str, String)> {
+    let has = |k: &str| vars.contains_key(k);
+    let mix = |a: &str, share: u8, b: &str| format!("color-mix(in srgb, {a} {share}%, {b})");
+    let mut out = Vec::new();
+    if has("--card") || has("--fg") {
+        for (name, share) in [("--raise", 7), ("--raise2", 14), ("--line", 13), ("--line2", 19), ("--line3", 30)] {
+            out.push((name, mix("var(--fg)", share, "var(--card)")));
+        }
+    }
+    if has("--fg") {
+        out.push(("--soft-line", mix("var(--fg)", 9, "transparent")));
+        out.push(("--ink2", mix("var(--fg)", 84, "var(--card)")));
+    }
+    if has("--fg2") {
+        out.push(("--fg3", mix("var(--fg2)", 86, "var(--card)")));
+    }
+    if let Some(acc) = vars.get("--acc") {
+        out.push(("--acc-soft", mix("var(--acc)", 20, "var(--card)")));
+        out.push(("--acc-ink", mix("var(--acc)", 62, if is_light { "#000000" } else { "#ffffff" })));
+        out.push(("--bg-glow", mix("var(--acc)", 16, "transparent")));
+        if let Some(l) = hex_luminance(acc) {
+            let dark = "#14100d";
+            let on_dark = contrast(l, hex_luminance(dark).unwrap_or(0.0));
+            out.push(("--on-acc", if on_dark >= contrast(l, 1.0) { dark } else { "#ffffff" }.to_string()));
+        }
+    }
+    out.retain(|(name, _)| !has(name));
+    out
+}
+
 fn build_theme_css(data_dir: &FsPath, active_id: &str, overrides: &BTreeMap<String, String>, rev: u64) -> String {
     let id = if active_id.is_empty() { "default" } else { active_id };
     let (mut theme, _) = find_theme(data_dir, id).unwrap_or_else(|| find_theme(data_dir, "default").unwrap());
@@ -556,6 +637,9 @@ fn build_theme_css(data_dir: &FsPath, active_id: &str, overrides: &BTreeMap<Stri
         for (k, v) in base.vars {
             resolved.insert((*k).to_string(), (*v).to_string());
         }
+    }
+    for (k, v) in derived_vars(&theme.vars, is_light) {
+        resolved.insert(k.to_string(), v);
     }
     for (k, v) in &theme.vars {
         resolved.insert(k.clone(), v.clone());
@@ -585,7 +669,8 @@ fn build_theme_css(data_dir: &FsPath, active_id: &str, overrides: &BTreeMap<Stri
     css.push_str("html:root {\n");
     css.push_str(&format!("  color-scheme: {};\n", theme.scheme));
     css.push_str(if is_light {
-        "  --soft-hi: rgb(255 255 255 / 0.65);\n"
+        // Группы и поля настроек на светлой странице белые, как карточки, а не темнее фона.
+        "  --soft-hi: rgb(255 255 255 / 0.65);\n  --group-bg: var(--card);\n  --field-bg: var(--card);\n"
     } else {
         "  --soft-hi: rgb(255 255 255 / 0.04);\n"
     });
@@ -601,7 +686,7 @@ fn build_theme_css(data_dir: &FsPath, active_id: &str, overrides: &BTreeMap<Stri
         css.push_str(
             "html:root, body {\n  color-scheme: light;\n}\n\
              body::before { opacity: 1; }\n\
-             .app .side { background: var(--side-bg, var(--bg0)); border-right-color: var(--soft-line); }\n\
+             .app .side { border-right-color: var(--soft-line); }\n\
              .side .nav a.on { background: color-mix(in srgb, var(--acc) 16%, transparent); color: var(--acc-ink); }\n\
              .card, .sec, .np, .kpi, .tg, .dashboard :is(.card, .tg, .kpi), .view[data-route=speaker] .vol-card { background: var(--card); border-color: var(--soft-line); box-shadow: 0 2px 10px rgb(15 23 42 / 0.06); }\n\
              .dashboard .tg-body, .tg-body { background-color: var(--chat-bg, var(--bg)); background-image: radial-gradient(rgb(15 23 42 / 0.06) 1px, transparent 1px); }\n\
@@ -622,7 +707,17 @@ fn build_theme_css(data_dir: &FsPath, active_id: &str, overrides: &BTreeMap<Stri
         );
     }
 
+    // В теме по умолчанию меню лежит прямо на фоне страницы; у остальных тем у него свой цвет, как на макете.
+    if theme.id != "default" && theme.backdrop_blur == 0 {
+        css.push_str(".app .side { background: var(--side-bg, var(--bg0)); }\n");
+    }
+
     if !theme.bg_file.is_empty() {
+        if !is_light {
+            css.push_str("html:root { --group-bg: color-mix(in srgb, var(--card) 84%, transparent); }\n");
+        }
+        // Заголовки стоят прямо на обоях.
+        css.push_str(".view :is(.ph, .sec-h) { text-shadow: 0 1px 2px var(--bg0), 0 0 12px var(--bg0); }\n");
         let opacity = theme.bg_opacity.clamp(0.05, 1.0);
         css.push_str(&format!(
             "body::before {{\n\
@@ -636,10 +731,14 @@ fn build_theme_css(data_dir: &FsPath, active_id: &str, overrides: &BTreeMap<Stri
         ));
     }
 
+    // Размытие видно, только если карточка полупрозрачная.
     if theme.backdrop_blur > 0 {
         css.push_str(&format!(
-            ".dashboard :is(.card, .tg, .kpi), .app .side, .card, .sec {{ backdrop-filter: blur({}px); -webkit-backdrop-filter: blur({}px); }}\n",
-            theme.backdrop_blur, theme.backdrop_blur
+            ".view :is(.card, .sec, .tg, .kpi, .np), .dashboard :is(.card, .tg, .kpi), .app .side {{ backdrop-filter: blur({0}px); -webkit-backdrop-filter: blur({0}px); }}\n\
+             .view :is(.card, .sec, .tg, .kpi, .np), .dashboard :is(.card, .tg, .kpi) {{ background: color-mix(in srgb, var(--card) 72%, transparent); }}\n\
+             .app .side {{ background: color-mix(in srgb, var(--side-bg) 78%, transparent); }}\n\
+             .dashboard .tg-body, .tg-body {{ background-color: color-mix(in srgb, var(--chat-bg) 45%, transparent); }}\n",
+            theme.backdrop_blur
         ));
     }
 
@@ -824,7 +923,7 @@ fn default_true_val() -> bool { true }
 
 pub async fn theme_save(State(app): State<App>, Json(req): Json<SaveThemeReq>) -> Response {
     let id = if req.id.trim().is_empty() || is_builtin_id(req.id.trim()) {
-        slugify_id(&req.name)
+        free_id(&app.data_dir, &req.name)
     } else {
         req.id.trim().to_string()
     };
@@ -832,12 +931,12 @@ pub async fn theme_save(State(app): State<App>, Json(req): Json<SaveThemeReq>) -
         .filter(|(_, builtin)| !*builtin)
         .map(|(t, _)| t);
     let prev_bg = prev_theme.as_ref().map(|t| t.bg_file.clone()).unwrap_or_default();
-    let prev_shots = prev_theme.map(|t| t.screenshots).unwrap_or_default();
+    let (prev_shots, prev_author) = prev_theme.map(|t| (t.screenshots, t.author)).unwrap_or_default();
 
     let manifest = ThemeManifest {
         id: id.clone(),
         name: req.name,
-        author: String::new(),
+        author: prev_author,
         scheme: req.scheme,
         vars: req.vars,
         backdrop_blur: req.backdrop_blur,
@@ -881,7 +980,7 @@ pub(super) fn install_theme_bytes(
     activate: bool,
 ) -> Result<Value, String> {
     if bytes.is_empty() || bytes.len() > THEME_ZIP_MAX {
-        return Err("Файл темы пустой или больше 4 МБ".into());
+        return Err("Файл темы пустой или больше 5 МБ".into());
     }
     let (manifest, bg): (ThemeManifest, Option<(&'static str, Vec<u8>)>) = if bytes.starts_with(b"PK\x03\x04") {
         parse_theme_zip(bytes, hint_name)?
@@ -941,13 +1040,10 @@ pub async fn theme_import(
     body: Bytes,
 ) -> Response {
     if body.is_empty() || body.len() > THEME_ZIP_MAX {
-        return bad("Файл темы пустой или больше 4 МБ");
+        return bad("Файл темы пустой или больше 5 МБ");
     }
     let activate = query.activate.unwrap_or(true);
-    let hint_name = headers
-        .get("x-theme-name")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim().to_string())
+    let hint_name = Some(header_text(&headers, "x-theme-name"))
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "Импортированная тема".into());
 
@@ -1071,6 +1167,31 @@ pub struct ExportQuery {
     pub format: String,
 }
 
+/// Тема одним файлом `.json`: вместе с CSS и обоями, импорт понимает и то и другое.
+fn theme_json(theme: &ThemeManifest, bg: Option<&[u8]>) -> Vec<u8> {
+    let mut out = json!({
+        "id": theme.id,
+        "name": theme.name,
+        "author": theme.author,
+        "scheme": theme.scheme,
+        "vars": theme.vars,
+        "backdrop_blur": theme.backdrop_blur,
+        "bg_opacity": theme.bg_opacity,
+    });
+    if !theme.custom_css.is_empty() {
+        out["custom_css"] = theme.custom_css.clone().into();
+    }
+    if !theme.screenshots.is_empty() {
+        out["screenshots"] = json!(theme.screenshots);
+    }
+    if let Some(bytes) = bg {
+        use base64::Engine as _;
+        out["bg_file"] = theme.bg_file.clone().into();
+        out["bg_base64"] = base64::engine::general_purpose::STANDARD.encode(bytes).into();
+    }
+    serde_json::to_vec_pretty(&out).unwrap_or_default()
+}
+
 pub async fn theme_export(
     State(app): State<App>,
     Path(id): Path<String>,
@@ -1079,18 +1200,18 @@ pub async fn theme_export(
     let Some((mut theme, builtin)) = find_theme(&app.data_dir, &id) else {
         return bad("Тема не найдена");
     };
-    let as_zip = query.format == "zip" || (!builtin && (!theme.bg_file.is_empty() || !theme.custom_css.is_empty()));
+    let bg_data = if !builtin && !theme.bg_file.is_empty() {
+        fs::read(themes_root(&app.data_dir).join(&theme.id).join(&theme.bg_file)).ok()
+    } else {
+        None
+    };
+    let as_zip = match query.format.as_str() {
+        "zip" => true,
+        "json" => false,
+        _ => bg_data.is_some() || !theme.custom_css.is_empty(),
+    };
     if !as_zip {
-        let json = serde_json::to_vec_pretty(&json!({
-            "id": theme.id,
-            "name": theme.name,
-            "author": theme.author,
-            "scheme": theme.scheme,
-            "vars": theme.vars,
-            "backdrop_blur": theme.backdrop_blur,
-            "bg_opacity": theme.bg_opacity,
-        }))
-        .unwrap();
+        let json = theme_json(&theme, bg_data.as_deref());
         return Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
@@ -1102,11 +1223,6 @@ pub async fn theme_export(
             .unwrap();
     }
 
-    let bg_data = if !builtin && !theme.bg_file.is_empty() {
-        fs::read(themes_root(&app.data_dir).join(&theme.id).join(&theme.bg_file)).ok()
-    } else {
-        None
-    };
     let custom_css = std::mem::take(&mut theme.custom_css);
     let mut buf = Cursor::new(Vec::new());
     {
@@ -1149,8 +1265,8 @@ pub async fn theme_wallpaper_upload(
         return bad("Сначала сохраните копию встроенной темы");
     }
     let ct = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
-    let name = headers.get("x-file-name").and_then(|v| v.to_str().ok()).unwrap_or("");
-    let ext = match detect_image_ext(&body, name, ct) {
+    let name = header_text(&headers, "x-file-name");
+    let ext = match detect_image_ext(&body, &name, ct) {
         Ok(e) => e,
         Err(e) => return bad(e),
     };
@@ -1253,9 +1369,7 @@ fn validate_home_widgets(widgets: &mut Vec<crate::settings::HomeWidgetPlacement>
             let span = if w.w > 0 { w.w } else { 6 };
             w.col = w.col.clamp(1, 13 - span);
         }
-        if w.row > 48 {
-            w.row = 48;
-        }
+        w.row = w.row.min(MAX_WIDGET_ROW);
         if w.h > 10 {
             w.h = 10;
         }
@@ -1466,6 +1580,7 @@ pub async fn weather_get(State(app): State<App>, Query(query): Query<WeatherQuer
             ("current", "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,precipitation".into()),
             ("hourly", "temperature_2m,weather_code,precipitation_probability".into()),
             ("daily", "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max".into()),
+            ("wind_speed_unit", "ms".into()),
             ("forecast_days", "7".into()),
             ("timezone", "auto".into()),
         ])
@@ -1579,6 +1694,111 @@ mod tests {
         assert!(css.contains("color-scheme: light;"));
         assert!(css.contains("--card: #ffffff;"));
         let _ = fs::remove_dir_all(dir);
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("jarvis-panel-{name}-{}", rand_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn bundled_themes_are_readable() {
+        let catalog: Value = serde_json::from_str(include_str!("../../../../themes/index.json")).unwrap();
+        let mut themes: Vec<(String, BTreeMap<String, String>)> = BUILTIN_THEMES
+            .iter()
+            .map(|t| (t.id.to_string(), t.vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect()))
+            .collect();
+        for t in catalog["themes"].as_array().unwrap() {
+            themes.push((t["id"].as_str().unwrap().into(), serde_json::from_value(t["vars"].clone()).unwrap()));
+        }
+        assert!(themes.len() >= 10);
+        for (id, vars) in themes {
+            let l = |name: &str| hex_luminance(&vars[name]).unwrap_or_else(|| panic!("{id}: {name}"));
+            for (text, backgrounds) in [
+                ("--fg", ["--card", "--bg0", "--raise2"]),
+                ("--fg2", ["--card", "--raise", "--side-bg"]),
+                ("--fg3", ["--card", "--chat-bg", "--side-bg"]),
+                ("--acc-ink", ["--card", "--acc-soft", "--raise"]),
+                ("--ok", ["--card", "--ok-soft", "--raise"]),
+                ("--warn", ["--card", "--raise", "--raise"]),
+                ("--bad", ["--card", "--bad-soft", "--raise"]),
+                ("--on-acc", ["--acc", "--acc", "--acc"]),
+            ] {
+                for bg in backgrounds {
+                    let k = contrast(l(text), l(bg));
+                    assert!(k >= 4.5, "{id}: {text} на {bg} — {k:.2}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn theme_shades_follow_its_own_colours() {
+        let dir = temp_dir("derive");
+        let theme = |id: &str, scheme: &str, vars: &[(&str, &str)]| ThemeManifest {
+            id: id.into(),
+            name: id.into(),
+            scheme: scheme.into(),
+            vars: vars.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            backdrop_blur: 12,
+            ..Default::default()
+        };
+        save_custom_theme(&dir, theme("green", "dark", &[("--acc", "#3ccf7a"), ("--card", "#16221e"), ("--fg", "#edf7f3")]), None).unwrap();
+        let css = build_theme_css(&dir, "green", &BTreeMap::new(), 1);
+        assert!(!css.contains("#432d23") && !css.contains("#25252e"), "остались оттенки стандартной темы");
+        assert!(css.contains("--acc-soft: color-mix(in srgb, var(--acc) 20%, var(--card));"));
+        assert!(css.contains("--on-acc: #14100d;"));
+        // Размытие без прозрачной карточки не видно.
+        assert!(css.contains("blur(12px)") && css.contains("color-mix(in srgb, var(--card) 72%, transparent)"));
+        // Цвет меню виден на главной, как на макете; только стандартная тема кладёт меню на фон страницы.
+        assert!(css.contains(".app .side { background: color-mix(in srgb, var(--side-bg) 78%, transparent); }"));
+        let menu = ".app .side { background: var(--side-bg";
+        assert!(build_theme_css(&dir, "midnight", &BTreeMap::new(), 1).contains(menu));
+        assert!(!build_theme_css(&dir, "default", &BTreeMap::new(), 1).contains(menu));
+        save_custom_theme(&dir, theme("navy", "light", &[("--acc", "#1d3fbb"), ("--acc-soft", "#dde4ff")]), None).unwrap();
+        let css = build_theme_css(&dir, "navy", &BTreeMap::new(), 1);
+        assert!(css.contains("--on-acc: #ffffff;") && css.contains("--acc-soft: #dde4ff;"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn new_theme_with_a_taken_name_gets_its_own_id() {
+        let dir = temp_dir("ids");
+        let first = free_id(&dir, "Моя тема");
+        assert_eq!(first, slugify_id("Моя тема"));
+        for n in 2..5 {
+            let id = free_id(&dir, "Моя тема");
+            assert!(valid_id(&id));
+            save_custom_theme(&dir, ThemeManifest { id, name: "Моя тема".into(), ..Default::default() }, None).unwrap();
+            assert_eq!(list_custom_themes(&dir).len(), n - 1);
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn json_export_keeps_wallpaper_and_css() {
+        let png = [0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3];
+        let theme = ThemeManifest {
+            id: "full".into(),
+            name: "Полная".into(),
+            author: "Автор".into(),
+            scheme: "light".into(),
+            bg_file: "bg.png".into(),
+            custom_css: ".card { border-width: 2px; }".into(),
+            ..Default::default()
+        };
+        let (back, bg) = parse_theme_json(&theme_json(&theme, Some(&png)), "x").unwrap();
+        assert_eq!((back.name.as_str(), back.author.as_str(), back.scheme.as_str()), ("Полная", "Автор", "light"));
+        assert_eq!(back.custom_css, theme.custom_css);
+        assert_eq!(bg.unwrap(), ("png", png.to_vec()));
+    }
+
+    #[test]
+    fn theme_name_header_is_decoded() {
+        assert_eq!(percent_decode("%D0%9C%D0%BE%D1%80%D0%B5%201"), "Море 1");
+        assert_eq!(percent_decode("100% plain %zz"), "100% plain %zz");
+        assert_eq!(percent_decode("%"), "%");
     }
 
     #[test]

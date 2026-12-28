@@ -381,17 +381,17 @@ dialog:is(.schedule-sheet,.schedule-dialog)::-webkit-scrollbar {display:none}
   .app .view[data-route=home] .project-links{display:none}
   .app .view[data-route=home] .dashboard:not(.custom-grid){grid-template-columns:minmax(0,1.58fr) minmax(345px,1fr)}
   .app .view[data-route=home]:has(.dashboard.custom-grid){
-    height:auto;max-height:none;min-height:100dvh;overflow:visible;padding-bottom:48px;
+    height:auto;max-height:none;min-height:calc(100dvh - var(--inset-top));overflow:visible;padding-bottom:48px;
     grid-template-rows:auto auto;
     grid-template-areas:"heading project device" "dashboard dashboard dashboard";
-    align-items:start;
+    align-items:start;align-content:start;
   }
   .app .view[data-route=home]:has(.dashboard.custom-grid):has(.home-editor),
   .app .view[data-route=home]:has(.home-editor){
-    height:auto;max-height:none;min-height:100dvh;overflow:visible;padding-bottom:48px;
+    height:auto;max-height:none;min-height:calc(100dvh - var(--inset-top));overflow:visible;padding-bottom:48px;
     grid-template-rows:auto auto auto;
     grid-template-areas:"heading project device" "editor editor editor" "dashboard dashboard dashboard";
-    align-items:start;
+    align-items:start;align-content:start;
   }
   .app .view[data-route=home]:has(.home-editor) .notice{display:none}
   .app .view[data-route=home] .home-editor{grid-area:editor;margin:0;width:100%;max-width:none}

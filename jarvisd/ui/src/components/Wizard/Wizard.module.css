@@ -322,7 +322,7 @@
   padding: 0 14px;
   border-radius: 999px;
   border: 1px solid var(--line2);
-  background: color-mix(in srgb, #18181f 92%, var(--card));
+  background: color-mix(in srgb, var(--bg0) 60%, var(--card));
   color: var(--fg);
   font: 650 13px var(--sans);
   box-shadow: 0 14px 36px rgb(0 0 0 / .55);

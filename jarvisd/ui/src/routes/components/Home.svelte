@@ -1,6 +1,7 @@
 <script>
   import { onMount } from "svelte";
   import { api, icon, TELEGRAM_URL, toast } from "#helpers/core.js";
+  import { QUESTION, trackDraft } from "#helpers/drafts.js";
   import { PL, plCatalog, plHasUpdate } from "#state/plugins.js";
   import { getPanel } from "#state/panelContext.js";
   import { household } from "#state/house.js";
@@ -20,7 +21,7 @@
 
   const COLS = 12;
   const ROW_PX = 64;
-  const MAX_ROW = 30;
+  const MAX_ROW = 120;
   const MAX_H = 10;
 
   const BUILTIN_WIDGETS = [
@@ -55,9 +56,11 @@
   const HEIGHT_TO_H = { sm: 3, md: 5, lg: 7, xl: 9 };
   const MOBILE_H_ORDER = [2, 3, 4, 5, 7];
   const MOBILE_H_LABELS = { 2: "S", 3: "M", 4: "L", 5: "XL", 7: "XXL" };
-  const MOBILE_H_PX = { 2: 150, 3: 220, 4: 290, 5: 370, 7: 480 };
+  // Высоты слота на телефоне в режиме правки (см. .is-mobile-grid .hw-slot.is-editing).
+  const MOBILE_H_PX = { 2: 249, 3: 324, 4: 399, 5: 484, 7: 604 };
   const mobileHLabel = (h) => MOBILE_H_LABELS[h] || (h <= 2 ? "S" : h <= 3 ? "M" : h <= 4 ? "L" : h <= 6 ? "XL" : "XXL");
-  const snapMobileH = (px) => (px < 185 ? 2 : px < 255 ? 3 : px < 330 ? 4 : px < 425 ? 5 : 7);
+  const snapMobileH = (px) => MOBILE_H_ORDER.reduce((best, h) =>
+    Math.abs(MOBILE_H_PX[h] - px) < Math.abs(MOBILE_H_PX[best] - px) ? h : best);
 
   const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const wToSize = (w) => (w <= 4 ? "sm" : w <= 6 ? "md" : w <= 9 ? "lg" : "full");
@@ -211,6 +214,7 @@
   let schedule = $state();
   let weatherRef = $state();
   let smartHomeRef = $state();
+  let notesRef = $state();
 
   // Настройка главной страницы и виджетов (независимые раскладки для ПК и телефона)
   let isMobileViewport = $state(false);
@@ -284,6 +288,7 @@
       schedule?.refresh();
       weatherRef?.refresh();
       smartHomeRef?.refresh();
+      notesRef?.refresh();
     });
     return () => {
       mq.removeEventListener("change", syncMq);
@@ -304,7 +309,11 @@
     void loadPluginWidgets();
   }
 
+  const layoutChanged = () => editing && (desktopDirty || mobileDirty);
+  onMount(() => trackDraft(layoutChanged));
+
   function cancelEdit() {
+    if (layoutChanged() && !confirm(QUESTION)) return;
     editing = false;
     pointerOp = null;
     ghost = null;
@@ -356,7 +365,23 @@
     }
   }
 
+  // Сброс стирает раскладку насовсем, поэтому просим нажать дважды.
+  let confirmReset = $state(false);
+  let confirmTimer;
+  $effect(() => {
+    void editTarget;
+    void editing;
+    confirmReset = false;
+  });
+
   async function resetLayout() {
+    clearTimeout(confirmTimer);
+    if (!confirmReset) {
+      confirmReset = true;
+      confirmTimer = setTimeout(() => { confirmReset = false; }, 4000);
+      return;
+    }
+    confirmReset = false;
     savingLayout = true;
     try {
       const payload = editTarget === "mobile"
@@ -400,24 +425,47 @@
       mode,
       id: w.id,
       startX: e.clientX,
-      startY: e.clientY,
+      startY: e.clientY + scrollY,
       origCol: w.col,
       origRow: w.row,
       origW: w.w,
       origH: w.h,
       colStep,
       rowStep,
+      // Ниже остальных виджетов уносить некуда: иначе страница листалась бы без конца.
+      lastRow: draftWidgets.reduce((row, x) => (x.id === w.id ? row : Math.max(row, x.row + x.h)), 1) + 2,
       moved: false,
     };
     ghost = { id: w.id, col: w.col, row: w.row, w: w.w, h: w.h };
     try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
   }
 
+  let pointer = { clientX: 0, clientY: 0 };
+  let scrollFrame = 0;
+
+  // У верхнего и нижнего края окна страница листается сама: иначе виджет не донести до низа длинной раскладки.
+  function edgeScroll() {
+    scrollFrame = 0;
+    if (!pointerOp?.moved && !mobDrag) return;
+    // На телефоне низ окна закрывает меню.
+    const top = 70;
+    const bottom = innerHeight - (isMobileViewport ? 130 : 70);
+    const speed = pointer.clientY < top ? pointer.clientY - top : Math.max(0, pointer.clientY - bottom);
+    if (!speed) return;
+    const before = scrollY;
+    scrollBy(0, speed / 5);
+    if (scrollY === before) return;
+    if (mobDrag) moveMobDrag(pointer);
+    else onPointerMove(pointer);
+  }
+
   function onPointerMove(e) {
     const op = pointerOp;
     if (!op || !ghost) return;
+    pointer = { clientX: e.clientX, clientY: e.clientY };
+    scrollFrame ||= requestAnimationFrame(edgeScroll);
     const dx = e.clientX - op.startX;
-    const dy = e.clientY - op.startY;
+    const dy = e.clientY + scrollY - op.startY;
     if (!op.moved && Math.hypot(dx, dy) < 4) return;
     op.moved = true;
 
@@ -431,7 +479,7 @@
 
     if (op.mode === "drag") {
       nextCol = clamp(op.origCol + dCols, 1, COLS - op.origW + 1);
-      nextRow = clamp(op.origRow + dRows, 1, MAX_ROW);
+      nextRow = clamp(op.origRow + dRows, 1, op.lastRow);
     } else {
       if (op.mode === "e" || op.mode === "se") {
         nextW = clamp(op.origW + dCols, 3, COLS - op.origCol + 1);
@@ -460,6 +508,18 @@
     setDraftWidgets(resolveCollisions(updated, op.id));
   }
 
+  // Esc бросает начатое перетаскивание, а без него закрывает редактор.
+  function onEditKeydown(e) {
+    if (e.key !== "Escape" || !editing || savingLayout) return;
+    e.preventDefault();
+    if (pointerOp || mobDrag || mobResize) {
+      pointerOp = null;
+      ghost = null;
+      mobDrag = null;
+      mobResize = null;
+    } else cancelEdit();
+  }
+
   function startMobDrag(e, w, idx) {
     if (!editing || !activeMobileMode) return;
     if (e.pointerType === "mouse" && e.button !== 0) return;
@@ -472,6 +532,8 @@
   function moveMobDrag(e) {
     const md = mobDrag;
     if (!md || !gridEl) return;
+    pointer = { clientX: e.clientX, clientY: e.clientY };
+    scrollFrame ||= requestAnimationFrame(edgeScroll);
     const slots = [...gridEl.querySelectorAll(".hw-slot[data-hw-idx]")];
     if (!slots.length) return;
     let target = md.overIdx;
@@ -626,6 +688,8 @@
   let availablePlugins = $derived(pluginWidgets.filter((p) => !draftWidgets.some((w) => w.id === p.id)));
 </script>
 
+<svelte:window onkeydown={onEditKeydown} />
+
 <header class={["ph", "ph-row", "overview-heading", editing && "is-editing"]}>
   <div class="overview-title">
     <h1>Главная</h1>
@@ -673,14 +737,14 @@
           </span>
         {/if}
       </div>
-      <button type="button" class="btn sm ghost danger he-reset" disabled={savingLayout} onclick={resetLayout}>
-        {editTarget === "mobile" ? "Сбросить (телефон)" : "Сбросить (ПК)"}
+      <button type="button" class={["btn sm he-reset", confirmReset ? "danger" : "ghost danger"]} disabled={savingLayout} onclick={resetLayout}>
+        {confirmReset ? "Точно сбросить?" : "Сбросить"}
       </button>
     </div>
     <p class="he-hint">
       {!activeMobileMode
         ? "Перетаскивайте виджет в любую клетку сетки, тяните край или угол для размера."
-        : "Отдельно от ПК: тяните за ⋮⋮ для порядка, за нижнюю полосу или ↕ для высоты."}
+        : "Отдельно от ПК: за точки слева от названия меняют порядок, за нижнюю полосу — высоту."}
     </p>
 
     {#if availableBuiltins.length || availablePlugins.length}
@@ -725,14 +789,15 @@
       <!-- Фоновая сетка-разметка: показывает доступные клетки, включая пустые зоны -->
       {#each Array(guideRows) as _, rIdx}
         {#each Array(COLS) as __, cIdx}
-          <div class={["hw-cell", `gc-${cIdx + 1}`, `gr-${rIdx + 1}`]} aria-hidden="true"></div>
+          <div class={["hw-cell", `gc-${cIdx + 1}`]} style:grid-row-start={rIdx + 1} aria-hidden="true"></div>
         {/each}
       {/each}
     {/if}
 
     {#if editing && !activeMobileMode && ghost && pointerOp?.moved}
       <div
-        class={["hw-ghost", `gc-${ghost.col}`, `gw-${ghost.w}`, `gr-${ghost.row}`, `gh-${ghost.h}`]}
+        class={["hw-ghost", `gc-${ghost.col}`, `gw-${ghost.w}`, `gh-${ghost.h}`]}
+        style:grid-row-start={ghost.row}
         aria-hidden="true"
       >
         <span>{ghost.w} × {ghost.h}</span>
@@ -743,11 +808,11 @@
       <div
         role="listitem"
         data-hw-idx={idx}
+        style:grid-row-start={clamp(w.row || 1, 1, MAX_ROW)}
         class={[
           "hw-slot",
           `gc-${clamp(w.col || 1, 1, COLS)}`,
           `gw-${clamp(w.w || 6, 3, COLS)}`,
-          `gr-${clamp(w.row || 1, 1, MAX_ROW)}`,
           `gh-${clamp(w.h || 4, 2, MAX_H)}`,
           editing && "is-editing",
           pointerOp?.id === w.id && pointerOp?.moved && "is-active-op",
@@ -810,7 +875,7 @@
           {:else if w.id === "smart_home"}
             <SmartHomeWidget bind:this={smartHomeRef} />
           {:else if w.id === "notes"}
-            <NotesWidget />
+            <NotesWidget bind:this={notesRef} />
           {/if}
         </div>
 
@@ -936,15 +1001,15 @@
   .dashboard.custom-grid.is-mobile-grid .hw-slot.gh-8,
   .dashboard.custom-grid.is-mobile-grid .hw-slot.gh-9,
   .dashboard.custom-grid.is-mobile-grid .hw-slot.gh-10 { height: 520px; }
-  .dashboard.custom-grid.is-mobile-grid .hw-slot.is-editing.gh-2 { height: 235px; }
-  .dashboard.custom-grid.is-mobile-grid .hw-slot.is-editing.gh-3 { height: 310px; }
-  .dashboard.custom-grid.is-mobile-grid .hw-slot.is-editing.gh-4 { height: 385px; }
+  .dashboard.custom-grid.is-mobile-grid .hw-slot.is-editing.gh-2 { height: 249px; }
+  .dashboard.custom-grid.is-mobile-grid .hw-slot.is-editing.gh-3 { height: 324px; }
+  .dashboard.custom-grid.is-mobile-grid .hw-slot.is-editing.gh-4 { height: 399px; }
   .dashboard.custom-grid.is-mobile-grid .hw-slot.is-editing.gh-5,
-  .dashboard.custom-grid.is-mobile-grid .hw-slot.is-editing.gh-6 { height: 470px; }
+  .dashboard.custom-grid.is-mobile-grid .hw-slot.is-editing.gh-6 { height: 484px; }
   .dashboard.custom-grid.is-mobile-grid .hw-slot.is-editing.gh-7,
   .dashboard.custom-grid.is-mobile-grid .hw-slot.is-editing.gh-8,
   .dashboard.custom-grid.is-mobile-grid .hw-slot.is-editing.gh-9,
-  .dashboard.custom-grid.is-mobile-grid .hw-slot.is-editing.gh-10 { height: 590px; }
+  .dashboard.custom-grid.is-mobile-grid .hw-slot.is-editing.gh-10 { height: 604px; }
   .dashboard.custom-grid.is-mobile-grid .hw-dim { display: none; }
   .dashboard.custom-grid.is-mobile-grid .hw-mob-btn { display: inline-flex; }
   .hw-mob-handle {
@@ -1013,70 +1078,82 @@
   .hw-body > :global(.music-panel),
   .hw-body > :global(.tg),
   .hw-body > :global(.kpis) { flex: 1; height: 100%; min-height: 0; }
-  .hw-body > :global(.card:not(.home-logs)) { overflow-x: hidden; overflow-y: auto; scrollbar-width: none; }
   .hw-slot :global(.kpis),
   .hw-slot :global(.tg),
   .hw-slot :global(.music-panel),
   .hw-slot :global(.agenda),
   .hw-slot :global(.home-logs) { grid-area: auto; }
 
-  /* Адаптация содержимого всех встроенных виджетов по именованному контейнеру hw */
-  .hw-body > :global(.kpis) { height: 100%; align-content: stretch; grid-auto-rows: minmax(0, 1fr); gap: clamp(6px, 2cqi, 14px); }
-  .hw-body > :global(.kpis .kpi) { min-height: 0; height: 100%; justify-content: space-between; overflow: hidden; }
-  @container hw (max-width: 320px) {
-    .hw-body > :global(.kpis) { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 5px !important; }
-    .hw-body > :global(.kpis .kpi:last-child:nth-child(odd)) { grid-column: 1 / -1 !important; }
-    .hw-body > :global(.kpis .kpi) { padding: 5px 7px !important; border-radius: 11px !important; gap: 1px !important; }
-    .hw-body > :global(.kpis .kpi .label) { font-size: 10px !important; line-height: 12px !important; }
-    .hw-body > :global(.kpis .kpi .value b) { font-size: 15px !important; line-height: 18px !important; }
-    .hw-body > :global(.kpis .kpi .value span) { font-size: 10px !important; }
-    .hw-body > :global(.kpis .kpi .spark) { height: 14px !important; opacity: .4 !important; }
+  /* Общий каркас виджетов: одинаковый отступ со всех сторон, шапка всегда в одну строку. */
+  .hw-body > :global(.hw-w) {
+    display: flex; flex-direction: column; gap: clamp(6px, 3.2cqh, 12px);
+    padding: clamp(10px, min(5cqi, 7cqh), 18px) !important; overflow: hidden;
   }
-  @container hw (max-height: 195px) and (min-width: 321px) and (max-width: 560px) {
-    .hw-body > :global(.kpis) { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 6px !important; }
-    .hw-body > :global(.kpis .kpi:last-child:nth-child(odd)) { grid-column: auto !important; }
-    .hw-body > :global(.kpis .kpi) { padding: 6px 8px !important; border-radius: 12px !important; gap: 2px !important; }
-    .hw-body > :global(.kpis .kpi .label) { font-size: 10.5px !important; line-height: 13px !important; }
-    .hw-body > :global(.kpis .kpi .value b) { font-size: 17px !important; line-height: 20px !important; }
-    .hw-body > :global(.kpis .kpi .value span) { font-size: 10px !important; }
-    .hw-body > :global(.kpis .kpi .spark) { height: 16px !important; opacity: .45 !important; }
-  }
-  @container hw (min-height: 196px) and (max-height: 280px) and (min-width: 321px) and (max-width: 560px) {
-    .hw-body > :global(.kpis) { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 7px !important; }
-    .hw-body > :global(.kpis .kpi) { padding: 7px 10px !important; border-radius: 14px !important; gap: 2px !important; }
-    .hw-body > :global(.kpis .kpi .label) { font-size: 11px !important; line-height: 14px !important; }
-    .hw-body > :global(.kpis .kpi .value b) { font-size: 19px !important; line-height: 22px !important; }
-    .hw-body > :global(.kpis .kpi .spark) { height: 20px !important; opacity: .55 !important; }
-  }
-  @container hw (min-height: 281px) and (max-width: 560px) {
-    .hw-body > :global(.kpis) { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; grid-auto-rows: minmax(0, 1fr) !important; gap: 10px !important; }
-    .hw-body > :global(.kpis .kpi:last-child:nth-child(odd)) { grid-column: 1 / -1 !important; }
-  }
-  @container hw (min-height: 281px) {
-    .hw-body > :global(.kpis .kpi) { padding: clamp(12px, 4cqh, 20px) clamp(12px, 3.5cqi, 18px) !important; }
-    .hw-body > :global(.kpis .kpi .value b) { font-size: clamp(24px, min(8cqi, 10cqh), 40px) !important; line-height: 1.1 !important; }
-    .hw-body > :global(.kpis .kpi .spark) { height: 42% !important; }
-  }
-  @container hw (min-width: 561px) {
-    .hw-body > :global(.kpis) { grid-template-columns: repeat(5, minmax(0, 1fr)) !important; }
-    .hw-body > :global(.kpis .kpi:last-child:nth-child(odd)) { grid-column: auto !important; }
+  .hw-body > :global(.hw-w > .card-head) { flex: none; flex-wrap: nowrap; gap: 8px; min-height: 28px; margin: 0; padding: 0; }
+  .hw-body > :global(.hw-w > .card-head > *) { min-width: 0; }
+  .hw-body > :global(.hw-w .card-head h2) { flex: 1 1 0; min-width: 0; gap: 8px; font-size: clamp(14px, 5.6cqi, 16px); line-height: 1.3; }
+  .hw-body > :global(.hw-w .card-head h2 .ic) { flex: none; }
+  .hw-body > :global(.hw-w .hw-tl) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hw-body > :global(.hw-w .card-head .ib) { width: 28px; height: 28px; min-width: 28px; min-height: 28px; flex: none; border-radius: 9px; }
+  .hw-body > :global(.hw-w > p) { margin: 0; font-size: 13px; line-height: 1.45; overflow: hidden; }
+  .hw-body :global(input::placeholder) { text-overflow: ellipsis; }
+  @container hw (max-width: 230px) {
+    .hw-body > :global(.hw-w .hw-refresh) { display: none; }
   }
 
-  /* Плеер адаптируется от компактного S до карточно-обложечного hero в высоких слотах — без пустых полей */
+  /* Метрики: число не ложится на график. В низких плитках график справа, в высоких снизу. */
+  .hw-body > :global(.kpis) { height: 100%; align-content: stretch; grid-auto-rows: minmax(0, 1fr) !important; grid-template-columns: repeat(5, minmax(0, 1fr)) !important; gap: clamp(6px, 1.6cqi, 14px) !important; }
+  .hw-body > :global(.kpis .kpi) { display: flex !important; min-height: 0 !important; height: 100%; justify-content: flex-start; gap: clamp(1px, 1.5cqh, 6px) !important; padding: clamp(10px, 9cqh, 16px) clamp(10px, 1.8cqi, 18px) !important; overflow: hidden; }
+  .hw-body > :global(.kpis .kpi:last-child:nth-child(odd)) { grid-column: auto !important; }
+  .hw-body > :global(.kpis .kpi .value b) { font-size: clamp(19px, min(3cqi, 18cqh), 36px) !important; line-height: 1.15 !important; }
+  .hw-body > :global(.kpis .kpi .spark) { height: 34% !important; }
+  @container hw (max-width: 560px) {
+    .hw-body > :global(.kpis) { grid-template-columns: repeat(6, minmax(0, 1fr)) !important; }
+    .hw-body > :global(.kpis .kpi) { grid-column: span 3 !important; }
+    .hw-body > :global(.kpis .kpi:last-child:nth-child(odd)) { grid-column: 1 / -1 !important; }
+    .hw-body > :global(.kpis .kpi .value b) { font-size: clamp(19px, min(7cqi, 8.5cqh), 36px) !important; }
+    .hw-body > :global(.kpis .kpi .spark) { height: 28% !important; }
+  }
+  @container hw (max-width: 560px) and (max-height: 290px) {
+    .hw-body > :global(.kpis) { gap: 6px !important; }
+    .hw-body > :global(.kpis .kpi) { justify-content: center; gap: 1px !important; padding: 4px 8px !important; border-radius: 12px !important; }
+    .hw-body > :global(.kpis .kpi .label) { font-size: 11px !important; line-height: 14px !important; }
+    .hw-body > :global(.kpis .kpi .value b) { font-size: clamp(15px, 8cqh, 20px) !important; }
+    .hw-body > :global(.kpis .kpi .value span) { font-size: 10.5px !important; }
+    .hw-body > :global(.kpis .kpi .detail) { display: none; }
+    .hw-body > :global(.kpis .kpi .spark) { left: auto; right: 0; width: 38% !important; height: 60% !important; opacity: .5 !important; }
+  }
+  /* Два ряда: три плитки и две пошире, без дыры в углу */
+  @container hw (max-width: 560px) and (min-width: 321px) and (max-height: 195px) {
+    .hw-body > :global(.kpis .kpi) { grid-column: span 2 !important; }
+    .hw-body > :global(.kpis .kpi:nth-child(n+4):nth-child(-n+5)) { grid-column: span 3 !important; }
+  }
+
+  /* Плеер: от компактного S до обложки по центру в высоких слотах */
   .hw-body > :global(.music-panel .np) {
     height: 100%;
     justify-content: space-between;
     gap: clamp(6px, 2cqh, 12px);
-    padding: clamp(10px, 3cqh, 18px) clamp(12px, 3.5cqi, 20px) clamp(8px, 2.5cqh, 14px) !important;
+    padding: clamp(10px, min(5cqi, 6cqh), 18px) !important;
+    overflow: hidden;
   }
   @container hw (max-width: 280px) {
     .hw-body > :global(.music-panel .np .op-prefix) { display: none !important; }
     .hw-body > :global(.music-panel .np .np-form input) { padding-inline: 10px !important; font-size: 13px !important; }
     .hw-body > :global(.music-panel .np .np-quick-open) { display: none !important; }
   }
+  @container hw (max-width: 190px) {
+    .hw-body > :global(.music-panel .np .open-player) { display: none !important; }
+    .hw-body > :global(.agenda .event .symbol) { display: none; }
+    .hw-body > :global(.agenda .event .summary) { grid-template-columns: minmax(0, 1fr); padding-inline: 0; }
+    .hw-body > :global(.agenda .event .summary > *) { grid-column: 1; }
+    .hw-body > :global(.agenda .event button:not(.summary)) { min-width: 28px; padding: 0 3px; }
+    .hw-body > :global(.agenda .event .sw) { padding: 0; }
+  }
   @container hw (max-height: 195px) {
-    .hw-body > :global(.music-panel .np) { padding: 10px 12px 6px !important; gap: 6px !important; }
+    .hw-body > :global(.music-panel .np) { gap: 6px !important; }
     .hw-body > :global(.music-panel .np .op-pill),
+    .hw-body > :global(.music-panel .np #np-vol),
     .hw-body > :global(.music-panel .np .np-quick) { display: none !important; }
     .hw-body > :global(.music-panel .np .mu-top) { margin-bottom: 0 !important; gap: 10px !important; }
     .hw-body > :global(.music-panel .np .cover) { width: 38px !important; border-radius: 10px !important; }
@@ -1084,8 +1161,12 @@
     .hw-body > :global(.music-panel .np .np-form input) { height: 34px !important; }
     .hw-body > :global(.music-panel .np .np-form .cbtn.big) { width: 34px !important; height: 34px !important; }
   }
-  @container hw (max-height: 148px) {
-    .hw-body > :global(.music-panel .np #np-vol) { display: none !important; }
+  @container hw (max-height: 152px) {
+    .hw-body > :global(.music-panel .np) { gap: 3px !important; }
+    .hw-body > :global(.music-panel .np .controls),
+    .hw-body > :global(.music-panel .np .controls .cbtn) { height: 36px !important; min-height: 0 !important; }
+    .hw-body > :global(.music-panel .np .progress),
+    .hw-body > :global(.music-panel .np .progress .jelly) { height: 24px !important; min-height: 0 !important; }
   }
   @container hw (min-height: 255px) {
     .hw-body > :global(.music-panel .np[data-state="idle"] .np-quick) { display: flex !important; }
@@ -1120,55 +1201,77 @@
     .hw-body > :global(.music-panel .np .np-quick) { margin-top: auto; }
   }
 
-  /* Расписание: чисто заполняет высоту от S до XXL без срезанных строк и пустых полей */
-  .hw-body > :global(.agenda) { height: 100%; justify-content: space-between; }
-  .hw-body > :global(.agenda .events) { flex: 1 !important; max-height: none !important; }
-  @container hw (max-height: 195px) {
-    .hw-body > :global(.agenda) { padding-inline: 10px !important; }
-    .hw-body > :global(.agenda .agenda-top) { padding: 7px 0 2px !important; }
-    .hw-body > :global(.agenda .events) { padding-block: 0 !important; overflow: hidden !important; }
-    .hw-body > :global(.agenda .event) { min-height: 36px !important; padding: 2px 0 !important; }
-    .hw-body > :global(.agenda .event:nth-child(n+3)) { display: none !important; }
-    .hw-body > :global(.agenda .create) { padding: 3px 0 !important; }
-    .hw-body > :global(.agenda .create button) { min-height: 32px !important; }
+  /* Расписание: видно целое число строк (fitRows), остальные прокручиваются */
+  .hw-body > :global(.agenda) { height: 100%; justify-content: flex-start; padding: 0 clamp(10px, 5cqi, 18px) !important; overflow: hidden; }
+  .hw-body > :global(.agenda .agenda-top) { padding: clamp(8px, 4cqh, 13px) 0 clamp(2px, 2cqh, 6px); }
+  .hw-body > :global(.agenda .events) {
+    --row-min: 48px;
+    flex: 1 !important; display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: var(--row, 48px); align-content: start;
+    max-height: none !important; padding: 0 !important; scroll-snap-type: y mandatory;
+    -webkit-mask-image: none; mask-image: none;
   }
-  @container hw (max-height: 150px) {
-    .hw-body > :global(.agenda .event:nth-child(n+2)) { display: none !important; }
+  .hw-body > :global(.agenda .events:has(.ringing)) { grid-template-rows: auto; }
+  .hw-body > :global(.agenda .events > .event) { min-height: 0 !important; padding: 0 !important; scroll-snap-align: start; }
+  .hw-body > :global(.agenda .events > .event button),
+  .hw-body > :global(.agenda .events > .event .sw) { min-height: 0; height: 100%; padding-block: 0; }
+  .hw-body > :global(.agenda .none) { min-height: 0; overflow: hidden; }
+  .hw-body > :global(.agenda .create) { padding: 4px 0; }
+  .hw-body > :global(.agenda .create button) { min-height: 36px; }
+  @container hw (max-height: 195px) {
+    .hw-body > :global(.agenda .events) { --row-min: 34px; }
+    .hw-body > :global(.agenda .create button) { min-height: 30px; }
+  }
+  @container hw (max-height: 195px) and (min-width: 366px) {
+    .hw-body > :global(.agenda .event .summary small) { display: none; }
+  }
+  @container hw (max-height: 195px) and (max-width: 365px) {
+    .hw-body > :global(.agenda .events) { --row-min: 38px; }
   }
   @container hw (min-height: 360px) {
-    .hw-body > :global(.agenda .events) { display: flex; flex-direction: column; gap: 8px; padding-block: 8px !important; }
-    .hw-body > :global(.agenda .events > div + div) { border-top: 0 !important; }
-    .hw-body > :global(.agenda .event) {
-      flex: 1;
-      max-height: 92px;
-      min-height: 60px !important;
-      padding: 8px 12px !important;
-      border-radius: 12px;
-      background: var(--raise);
-      border: 1px solid var(--soft-line);
-    }
-    .hw-body > :global(.agenda .summary b) { font-size: clamp(19px, 5.2cqi, 24px) !important; }
+    .hw-body > :global(.agenda .events) { --row-min: 56px; gap: 8px; margin-block: 4px 8px; }
+    .hw-body > :global(.agenda .events > div + div) { border-top: 0; }
+    .hw-body > :global(.agenda .events > .event) { padding-inline: clamp(6px, 2cqi, 12px) !important; border-radius: 12px; background: var(--raise); border: 1px solid var(--soft-line); }
+    .hw-body > :global(.agenda .events > div.event + div.event) { border-top: 1px solid var(--soft-line); }
+    .hw-body > :global(.agenda .summary b) { font-size: clamp(17px, 5.2cqi, 22px) !important; }
   }
 
-  /* Чат: в компактном S и 3x2 не обрезает строку ввода и пустой экран */
-  @container hw (max-height: 225px) {
-    .hw-body > :global(.tg .tg-h) { height: 42px !important; padding: 0 12px !important; }
-    .hw-body > :global(.tg .tg-body) { padding: 6px 10px !important; }
-    .hw-body > :global(.tg .tg-f) { min-height: 46px !important; padding: 5px 8px !important; }
-    .hw-body > :global(.tg .tg-f input[type=text]) { height: 34px !important; }
-    .hw-body > :global(.tg .tg-f .rb) { width: 34px !important; height: 34px !important; }
+  /* Чат: в низком виджете остаются последний ответ и строка ввода */
+  .hw-body > :global(.tg .tg-body) {
+    -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 12px); mask-image: linear-gradient(to bottom, transparent 0, #000 12px);
+  }
+  .hw-body > :global(.tg .b .m) { max-width: 100%; white-space: normal; justify-content: flex-end; text-align: right; }
+  @container hw (max-width: 260px) {
+    .hw-body > :global(.tg .tg-f #say-voice) { display: none; }
+    .hw-body > :global(.tg .b) { max-width: 94%; }
+  }
+  @container hw (max-height: 240px) {
+    .hw-body > :global(.tg .tg-h) { height: 44px !important; min-height: 44px; padding: 0 10px !important; }
+    .hw-body > :global(.tg .tg-h .ib) { width: 30px; height: 30px; min-width: 30px; min-height: 30px; }
+    .hw-body > :global(.tg .tg-av) { width: 30px; height: 30px; }
+    .hw-body > :global(.tg .tg-av .av) { width: 22px; height: 22px; font-size: 11px; }
+    .hw-body > :global(.tg .tg-av svg) { width: 30px; height: 30px; }
+    .hw-body > :global(.tg .tg-st) { display: none; }
+    .hw-body > :global(.tg .tg-body) { padding: 10px !important; }
+    .hw-body > :global(.tg .tg-f) { min-height: 50px !important; padding: 8px 10px !important; }
+    .hw-body > :global(.tg .tg-f input[type=text]) { height: 34px !important; padding-inline: 12px; font-size: 13px; }
+    .hw-body > :global(.tg .tg-f .rb),
+    .hw-body > :global(.tg .tg-f .ib) { width: 34px !important; height: 34px !important; min-width: 34px; min-height: 34px; }
     .hw-body > :global(.tg .voice-mark),
     .hw-body > :global(.tg .tg-empty > span),
     .hw-body > :global(.tg .tg-empty p),
     .hw-body > :global(.tg .tg-empty small) { display: none !important; }
-    .hw-body > :global(.tg .tg-empty) { padding: 2px 0 !important; gap: 0 !important; }
+    .hw-body > :global(.tg .tg-empty) { padding: 0 !important; gap: 4px !important; }
   }
-  @container hw (max-height: 155px) {
-    .hw-body > :global(.tg .tg-h) { height: 36px !important; padding: 0 10px !important; }
-    .hw-body > :global(.tg .tg-body) { padding: 2px 8px !important; }
-    .hw-body > :global(.tg .tg-f) { min-height: 42px !important; padding: 4px 6px !important; }
-    .hw-body > :global(.tg .tg-f input[type=text]) { height: 32px !important; font-size: 12.5px !important; padding-inline: 10px !important; }
-    .hw-body > :global(.tg .tg-f .rb) { width: 32px !important; height: 32px !important; }
+  @container hw (max-height: 172px) {
+    .hw-body > :global(.tg .tg-h) { display: none; }
+  }
+
+  /* Журнал */
+  .hw-body > :global(.home-logs) { padding-block: clamp(8px, 4cqh, 14px) 0 !important; }
+  .hw-body > :global(.home-logs .card-head) { flex-wrap: nowrap; padding: 0 clamp(10px, 5cqi, 18px) 4px !important; }
+  .hw-body > :global(.home-logs .ll) { padding-inline: clamp(10px, 5cqi, 18px) !important; }
+  @container hw (max-width: 300px) {
+    .hw-body > :global(.home-logs .ll) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   }
 
   .hw-slot.is-editing {
@@ -1187,6 +1290,14 @@
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
     padding: 4px 8px; border-radius: 10px; background: var(--raise); font-size: 12.5px; flex: none;
   }
+  .custom-grid:not(.is-mobile-grid) .hw-bar {
+    position: absolute; inset: 0 0 auto; z-index: 5; min-height: 34px;
+    border-radius: var(--radius, 16px) var(--radius, 16px) 0 0;
+    background: color-mix(in srgb, var(--raise) 92%, transparent); backdrop-filter: blur(6px);
+  }
+  .custom-grid:not(.is-mobile-grid) .hw-slot.is-editing .hw-body > :global(:is(.hw-w, .home-logs) > .card-head),
+  .custom-grid:not(.is-mobile-grid) .hw-slot.is-editing .hw-body > :global(.agenda > .agenda-top),
+  .custom-grid:not(.is-mobile-grid) .hw-slot.is-editing .hw-body > :global(.tg > .tg-h) { visibility: hidden; }
   .hw-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
   .hw-grip { flex: none; color: var(--fg3); }
   .hw-dim { flex: none; font-size: 11px; color: var(--fg3); font-variant-numeric: tabular-nums; }
@@ -1230,17 +1341,6 @@
   .gw-9 { grid-column-end: span 9; } .gw-10 { grid-column-end: span 10; } .gw-11 { grid-column-end: span 11; }
   .gw-12 { grid-column-end: span 12; }
 
-  .gr-1 { grid-row-start: 1; } .gr-2 { grid-row-start: 2; } .gr-3 { grid-row-start: 3; }
-  .gr-4 { grid-row-start: 4; } .gr-5 { grid-row-start: 5; } .gr-6 { grid-row-start: 6; }
-  .gr-7 { grid-row-start: 7; } .gr-8 { grid-row-start: 8; } .gr-9 { grid-row-start: 9; }
-  .gr-10 { grid-row-start: 10; } .gr-11 { grid-row-start: 11; } .gr-12 { grid-row-start: 12; }
-  .gr-13 { grid-row-start: 13; } .gr-14 { grid-row-start: 14; } .gr-15 { grid-row-start: 15; }
-  .gr-16 { grid-row-start: 16; } .gr-17 { grid-row-start: 17; } .gr-18 { grid-row-start: 18; }
-  .gr-19 { grid-row-start: 19; } .gr-20 { grid-row-start: 20; } .gr-21 { grid-row-start: 21; }
-  .gr-22 { grid-row-start: 22; } .gr-23 { grid-row-start: 23; } .gr-24 { grid-row-start: 24; }
-  .gr-25 { grid-row-start: 25; } .gr-26 { grid-row-start: 26; } .gr-27 { grid-row-start: 27; }
-  .gr-28 { grid-row-start: 28; } .gr-29 { grid-row-start: 29; } .gr-30 { grid-row-start: 30; }
-
   .gh-2 { grid-row-end: span 2; } .gh-3 { grid-row-end: span 3; } .gh-4 { grid-row-end: span 4; }
   .gh-5 { grid-row-end: span 5; } .gh-6 { grid-row-end: span 6; } .gh-7 { grid-row-end: span 7; }
   .gh-8 { grid-row-end: span 8; } .gh-9 { grid-row-end: span 9; } .gh-10 { grid-row-end: span 10; }
@@ -1248,6 +1348,12 @@
   .update-links { display: flex; flex-wrap: wrap; column-gap: 14px; min-width: 0; }
   .update-links a { white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 
+  @media (min-width: 861px) and (max-width: 1180px) {
+    .home-head-btn span { display: none; }
+  }
+  @media (min-width: 861px) and (max-width: 990px) {
+    .overview-heading .sub { display: none; }
+  }
   @media (max-width: 860px) {
     .home-head-btn span { display: none; }
     .home-head-btn { min-width: 38px; min-height: 38px; padding: 0 9px; }

@@ -1,6 +1,8 @@
 <script>
   import { onMount } from "svelte";
   import { api, icon } from "#helpers/core.js";
+  import { fitRows } from "#helpers/fitRows.js";
+  import { speaker } from "#state/panelState.js";
 
   const WMO = {
     0: "Ясно", 1: "Преимущественно ясно", 2: "Переменная облачность", 3: "Пасмурно",
@@ -11,27 +13,40 @@
     85: "Снегопад", 86: "Сильный снегопад", 95: "Гроза", 96: "Гроза с градом", 99: "Сильная гроза",
   };
 
+  const REFRESH = 15 * 60_000;
+  const RETRY = 60_000;
+
   let data = $state.raw(null);
-  let loading = $state(true);
+  let loading = $state(false);
   let error = $state("");
+  let nextLoad = 0;
+  let loadedCity = "";
 
   async function load(fresh = false) {
+    if (loading) return;
     loading = true;
-    error = "";
+    loadedCity = $speaker?.settings?.city || "";
     try {
       data = await api("GET", `/api/panel/weather${fresh ? "?fresh=1" : ""}`);
+      error = "";
+      nextLoad = Date.now() + REFRESH;
     } catch (e) {
       error = e.message;
+      nextLoad = Date.now() + RETRY;
     } finally {
       loading = false;
     }
   }
 
+  // Опрос главной идёт каждые две секунды, а прогноз меняется редко.
   export function refresh() {
-    if (!loading && !data) void load(false);
+    if (document.hidden || loading) return;
+    if (Date.now() >= nextLoad || loadedCity !== ($speaker?.settings?.city || "")) void load(false);
   }
 
   onMount(() => { void load(false); });
+
+  const degrees = (value) => (value == null ? "—" : `${Math.round(value)}°`.replace("-", "−"));
 
   const dayName = (iso, idx) => {
     if (idx === 0) return "Сегодня";
@@ -41,11 +56,11 @@
     } catch { return iso; }
   };
 
-  let temp = $derived(data?.current?.temperature_2m != null ? `${Math.round(data.current.temperature_2m)}°` : "—");
-  let feelsVal = $derived(data?.current?.apparent_temperature != null ? `${Math.round(data.current.apparent_temperature)}°` : "");
+  let temp = $derived(degrees(data?.current?.temperature_2m));
+  let feelsVal = $derived(data?.current?.apparent_temperature != null ? degrees(data.current.apparent_temperature) : "");
   let feels = $derived(feelsVal ? `Ощущается как ${feelsVal}` : "");
   let desc = $derived(WMO[data?.current?.weather_code] || "Погода");
-  let wind = $derived(data?.current?.wind_speed_10m != null ? `${Math.round(data.current.wind_speed_10m)} км/ч` : "");
+  let wind = $derived(data?.current?.wind_speed_10m != null ? `${Math.round(data.current.wind_speed_10m)} м/с` : "");
   let hum = $derived(data?.current?.relative_humidity_2m != null ? `${Math.round(data.current.relative_humidity_2m)}%` : "");
 
   let hourlySlots = $derived.by(() => {
@@ -61,7 +76,7 @@
       const hh = String(times[i] || "").slice(11, 16);
       out.push({
         time: hh || `+${out.length * 3}ч`,
-        temp: temps[i] != null ? `${Math.round(temps[i])}°` : "—",
+        temp: degrees(temps[i]),
         prob: probs[i] != null && probs[i] > 0 ? `${Math.round(probs[i])}%` : "",
       });
     }
@@ -76,24 +91,24 @@
     const pr = data?.daily?.precipitation_probability_max || [];
     return t.slice(0, 7).map((d, i) => ({
       name: dayName(d, i),
-      max: mx[i] != null ? `${Math.round(mx[i])}°` : "—",
-      min: mn[i] != null ? `${Math.round(mn[i])}°` : "—",
+      max: degrees(mx[i]),
+      min: degrees(mn[i]),
       desc: WMO[wc[i]] || "",
       prob: pr[i] != null && pr[i] >= 15 ? `${Math.round(pr[i])}%` : "",
     }));
   });
 </script>
 
-<section class="card hw-weather" aria-label="Погода">
+<section class="card hw-w hw-weather" aria-label="Погода">
   <div class="card-head">
-    <h2>{@html icon("cloud")} {data?.city || "Погода"}</h2>
-    <button type="button" class="ib" disabled={loading} onclick={() => load(true)} aria-label="Обновить погоду">
+    <h2 title={data?.city}>{@html icon("cloud")}<span class="hw-tl">{data?.city || "Погода"}</span></h2>
+    <button type="button" class="ib hw-refresh" disabled={loading} onclick={() => load(true)} aria-label="Обновить погоду">
       {@html icon("refresh")}
     </button>
   </div>
   {#if loading && !data}
     <p class="muted">Загружаю погоду…</p>
-  {:else if error}
+  {:else if error && !data}
     <p class="err">{error}</p>
   {:else if data && !data.configured}
     <p class="muted">Укажите город в <a class="lnk" href="/speaker#system">настройках колонки</a>, чтобы видеть погоду.</p>
@@ -102,7 +117,8 @@
       <b>{temp}</b>
       <div class="hw-w-meta">
         <span>{desc}</span>
-        <small class="hw-w-inline-sub">{[feels, wind && `Ветер ${wind}`, hum && `Влажн. ${hum}`].filter(Boolean).join(" · ")}</small>
+        <small class="hw-w-inline-sub">{[feels, wind && `ветер ${wind}`, hum && `влажность ${hum}`].filter(Boolean).join(" · ")}</small>
+        {#if feelsVal}<small class="hw-w-short-sub">ощущается {feelsVal}</small>{/if}
       </div>
     </div>
 
@@ -125,11 +141,11 @@
     {/if}
 
     {#if days.length}
-      <div class="hw-w-days">
+      <div class="hw-w-days" use:fitRows>
         {#each days as d, i (d.name + i)}
           <div class="hw-w-day">
             <span>{d.name}</span>
-            <small>{d.desc}{#if d.prob}{' · '}{d.prob}{/if}</small>
+            <small title={d.desc}>{d.desc}{#if d.prob}{' · '}{d.prob}{/if}</small>
             <b>{d.min} / {d.max}</b>
           </div>
         {/each}
@@ -139,125 +155,77 @@
 </section>
 
 <style>
-  .hw-weather {
-    container-type: size;
-    display: flex;
-    flex-direction: column;
-    gap: clamp(6px, 2.2cqh, 12px);
-    height: 100%;
-    min-height: 0;
-    overflow: hidden;
-  }
-  .hw-weather > .card-head { margin-bottom: 0; flex: none; }
-  .hw-w-now { display: flex; align-items: center; gap: clamp(12px, 4cqi, 20px); flex: none; }
+  .hw-weather { container-type: size; }
+  .hw-w-now { display: flex; align-items: center; gap: clamp(8px, 4cqi, 18px); flex: none; min-width: 0; }
   .hw-w-now b {
-    font-size: clamp(32px, min(14cqi, 13cqh), 54px);
-    line-height: 1;
-    font-weight: 800;
-    letter-spacing: -.03em;
-    font-variant-numeric: tabular-nums;
+    font-size: clamp(28px, min(15cqi, 17cqh), 54px); line-height: 1; font-weight: 800;
+    letter-spacing: -.03em; font-variant-numeric: tabular-nums; flex: none;
   }
-  .hw-w-meta { display: grid; gap: 3px; min-width: 0; }
-  .hw-w-meta span { font-size: clamp(14px, 4.2cqi, 17px); font-weight: 650; }
-  .hw-w-meta small { font-size: clamp(11.5px, 3.3cqi, 13px); color: var(--fg2); line-height: 1.35; }
+  .hw-w-meta { display: grid; gap: 2px; min-width: 0; }
+  .hw-w-meta span { font-size: clamp(13px, 4.6cqi, 17px); line-height: 1.25; font-weight: 650; }
+  .hw-w-meta small { font-size: clamp(11.5px, 3.4cqi, 13px); color: var(--fg2); line-height: 1.35; }
+  .hw-w-short-sub { display: none; }
 
-  /* Детальные карточки параметров — появляются при большой высоте */
-  .hw-w-stats {
-    display: none;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 6px;
-    flex: none;
-  }
-  .hw-w-stat {
-    display: grid; gap: 1px; padding: 6px 9px;
-    border-radius: 10px; background: var(--raise); border: 1px solid var(--soft-line);
-  }
-  .hw-w-stat small { font-size: 11px; color: var(--fg2); }
-  .hw-w-stat b { font-size: 13.5px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  .hw-w-stats { display: none; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; flex: none; }
+  .hw-w-stat { display: grid; gap: 1px; padding: 5px 9px; border-radius: 10px; background: var(--raise); border: 1px solid var(--soft-line); min-width: 0; }
+  .hw-w-stat small { font-size: 11px; color: var(--fg2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hw-w-stat b { font-size: 13.5px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
-  /* Почасовая лента — появляется на высоких виджетах */
   .hw-w-hourly {
-    display: none;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    gap: 5px;
-    padding: 6px 0 2px;
-    border-top: 1px solid var(--soft-line);
-    flex: none;
+    display: none; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 5px;
+    padding-top: 8px; border-top: 1px solid var(--soft-line); flex: none;
   }
-  .hw-w-hr {
-    display: grid; justify-items: center; gap: 2px;
-    padding: 5px 3px; border-radius: 9px; background: var(--raise);
-  }
+  .hw-w-hr { display: grid; justify-items: center; align-content: start; gap: 2px; padding: 5px 3px; border-radius: 9px; background: var(--raise); }
   .hw-w-hr small { font-size: 10.5px; color: var(--fg2); font-variant-numeric: tabular-nums; }
   .hw-w-hr b { font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
   .hw-w-prob { font-size: 10px; color: var(--acc-ink); font-weight: 600; }
 
-  /* Прогноз по дням — адаптирует число видимых дней и растягивается по высоте */
+  /* Дни: сколько строк помещается целиком, столько и видно */
   .hw-w-days {
-    display: flex;
-    flex-direction: column;
-    justify-content: space-between;
-    gap: 2px;
-    padding-top: 6px;
-    border-top: 1px solid var(--soft-line);
-    flex: 1;
-    min-height: 0;
-    overflow: hidden;
+    --row-min: 24px;
+    display: grid; grid-template-columns: minmax(0, 1fr); grid-auto-rows: var(--row, 24px); align-content: start;
+    padding-top: 6px; scroll-padding-top: 6px; border-top: 1px solid var(--soft-line);
+    flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none; scroll-snap-type: y mandatory;
   }
+  .hw-w-days::-webkit-scrollbar { display: none; }
   .hw-w-day {
-    display: grid;
-    grid-template-columns: minmax(66px, auto) minmax(0, 1fr) auto;
-    gap: 8px;
-    align-items: center;
-    font-size: clamp(12px, 3.4cqi, 13.5px);
-    line-height: 1.3;
-    padding: 1px 0;
+    scroll-snap-align: start;
+    display: grid; grid-template-columns: minmax(62px, auto) minmax(0, 1fr) auto; gap: 8px; align-items: center;
+    font-size: clamp(12px, 3.5cqi, 13.5px); line-height: 1.3; min-width: 0;
   }
-  .hw-w-day span { text-transform: capitalize; font-weight: 550; white-space: nowrap; }
-  .hw-w-day small { color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hw-w-day span { font-weight: 550; white-space: nowrap; }
+  .hw-w-day span::first-letter { text-transform: uppercase; }
+  .hw-w-day span { display: inline-block; }
+  .hw-w-day small { font-size: 12px; color: var(--fg2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .hw-w-day b { font-weight: 650; font-variant-numeric: tabular-nums; white-space: nowrap; }
 
-  /* Компактный режим (S, высота <= 190px): текущая погода + 3 компактных показателя */
-  @container (max-height: 190px) {
-    .hw-weather { justify-content: space-between; padding: 12px 14px; gap: 6px; }
+  @container (max-width: 250px) {
+    .hw-w-inline-sub { display: none; }
+    .hw-w-short-sub { display: block; }
+    .hw-w-day { grid-template-columns: minmax(0, 1fr) auto; }
+    .hw-w-day small { display: none; }
+    .hw-w-hourly { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+    .hw-w-hr:nth-child(n+5) { display: none; }
+  }
+  /* Низкий виджет: погода сейчас и три показателя, а в узком — ближайшие дни */
+  @container (max-height: 160px) and (min-width: 251px) {
     .hw-w-days { display: none; }
     .hw-w-stats { display: grid; }
     .hw-w-inline-sub { display: none; }
-    .hw-w-stat { padding: 5px 8px; }
-    .hw-w-now b { font-size: clamp(26px, min(13cqi, 24cqh), 42px); }
   }
-  @container (max-height: 122px), (max-height: 190px) and (max-width: 265px) {
-    .hw-weather { padding: 10px 12px; gap: 4px; }
-    .hw-w-stats { display: none; }
-    .hw-w-inline-sub { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .hw-w-now b { font-size: clamp(24px, min(13cqi, 24cqh), 34px); }
+  @container (max-height: 132px) {
+    .hw-w-days, .hw-w-stats { display: none; }
+    .hw-w-now { flex: 1; }
+    .hw-w-inline-sub { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   }
-  @container (max-width: 280px) {
-    .hw-w-hourly { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-    .hw-w-hr:nth-child(n+5) { display: none; }
-    .hw-w-stat { padding: 5px 6px; }
-    .hw-w-stat small { font-size: 10px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .hw-w-stat b { font-size: 12px; white-space: nowrap; }
+  @container (max-height: 132px) and (min-width: 251px) {
+    .hw-w-inline-sub { display: block; }
   }
-  /* Средний режим (M, 191..275px): 3 дня */
-  @container (min-height: 191px) and (max-height: 275px) {
-    .hw-w-day:nth-child(n+4) { display: none; }
-  }
-  /* Большой режим (L, 276..360px): до 5 дней */
-  @container (min-height: 276px) and (max-height: 360px) {
-    .hw-w-day:nth-child(n+6) { display: none; }
-  }
-  /* XL (361..440px): почасовка + до 5 дней */
-  @container (min-height: 361px) {
+  @container (min-height: 330px) {
     .hw-w-hourly { display: grid; }
   }
-  @container (min-height: 361px) and (max-height: 440px) {
-    .hw-w-day:nth-child(n+6) { display: none; }
-  }
-  /* XXL (>= 441px): карточки параметров + почасовка + все 7 дней */
-  @container (min-height: 441px) {
+  @container (min-height: 420px) and (min-width: 251px) {
     .hw-w-stats { display: grid; }
     .hw-w-inline-sub { display: none; }
-    .hw-w-days { justify-content: space-evenly; }
   }
 </style>

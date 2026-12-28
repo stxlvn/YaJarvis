@@ -190,7 +190,7 @@
   .rows > :is(.row,.prep) + .row:not(.sub), .rows > input + .row {border-top:1px solid var(--soft-line)}
   button.row {width:100%;border:0;border-radius:0;background:none;color:var(--fg);text-align:left;cursor:pointer}
   .rows > button.row {border-top:1px solid var(--soft-line)}
-  button.row:hover {background:#ffffff06}
+  button.row:hover {background:color-mix(in srgb,var(--fg) 3%,transparent)}
   .row.sub {min-height:0;padding-top:0;padding-left:54px;gap:8px;flex-wrap:wrap}
   .row.sub small {color:var(--fg3);font-size:12px}
   .ic-wrap {display:grid;place-items:center;flex:none;width:28px;height:28px;border-radius:9px;background:var(--acc-soft);color:var(--acc-ink)}

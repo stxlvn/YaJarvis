@@ -43,7 +43,7 @@
   aspect-ratio: 1;
   overflow: hidden;
   border-radius: 13px;
-  border: 1px solid rgb(255 255 255 / .09);
+  border: 1px solid var(--soft-line);
   background: linear-gradient(135deg, var(--raise2), var(--bg0));
   box-shadow: 0 8px 22px -10px rgb(0 0 0 / .75);
 }
@@ -174,7 +174,7 @@
   top: calc(50% - 2px);
   height: 4px;
   border-radius: 999px;
-  background: rgb(255 255 255 / .16);
+  background: color-mix(in srgb,var(--fg) 17%,transparent);
 }
 
 .seek :global(.j-fill) {
@@ -410,7 +410,7 @@
   }
 
   .actions :global(.cbtn:hover:not(:disabled)) {
-    background: rgb(255 255 255 / .09);
+    background: color-mix(in srgb,var(--fg) 9%,transparent);
     color: var(--fg);
   }
 

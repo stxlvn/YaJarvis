@@ -7,18 +7,24 @@
     const v = t.vars || {};
     const pr = t.preview || {};
     const isLight = t.scheme === "light";
+    const own = (key, derived, fallback) => v[key] || (derived ? derived : fallback);
+    const card = pr.card || v["--card"] || (isLight ? "#ffffff" : "#1b1b22");
+    const fg = pr.fg || v["--fg"] || (isLight ? "#14161f" : "#f7f5f4");
+    const acc = pr.acc || v["--acc"] || (isLight ? "#e56a1c" : "#ff8c43");
+    const mix = (a, share, b) => `color-mix(in srgb, ${a} ${share}%, ${b})`;
+    const custom = v["--card"] || v["--fg"];
     return {
       bg0: pr.bg0 || v["--bg0"] || (isLight ? "#eef1f6" : "#121218"),
       bg: v["--bg"] || pr.bg0 || (isLight ? "#f5f7fb" : "#14141a"),
       side: v["--side-bg"] || pr.bg0 || (isLight ? "#f8f9fc" : "#15151a"),
-      card: pr.card || v["--card"] || (isLight ? "#ffffff" : "#1b1b22"),
-      raise: v["--raise"] || (isLight ? "#e9edf5" : "#25252e"),
+      card,
+      raise: own("--raise", custom && mix(fg, 7, card), isLight ? "#e9edf5" : "#25252e"),
       chat: v["--chat-bg"] || v["--bg"] || (isLight ? "#f1f4f9" : "#15151b"),
-      line: v["--line"] || (isLight ? "#d4dae6" : "#303039"),
-      fg: pr.fg || v["--fg"] || (isLight ? "#14161f" : "#f7f5f4"),
+      line: own("--line", custom && mix(fg, 13, card), isLight ? "#d4dae6" : "#303039"),
+      fg,
       fg2: v["--fg2"] || (isLight ? "#4d5364" : "#b0afb9"),
-      acc: pr.acc || v["--acc"] || "#ff8c43",
-      accSoft: v["--acc-soft"] || (isLight ? "#ffebdc" : "#432d23"),
+      acc,
+      accSoft: own("--acc-soft", v["--acc"] && mix(acc, 20, card), isLight ? "#ffebdc" : "#432d23"),
       ok: v["--ok"] || (isLight ? "#189653" : "#4ccf86"),
       warn: v["--warn"] || "#e2a336",
       bad: v["--bad"] || (isLight ? "#d6362c" : "#ff8a80"),
