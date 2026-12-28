@@ -189,6 +189,9 @@ progress.bar::-moz-progress-bar { background: var(--fg); }
 /* ---------- поля ---------- */
 .f { display: grid; gap: 8px; align-content: start; }
 .f > label, .lbl { color: var(--fg2); font-size: 13px; display: flex; gap: 8px; align-items: center; }
+/* В строке одна кнопка: наведение на надпись её не подсвечивает, нажать нужно саму кнопку */
+.f:not(:has(input:not([type="file"]), select, textarea)) > label { pointer-events: none; }
+.f > label > :is(button, a) { pointer-events: auto; }
 .f.narrow { max-width: 200px; }
 .f.half { max-width: 312px; }
 input[type=text], input[type=password], input[type=number], input[type=url], select, textarea {
