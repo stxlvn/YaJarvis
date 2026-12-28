@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import { api, icon, TELEGRAM_URL, toast } from "#helpers/core.js";
   import { QUESTION, trackDraft } from "#helpers/drafts.js";
+  import { COLS, MAX_H, clamp, resizeBox, shrinkNeighbours } from "#helpers/homeGrid.js";
   import { PL, plCatalog, plHasUpdate } from "#state/plugins.js";
   import { getPanel } from "#state/panelContext.js";
   import { household } from "#state/house.js";
@@ -19,10 +20,8 @@
   import SmartHomeWidget from "./HomeWidgets/SmartHomeWidget.svelte";
   import WeatherWidget from "./HomeWidgets/WeatherWidget.svelte";
 
-  const COLS = 12;
   const ROW_PX = 64;
   const MAX_ROW = 120;
-  const MAX_H = 10;
 
   const BUILTIN_WIDGETS = [
     { id: "metrics", title: "Метрики колонки", defaultW: 12, defaultH: 2 },
@@ -62,7 +61,6 @@
   const snapMobileH = (px) => MOBILE_H_ORDER.reduce((best, h) =>
     Math.abs(MOBILE_H_PX[h] - px) < Math.abs(MOBILE_H_PX[best] - px) ? h : best);
 
-  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
   const wToSize = (w) => (w <= 4 ? "sm" : w <= 6 ? "md" : w <= 9 ? "lg" : "full");
   const defaultDims = (w) => {
     const def = BUILTIN_WIDGETS.find((b) => b.id === w.id);
@@ -414,6 +412,9 @@
     return { colStep: Math.max(colW + gapX, 20), rowStep: ROW_PX + gapY };
   }
 
+  // Тянуть можно за любую сторону и угол; остальное значение mode — "drag".
+  const SIDES = ["n", "e", "s", "w", "ne", "se", "sw", "nw"];
+
   function beginPointerOp(e, w, mode) {
     if (!editing || e.button !== 0) return;
     if (mode === "drag" && activeMobileMode) return;
@@ -472,25 +473,12 @@
     const dCols = Math.round(dx / op.colStep);
     const dRows = Math.round(dy / op.rowStep);
 
-    let nextCol = op.origCol;
-    let nextRow = op.origRow;
-    let nextW = op.origW;
-    let nextH = op.origH;
-
-    if (op.mode === "drag") {
-      nextCol = clamp(op.origCol + dCols, 1, COLS - op.origW + 1);
-      nextRow = clamp(op.origRow + dRows, 1, op.lastRow);
-    } else {
-      if (op.mode === "e" || op.mode === "se") {
-        nextW = clamp(op.origW + dCols, 3, COLS - op.origCol + 1);
-      }
-      if (op.mode === "s" || op.mode === "se") {
-        nextH = clamp(op.origH + dRows, 2, MAX_H);
-      }
-    }
-
-    if (nextCol !== ghost.col || nextRow !== ghost.row || nextW !== ghost.w || nextH !== ghost.h) {
-      ghost = { id: op.id, col: nextCol, row: nextRow, w: nextW, h: nextH };
+    const box = { col: op.origCol, row: op.origRow, w: op.origW, h: op.origH };
+    const next = op.mode === "drag"
+      ? { ...box, col: clamp(op.origCol + dCols, 1, COLS - op.origW + 1), row: clamp(op.origRow + dRows, 1, op.lastRow) }
+      : resizeBox(box, op.mode, dCols, dRows);
+    if (next.col !== ghost.col || next.row !== ghost.row || next.w !== ghost.w || next.h !== ghost.h) {
+      ghost = { id: op.id, ...next };
     }
   }
 
@@ -502,9 +490,13 @@
     ghost = null;
     if (!op || !g || !op.moved) return;
 
-    const updated = draftWidgets.map((w) =>
+    let updated = draftWidgets.map((w) =>
       w.id === op.id ? { ...w, col: g.col, row: g.row, w: g.w, h: g.h, size: wToSize(g.w) } : w
     );
+    if (op.mode !== "drag") {
+      const before = { col: op.origCol, row: op.origRow, w: op.origW, h: op.origH };
+      updated = shrinkNeighbours(updated, op.id, before, g).map((w) => ({ ...w, size: wToSize(w.w) }));
+    }
     setDraftWidgets(resolveCollisions(updated, op.id));
   }
 
@@ -612,6 +604,13 @@
     setDraftWidgets(activeMobileMode ? updated : resolveCollisions(updated, cur.id));
   }
 
+  // Вид обложки хранится в настройках самого виджета, поэтому у ПК и телефона он свой.
+  const coverOf = (w) => (w.config?.cover === "full" ? "full" : "card");
+  function toggleCover(idx) {
+    setDraftWidgets(draftWidgets.map((w, i) => (i === idx
+      ? { ...w, config: { ...w.config, cover: coverOf(w) === "full" ? "card" : "full" } } : w)));
+  }
+
   function removeWidget(idx) {
     setDraftWidgets(draftWidgets.filter((_, i) => i !== idx));
   }
@@ -696,7 +695,7 @@
     <p class="sub" id="home-sub">{[$household?.name !== "Колонка" && $household?.name, overview.summary].filter(Boolean).join(" · ")}</p>
   </div>
   <div class="home-head-actions">
-    <a class="btn sm ghost home-head-btn home-hide-edit-mob" href="/themes" title="Темы и оформление">{@html icon("sun")}<span>Темы</span></a>
+    <a class="btn sm ghost home-head-btn home-hide-edit-mob" href="/themes" title="Темы и оформление">{@html icon("palette")}<span>Темы</span></a>
     {#if editing}
       <button type="button" class="btn sm primary home-edit-act" disabled={savingLayout} onclick={saveEdit}>{savingLayout ? "Сохраняю…" : "Сохранить"}</button>
       <button type="button" class="btn sm ghost home-edit-act" disabled={savingLayout} onclick={cancelEdit}>Отмена</button>
@@ -743,7 +742,7 @@
     </div>
     <p class="he-hint">
       {!activeMobileMode
-        ? "Перетаскивайте виджет в любую клетку сетки, тяните край или угол для размера."
+        ? "Перетаскивайте виджет в любую клетку сетки, тяните любой край или угол для размера."
         : "Отдельно от ПК: за точки слева от названия меняют порядок, за нижнюю полосу — высоту."}
     </p>
 
@@ -844,6 +843,10 @@
               <span class="hw-dim">{w.w}×{w.h}</span>
             </span>
             <div class="hw-bar-btns">
+              {#if w.id === "player"}
+                <button type="button" class="btn sm ghost hw-cover-btn" onclick={() => toggleCover(idx)}
+                  title="Обложка в большом виджете: с краями или во весь виджет">Обложка: {coverOf(w) === "full" ? "во весь виджет" : "с краями"}</button>
+              {/if}
               <button type="button" class="btn sm ghost hw-mob-btn" disabled={idx === 0} onclick={() => moveWidgetOrder(idx, -1)} aria-label="Выше">{@html icon("up")}</button>
               <button type="button" class="btn sm ghost hw-mob-btn" disabled={idx === activeWidgets.length - 1} onclick={() => moveWidgetOrder(idx, 1)} aria-label="Ниже">{@html icon("down")}</button>
               <button type="button" class="btn sm hw-mob-btn" onclick={() => cycleMobileHeight(idx)} title="Изменить высоту">↕ {mobileHLabel(w.h)}</button>
@@ -863,7 +866,7 @@
               <HomeChat {poll} {overview} bind:this={chat} />
             </section>
           {:else if w.id === "player"}
-            <div class="music-panel"><HomePlayer /></div>
+            <div class="music-panel"><HomePlayer coverView={coverOf(w)} /></div>
           {:else if w.id === "schedule"}
             <HomeSchedule bind:this={schedule} />
           {:else if w.id === "logs"}
@@ -880,30 +883,16 @@
         </div>
 
         {#if editing && !activeMobileMode}
-          <div
-            class="hw-rs hw-rs-e"
-            role="presentation"
-            onpointerdown={(e) => beginPointerOp(e, w, "e")}
-            onpointermove={onPointerMove}
-            onpointerup={endPointerOp}
-            onpointercancel={endPointerOp}
-          ></div>
-          <div
-            class="hw-rs hw-rs-s"
-            role="presentation"
-            onpointerdown={(e) => beginPointerOp(e, w, "s")}
-            onpointermove={onPointerMove}
-            onpointerup={endPointerOp}
-            onpointercancel={endPointerOp}
-          ></div>
-          <div
-            class="hw-rs hw-rs-se"
-            role="presentation"
-            onpointerdown={(e) => beginPointerOp(e, w, "se")}
-            onpointermove={onPointerMove}
-            onpointerup={endPointerOp}
-            onpointercancel={endPointerOp}
-          ></div>
+          {#each SIDES as side (side)}
+            <div
+              class={["hw-rs", `hw-rs-${side}`]}
+              role="presentation"
+              onpointerdown={(e) => beginPointerOp(e, w, side)}
+              onpointermove={onPointerMove}
+              onpointerup={endPointerOp}
+              onpointercancel={endPointerOp}
+            ></div>
+          {/each}
         {:else if editing && activeMobileMode}
           <div
             class="hw-mob-resize"
@@ -1179,32 +1168,68 @@
     .hw-body > :global(.music-panel .np .np-quick-play),
     .hw-body > :global(.music-panel .np .np-quick-open) { height: 36px; }
   }
+  /* Большой плеер. Обложка занимает всё свободное место: квадратом с краями или во весь виджет. */
   @container hw (min-height: 365px) {
-    .hw-body > :global(.music-panel .np) { gap: clamp(10px, 2.4cqh, 16px) !important; }
+    .hw-body > :global(.music-panel .np) { gap: clamp(8px, 2cqh, 14px) !important; }
     .hw-body > :global(.music-panel .np .np-quick-play),
     .hw-body > :global(.music-panel .np .np-quick-open) { height: 40px; }
+  }
+  @container hw (min-height: 365px) and (aspect-ratio < 3/2) {
     .hw-body > :global(.music-panel .np .mu-top) {
-      grid-template-columns: minmax(0, 1fr) !important;
-      grid-template-areas: "cover" "info" !important;
-      justify-items: center !important;
-      text-align: center !important;
-      gap: 10px !important;
-      margin: auto 0 0 !important;
+      grid-template-columns: minmax(0, 1fr) auto !important;
+      grid-template-areas: "cover cover" "info open" !important;
+      align-content: center; gap: 12px !important; margin: 0 !important;
     }
-    .hw-body > :global(.music-panel .np .open-player) {
-      position: absolute !important;
-      top: 10px;
-      right: 10px;
+    .hw-body > :global(.music-panel .np[data-cover="full"] .open-player) { position: absolute !important; z-index: 1; top: 10px; right: 10px; }
+    .hw-body > :global(.music-panel .np .cover .ic) { width: 25%; height: 25%; stroke-width: 1; }
+    .hw-body > :global(.music-panel .np .np-info) { width: 100%; max-width: 100%; justify-items: start; text-align: left; }
+    .hw-body > :global(.music-panel .np .np-title) { font-size: clamp(19px, 5.5cqi, 27px) !important; }
+    .hw-body > :global(.music-panel .np .np-artist) { font-size: clamp(13px, 3.8cqi, 16px) !important; }
+    .hw-body > :global(.music-panel .np[data-cover="card"] .mu-top) { flex: 1; min-height: 0; container: np-top / size; }
+    .hw-body > :global(.music-panel .np[data-cover="card"] .cover) {
+      justify-self: center; width: min(100cqw, 100cqh - 72px) !important; border-radius: clamp(14px, 5cqw, 24px) !important;
     }
+    .hw-body > :global(.music-panel .np[data-cover="full"] .mu-top) { margin-top: auto !important; }
+    /* Обложка растворяется вниз: под ней её же размытая копия */
+    .hw-body > :global(.music-panel .np[data-cover="full"] .cover) {
+      position: absolute; z-index: -1; inset: 0 0 auto; width: 100% !important; max-height: 100%;
+      border-radius: 0 !important; box-shadow: none; transform: none !important;
+      -webkit-mask-image: linear-gradient(to bottom, #000 12%, rgb(0 0 0 / .96) 24%, rgb(0 0 0 / .84) 36%, rgb(0 0 0 / .64) 48%, rgb(0 0 0 / .4) 60%, rgb(0 0 0 / .18) 72%, rgb(0 0 0 / .05) 84%, transparent 94%);
+      mask-image: linear-gradient(to bottom, #000 12%, rgb(0 0 0 / .96) 24%, rgb(0 0 0 / .84) 36%, rgb(0 0 0 / .64) 48%, rgb(0 0 0 / .4) 60%, rgb(0 0 0 / .18) 72%, rgb(0 0 0 / .05) 84%, transparent 94%);
+    }
+  }
+  /* За большой обложкой — один ровный тёмный тон в её цвет, без пятен картинки и без тени под обложкой */
+  @container hw (min-height: 255px) {
+    .hw-body > :global(.music-panel .np .cover) { box-shadow: none; }
+    .hw-body > :global(.music-panel .np .artwork img.ok) {
+      inset: -250%; width: 600%; height: 600%; opacity: 1; filter: blur(90px) brightness(.38);
+    }
+    .hw-body > :global(.music-panel .np .artwork)::after { background: none; }
+    .hw-body > :global(.music-panel .np[data-cover="full"]:has(img.ok) .open-player) {
+      min-width: 0; height: 32px; padding: 0 8px 0 12px; border-radius: 999px; background: rgb(12 12 16 / .38); backdrop-filter: blur(10px);
+    }
+  }
+  /* Широкий плеер: обложка слева на всю высоту, остальное справа */
+  @container hw (min-height: 255px) and (aspect-ratio >= 3/2) {
+    .hw-body > :global(.music-panel .np) { padding-left: calc(100cqh + 4px) !important; justify-content: center !important; }
+    .hw-body > :global(.music-panel .np .mu-top) {
+      grid-template-columns: minmax(0, 1fr) auto !important; grid-template-areas: "info open" !important;
+      margin: 0 !important; flex: none !important; container: none !important;
+    }
+    .hw-body > :global(.music-panel .np[data-cover="full"] .open-player) { position: absolute !important; z-index: 1; top: 10px; right: 10px; }
     .hw-body > :global(.music-panel .np .cover) {
-      width: clamp(76px, min(40cqi, 28cqh), 136px) !important;
-      border-radius: 20px !important;
+      position: absolute; inset: 18px auto 18px 18px; width: auto !important; height: auto;
+      border-radius: clamp(14px, 5cqh, 24px) !important;
     }
-    .hw-body > :global(.music-panel .np .cover .ic) { width: 36px !important; height: 36px !important; }
-    .hw-body > :global(.music-panel .np .np-info) { width: 100%; max-width: 100%; }
-    .hw-body > :global(.music-panel .np .np-title) { font-size: clamp(19px, 5.5cqi, 25px) !important; }
-    .hw-body > :global(.music-panel .np .np-artist) { font-size: clamp(13px, 3.8cqi, 15px) !important; }
-    .hw-body > :global(.music-panel .np .np-quick) { margin-top: auto; }
+    .hw-body > :global(.music-panel .np .cover .ic) { width: 25%; height: 25%; stroke-width: 1; }
+    .hw-body > :global(.music-panel .np .np-title) { font-size: clamp(19px, 8cqh, 30px) !important; }
+    .hw-body > :global(.music-panel .np .np-artist) { font-size: clamp(13px, 5cqh, 17px) !important; }
+    .hw-body > :global(.music-panel .np[data-cover="full"]) { padding-left: calc(100cqh - 24px) !important; }
+    .hw-body > :global(.music-panel .np[data-cover="full"] .cover) {
+      z-index: -1; inset: 0 auto 0 0; border-radius: 0 !important; box-shadow: none; transform: none !important;
+      -webkit-mask-image: linear-gradient(to right, #000 22%, rgb(0 0 0 / .9) 36%, rgb(0 0 0 / .66) 52%, rgb(0 0 0 / .36) 68%, rgb(0 0 0 / .12) 84%, transparent);
+      mask-image: linear-gradient(to right, #000 22%, rgb(0 0 0 / .9) 36%, rgb(0 0 0 / .66) 52%, rgb(0 0 0 / .36) 68%, rgb(0 0 0 / .12) 84%, transparent);
+    }
   }
 
   /* Расписание: видно целое число строк (fitRows), остальные прокручиваются */
@@ -1297,15 +1322,16 @@
   .hw-slot.is-active-op { opacity: .35; cursor: grabbing; z-index: 5; }
 
   .hw-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; flex: none; }
+  /* На ПК название сидит на верхнем крае, в промежутке между карточками, и не закрывает содержимое */
   .custom-grid:not(.is-mobile-grid) .hw-bar {
-    position: absolute; inset: 7px 7px auto; z-index: 5; min-height: 32px; padding: 0 3px 0 9px;
-    border-radius: max(8px, calc(var(--radius, 16px) - 7px));
-    background: color-mix(in srgb, var(--raise) 86%, transparent); backdrop-filter: blur(10px);
-    box-shadow: 0 0 0 1px var(--soft-line), 0 4px 14px rgb(0 0 0 / .16);
+    position: absolute; top: calc(-1 * var(--space, 14px)); left: 22px; z-index: 7;
+    max-width: calc(100% - 44px); height: 22px; padding: 0 2px 0 8px; gap: 4px; font-size: 12px;
+    border-radius: 999px; background: var(--raise);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--fg) 14%, transparent), 0 3px 10px rgb(0 0 0 / .14);
+    transition: box-shadow .15s;
   }
-  .custom-grid:not(.is-mobile-grid) .hw-slot.is-editing .hw-body > :global(:is(.hw-w, .home-logs) > .card-head),
-  .custom-grid:not(.is-mobile-grid) .hw-slot.is-editing .hw-body > :global(.agenda > .agenda-top),
-  .custom-grid:not(.is-mobile-grid) .hw-slot.is-editing .hw-body > :global(.tg > .tg-h) { visibility: hidden; }
+  .custom-grid:not(.is-mobile-grid) .hw-bar .hw-bar-btns button { min-height: 18px; height: 18px; padding: 0 5px; border-radius: 999px; }
+  .custom-grid:not(.is-mobile-grid, .is-interacting) .hw-slot.is-editing:hover .hw-bar { box-shadow: 0 0 0 1px var(--acc), 0 3px 10px rgb(0 0 0 / .14); }
   .hw-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
   .hw-grip { flex: none; color: var(--fg3); }
   .hw-dim { flex: none; font-size: 11px; color: var(--fg3); font-variant-numeric: tabular-nums; }
@@ -1313,34 +1339,39 @@
   .hw-bar-btns { display: flex; align-items: center; gap: 4px; flex: none; }
   .hw-bar-btns button { cursor: pointer; min-height: 26px; padding: 0 7px; }
   .hw-mob-btn { display: none; }
+  .hw-bar-btns .hw-cover-btn { min-width: 0; color: var(--acc-ink); font-size: inherit; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
-  /* Ручки изменения размера по правому краю, низу и правому нижнему углу */
+  /* Ручки размера: четыре стороны и четыре угла */
   .hw-rs { position: absolute; z-index: 6; touch-action: none; }
-  .hw-rs-e { top: 10px; right: -7px; bottom: 22px; width: 14px; cursor: ew-resize; }
-  .hw-rs-e::after {
-    content: ""; position: absolute; top: 50%; left: 50%; width: 4px; height: 32px;
-    transform: translate(-50%, -50%); border-radius: 999px; background: var(--acc);
-    opacity: 0; transition: opacity .15s, height .15s;
+  .hw-rs-n, .hw-rs-s { left: 20px; right: 20px; height: 14px; cursor: ns-resize; }
+  .hw-rs-e, .hw-rs-w { top: 20px; bottom: 20px; width: 14px; cursor: ew-resize; }
+  .hw-rs-n { top: -7px; } .hw-rs-s { bottom: -7px; } .hw-rs-e { right: -7px; } .hw-rs-w { left: -7px; }
+  .hw-rs::after { content: ""; position: absolute; opacity: 0; transition: opacity .15s, width .15s, height .15s; }
+  :is(.hw-rs-n, .hw-rs-e, .hw-rs-s, .hw-rs-w)::after {
+    top: 50%; left: 50%; transform: translate(-50%, -50%); border-radius: 999px; background: var(--acc);
   }
-  .hw-slot:hover .hw-rs-e::after { opacity: .55; }
-  .hw-rs-e:hover::after { opacity: 1 !important; height: 48px; }
-  .hw-rs-s { left: 10px; right: 22px; bottom: -7px; height: 14px; cursor: ns-resize; }
-  .hw-rs-s::after {
-    content: ""; position: absolute; left: 50%; top: 50%; width: 34px; height: 4px;
-    transform: translate(-50%, -50%); border-radius: 999px; background: var(--acc);
-    opacity: 0; transition: opacity .15s, width .15s;
-  }
-  .hw-slot:hover .hw-rs-s::after { opacity: .55; }
-  .hw-rs-s:hover::after { opacity: 1 !important; width: 52px; }
-  /* Угловая ручка повторяет скругление карточки */
-  .hw-rs-se { right: -5px; bottom: -5px; width: 26px; height: 26px; cursor: nwse-resize; }
-  .hw-rs-se::after {
-    content: ""; position: absolute; right: 4px; bottom: 4px;
+  :is(.hw-rs-n, .hw-rs-s)::after { width: 34px; height: 4px; }
+  :is(.hw-rs-e, .hw-rs-w)::after { width: 4px; height: 32px; }
+  :is(.hw-rs-n, .hw-rs-s):hover::after { width: 52px; }
+  :is(.hw-rs-e, .hw-rs-w):hover::after { height: 48px; }
+
+  /* Углы повторяют скругление карточки; правый нижний виден всегда, чтобы размер было легко найти */
+  .hw-rs-ne, .hw-rs-se, .hw-rs-sw, .hw-rs-nw { width: 26px; height: 26px; }
+  .hw-rs-ne, .hw-rs-nw { top: -5px; } .hw-rs-se, .hw-rs-sw { bottom: -5px; }
+  .hw-rs-ne, .hw-rs-se { right: -5px; } .hw-rs-nw, .hw-rs-sw { left: -5px; }
+  .hw-rs-ne, .hw-rs-sw { cursor: nesw-resize; } .hw-rs-se, .hw-rs-nw { cursor: nwse-resize; }
+  :is(.hw-rs-ne, .hw-rs-se, .hw-rs-sw, .hw-rs-nw)::after {
     width: max(12px, var(--radius, 16px)); height: max(12px, var(--radius, 16px)); box-sizing: border-box;
-    border: solid color-mix(in srgb, var(--fg) 42%, transparent); border-width: 0 3px 3px 0;
-    border-bottom-right-radius: var(--radius, 16px); transition: border-color .15s;
+    border: 0 solid var(--acc);
   }
+  .hw-rs-ne::after { top: 4px; right: 4px; border-width: 3px 3px 0 0; border-top-right-radius: var(--radius, 16px); }
+  .hw-rs-se::after { bottom: 4px; right: 4px; border-width: 0 3px 3px 0; border-bottom-right-radius: var(--radius, 16px); }
+  .hw-rs-sw::after { bottom: 4px; left: 4px; border-width: 0 0 3px 3px; border-bottom-left-radius: var(--radius, 16px); }
+  .hw-rs-nw::after { top: 4px; left: 4px; border-width: 3px 0 0 3px; border-top-left-radius: var(--radius, 16px); }
+  .hw-rs-se::after { opacity: 1; border-color: color-mix(in srgb, var(--fg) 42%, transparent); }
+  .hw-slot:hover .hw-rs::after { opacity: .6; }
   .hw-slot:hover .hw-rs-se::after { border-color: var(--acc); }
+  .hw-slot .hw-rs:hover::after { opacity: 1; }
 
   /* Координаты 12-колоночной сетки (без inline-стилей ради строгого CSP) */
   .gc-1 { grid-column-start: 1; } .gc-2 { grid-column-start: 2; } .gc-3 { grid-column-start: 3; }

@@ -7,6 +7,9 @@
   import { speaker } from "#state/panelState.js";
   import { artOf, clockStr, idleMusicLabel, mountPlayback, music, musicAct, musicData, playMusicQuery, setArt, setYoutubeLike, subscribeLikes } from "#state/player.js";
 
+  // Обложка в большом виджете: "card" — с краями, "full" — во весь виджет.
+  let { coverView = "card" } = $props();
+
   let state = $state.raw(null);
   let cover = $state();
   let bars = $state();
@@ -99,7 +102,7 @@
   }
 </script>
 
-<section class="card np" id="np" data-state={playback}>
+<section class="card np" id="np" data-state={playback} data-cover={coverView}>
   <CoverBackground {image} {fallback}/>
   <div class="mu-top" title={active ? kicker : undefined}>
     <a class="cover" href="/player" id="np-cover" aria-label="Открыть плеер">

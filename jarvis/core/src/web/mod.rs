@@ -26,6 +26,8 @@ mod home_vendor;
 mod keys;
 mod memory;
 mod music;
+mod fonts;
+mod icon_packs;
 mod panel;
 mod theme_catalog;
 mod plugins;
@@ -323,6 +325,17 @@ pub fn router(app: App) -> Router {
         )
         .route("/api/panel/themes/{id}", delete(panel::theme_delete))
         .route("/api/panel/themes/{id}/delete", post(panel::theme_delete))
+        .route(
+            "/api/panel/icons",
+            get(icon_packs::packs_list).post(icon_packs::pack_import).layer(DefaultBodyLimit::max(icon_packs::PACK_MAX)),
+        )
+        .route("/api/panel/icons/active", put(icon_packs::pack_activate))
+        .route("/api/panel/icons/current", get(icon_packs::pack_current))
+        .route("/api/panel/icons/{id}", get(icon_packs::pack_get).delete(icon_packs::pack_delete))
+        .route("/api/panel/fonts", get(fonts::fonts_list).post(fonts::font_add).layer(DefaultBodyLimit::max(fonts::UPLOAD_MAX)))
+        .route("/api/panel/fonts/active", put(fonts::font_choose))
+        .route("/api/panel/fonts/{id}", delete(fonts::font_delete))
+        .route("/api/panel/menu", put(icon_packs::menu_put))
         .route("/api/panel/home", get(panel::home_get).put(panel::home_put))
         .route("/api/panel/widgets", get(panel::widgets_list))
         .route("/api/panel/widgets/plugin/{plugin_id}/{widget_id}", get(panel::widget_render))
@@ -397,6 +410,7 @@ pub fn router(app: App) -> Router {
         .route("/api/setup", post(auth::setup))
         .route("/api/panel/theme.css", get(panel::theme_css))
         .route("/api/panel/themes/{id}/bg", get(panel::theme_bg))
+        .route("/api/panel/fonts/{id}/{file}", get(fonts::font_file))
         .merge(ha_bridge)
         .merge(api)
         .route("/api/{*rest}", any(not_ported))
@@ -437,7 +451,8 @@ async fn guard(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAddr
     let set = |h: &mut axum::http::HeaderMap, k: &'static str, v: &'static str| {
         h.insert(k, HeaderValue::from_static(v));
     };
-    set(h, "content-security-policy", "default-src 'self'; img-src 'self' data: https:; media-src 'self' blob:; style-src 'self'; script-src 'self'; frame-src https://www.youtube-nocookie.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
+    // Шрифты Google Fonts браузер берёт сам: колонка хранит только название.
+    set(h, "content-security-policy", "default-src 'self'; img-src 'self' data: https:; media-src 'self' blob:; style-src 'self' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; script-src 'self'; frame-src https://www.youtube-nocookie.com; frame-ancestors 'none'; base-uri 'none'; form-action 'self'");
     set(h, "x-frame-options", "DENY");
     set(h, "x-content-type-options", "nosniff");
     set(h, "referrer-policy", "no-referrer");

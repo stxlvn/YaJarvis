@@ -15,6 +15,12 @@
     saveCustomTheme,
     uploadThemeWallpaper,
   } from "#state/panelTheme.js";
+  import { loadIconPacks } from "#state/iconPack.js";
+  import { speaker } from "#state/panelState.js";
+  import { fontOptions, loadFonts } from "#state/fonts.js";
+  import { DEFAULT_FONT } from "#helpers/fonts.js";
+  import FontPicker from "./FontPicker.svelte";
+  import IconPacks from "./IconPacks.svelte";
   import ThemePreview from "./ThemePreview.svelte";
 
   // 1-в-1 структура фильтров и источников как в Catalog.svelte (каталог плагинов)
@@ -72,6 +78,11 @@
   let editBgOpacity = $state(30);
   let editCustomCss = $state("");
   let editHasBg = $state(false);
+  let editIcons = $state("");
+  let editFont = $state("");
+  let fonts = $state.raw({ active: "", fonts: [] });
+  let themeKey = $derived(`${$speaker?.panel?.theme?.active} ${$speaker?.panel?.theme?.revision}`);
+  let iconPacks = $state.raw({ active: "", packs: [] });
   let savedDraft = "";
   let fileInput = $state();
   let bgInput = $state();
@@ -86,7 +97,7 @@
   });
   let poorText = $derived(unreadable(editColors));
 
-  const draftState = () => JSON.stringify([editName, editScheme, editColors, editRadius, editBlur, editBgOpacity, editCustomCss]);
+  const draftState = () => JSON.stringify([editName, editScheme, editColors, editRadius, editBlur, editBgOpacity, editCustomCss, editIcons, editFont]);
   const draftChanged = () => view === "editor" && draftState() !== savedDraft;
   onMount(() => trackDraft(draftChanged));
 
@@ -102,6 +113,10 @@
     editBgOpacity = Math.round(Number(theme.bg_opacity ?? 0.3) * 100);
     editCustomCss = theme.custom_css || "";
     editHasBg = Boolean(editId && theme.has_bg);
+    editIcons = theme.icon_pack || "";
+    editFont = theme.font || "";
+    void loadFonts().then((res) => { fonts = res; }).catch((e) => toast(e.message, true));
+    void loadIconPacks().then((res) => { iconPacks = res; }).catch((e) => toast(e.message, true));
     savedDraft = draftState();
     view = "editor";
   }
@@ -340,7 +355,7 @@
     void run("import", async () => {
       const res = await importThemeFile(file, true);
       await refreshThemes();
-      toast(`Тема «${res.theme?.name || file.name}» импортирована`);
+      toast(res.warning || `Тема «${res.theme?.name || file.name}» импортирована`, Boolean(res.warning));
     });
   }
 
@@ -372,6 +387,8 @@
         backdrop_blur: Number(editBlur) || 0,
         bg_opacity: Math.max(5, Math.min(100, Number(editBgOpacity) || 30)) / 100,
         custom_css: editCustomCss,
+        icon_pack: editIcons,
+        font: editFont,
         activate: true,
       });
       await refreshThemes();
@@ -489,8 +506,8 @@
 
   <section class="sec">
     <div class="sec-h">
-      <h2>Обои и CSS</h2>
-      <p>Обои и кастомный CSS включаются в архив при экспорте.</p>
+      <h2>Обои, шрифт, иконки и CSS</h2>
+      <p>Всё это попадает в файл темы при экспорте.</p>
     </div>
     <div class="sec-b">
       <div class="f">
@@ -505,6 +522,26 @@
           {/if}
         </span>
         <small>{editId ? "PNG / JPEG / WebP / SVG до 3 МБ." : "Сначала нажмите «Сохранить и применить», затем можно прикрепить обои."}</small>
+      </div>
+      <div class="f">
+        <label for="th-font">Шрифт темы</label>
+        <select id="th-font" bind:value={editFont}>
+          <option value="">Стандартный: {DEFAULT_FONT}</option>
+          {#each fontOptions(fonts.fonts, editFont) as option (option.value)}<option value={option.value}>{option.label}</option>{/each}
+        </select>
+        <small>{fonts.active
+          ? "Сейчас в разделе «Шрифт» выбран свой вариант, он важнее темы. Чтобы видеть шрифт темы, включите там «Как в теме»."
+          : "Готовые шрифты загружаются с Google Fonts, свой файл попадает в тему при экспорте."}</small>
+      </div>
+      <div class="f">
+        <label for="th-icons">Иконки темы</label>
+        <select id="th-icons" bind:value={editIcons}>
+          <option value="">Стандартные</option>
+          {#each iconPacks.packs as pack (pack.id)}<option value={pack.id}>{pack.name}</option>{/each}
+        </select>
+        <small>{iconPacks.active
+          ? "Сейчас в разделе «Иконки» выбран свой вариант, он важнее темы. Чтобы видеть иконки темы, включите там «Как в теме»."
+          : "Включаются вместе с темой и попадают в файл при экспорте. Свои наборы добавляются в разделе «Иконки»."}</small>
       </div>
       <div class="f">
         <label for="th-bg-op">Яркость обоев</label>
@@ -570,6 +607,9 @@
       </div>
     </div>
   </section>
+
+  <FontPicker {themeKey} />
+  <IconPacks {themeKey} />
 
   <div class="cat-bar">
     <div class="cat-tools">
@@ -639,7 +679,7 @@
               <button type="button" class="th-name-btn" onclick={() => openGallery(theme, 0)}>{theme.name}</button>
               <span class="cat-badge">{theme.builtin ? "встроенная" : theme.official ? "официальная" : "сообщество"}</span>
               <span class="cat-badge">{theme.scheme === "light" ? "светлая" : "тёмная"}</span>
-              {#if isActive}<span class="cat-badge cat-upd">активна</span>{/if}
+              {#if theme.icon_pack}<span class="cat-badge">свои иконки</span>{/if}{#if isActive}<span class="cat-badge cat-upd">активна</span>{/if}
             </b>
             <small>{theme.description || "Без описания"}</small>
             <small class="cat-meta">

@@ -97,6 +97,37 @@ pub struct HomeLayoutSettings {
 pub struct PanelSettings {
     pub theme: PanelThemeSettings,
     pub home: HomeLayoutSettings,
+    pub icons: PanelIconSettings,
+    /// Шрифт: название из Google Fonts, `file:<id>` своего, `standard`; пусто — как в теме.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub font: String,
+    pub menu: PanelMenuSettings,
+}
+
+/// Выбор иконок панели: номер набора, `standard` — стандартные, пусто — как в теме.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanelIconSettings {
+    pub active: String,
+    pub revision: u64,
+}
+
+/// Порядок меню настроек. Пусто — стандартный; новые пункты панель сама ставит в их раздел.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanelMenuSettings {
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub groups: Vec<MenuGroup>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hidden: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MenuGroup {
+    pub key: String,
+    pub title: String,
+    pub items: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,5 +1,5 @@
 //! Кастомные темы панели (JSON/CSS/ZIP + обои), раскладка виджетов главной, заметки и погода.
-use super::{App, bad, reply};
+use super::{App, bad, fonts, icon_packs, reply};
 use crate::settings::{HomeLayoutSettings, rand_hex, write_atomic};
 use axum::{
     Json,
@@ -19,8 +19,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-/// С запасом на base64: обои до 3 МБ внутри `.json` занимают 4 МБ.
-pub const THEME_ZIP_MAX: usize = 5 << 20;
+/// С запасом на base64: обои до 3 МБ и шрифт до 4 МБ внутри `.json` занимают 9,4 МБ.
+pub const THEME_ZIP_MAX: usize = 10 << 20;
 pub const THEME_BG_MAX: usize = 3 << 20;
 const CUSTOM_CSS_MAX: usize = 64 * 1024;
 const NOTES_MAX: usize = 100;
@@ -80,6 +80,20 @@ pub struct ThemeManifest {
     pub custom_css: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub screenshots: Vec<String>,
+    /// Набор иконок темы (`icon_packs.rs`); в файл темы при экспорте кладём сами иконки.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub icon_pack: String,
+    /// Название шрифта Google Fonts или `file:<id>` своего (`fonts.rs`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub font: String,
+}
+
+/// Разобранный файл темы: сама тема, обои, её иконки и свой шрифт.
+struct ThemeFile {
+    manifest: ThemeManifest,
+    bg: Option<(&'static str, Vec<u8>)>,
+    icons: Value,
+    font: Value,
 }
 
 fn default_bg_opacity() -> f32 {
@@ -275,7 +289,7 @@ fn notes_path(data_dir: &FsPath) -> PathBuf {
     data_dir.join("panel").join("notes.json")
 }
 
-fn valid_id(id: &str) -> bool {
+pub(super) fn valid_id(id: &str) -> bool {
     let b = id.as_bytes();
     (2..=32).contains(&b.len())
         && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
@@ -286,7 +300,7 @@ fn is_builtin_id(id: &str) -> bool {
     BUILTIN_THEMES.iter().any(|t| t.id == id)
 }
 
-fn slugify_id(raw: &str) -> String {
+pub(super) fn slugify_id(raw: &str) -> String {
     let mut out = String::new();
     let mut last_dash = false;
     for ch in raw.to_lowercase().chars() {
@@ -517,6 +531,8 @@ fn find_theme(data_dir: &FsPath, id: &str) -> Option<(ThemeManifest, bool)> {
                 bg_file: String::new(),
                 custom_css: String::new(),
                 screenshots: Vec::new(),
+                icon_pack: String::new(),
+                font: String::new(),
             },
             true,
         ));
@@ -751,14 +767,17 @@ fn build_theme_css(data_dir: &FsPath, active_id: &str, overrides: &BTreeMap<Stri
 }
 
 pub async fn theme_css(State(app): State<App>) -> Response {
-    let (active, overrides, rev) = app.store.with(|s| {
+    let (active, overrides, rev, font) = app.store.with(|s| {
         (
             s.panel.theme.active.clone(),
             s.panel.theme.overrides.clone(),
             s.panel.theme.revision,
+            s.panel.font.clone(),
         )
     });
-    let css = build_theme_css(&app.data_dir, &active, &overrides, rev);
+    let mut css = build_theme_css(&app.data_dir, &active, &overrides, rev);
+    let theme_font = theme_font(&app.data_dir, &active).1;
+    css.push_str(&fonts::css(&app.data_dir, fonts::resolve(&font, &theme_font)));
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "text/css; charset=utf-8")
@@ -824,7 +843,23 @@ fn theme_summary(t: &ThemeManifest, builtin: bool) -> Value {
         "has_custom_css": !t.custom_css.is_empty(),
         "custom_css": t.custom_css,
         "screenshots": t.screenshots,
+        "icon_pack": t.icon_pack,
+        "font": t.font,
     })
+}
+
+/// Название темы и её набор иконок (пусто — стандартные).
+pub(super) fn theme_icon_pack(data_dir: &FsPath, id: &str) -> (String, String) {
+    find_theme(data_dir, if id.is_empty() { "default" } else { id })
+        .map(|(t, _)| (t.name, t.icon_pack))
+        .unwrap_or_default()
+}
+
+/// Название темы и её шрифт (пусто — стандартный).
+pub(super) fn theme_font(data_dir: &FsPath, id: &str) -> (String, String) {
+    find_theme(data_dir, if id.is_empty() { "default" } else { id })
+        .map(|(t, _)| (t.name, t.font))
+        .unwrap_or_default()
 }
 
 pub async fn themes_list(State(app): State<App>) -> Response {
@@ -914,6 +949,10 @@ pub struct SaveThemeReq {
     pub bg_opacity: f32,
     #[serde(default)]
     pub custom_css: String,
+    #[serde(default)]
+    pub icon_pack: String,
+    #[serde(default)]
+    pub font: String,
     #[serde(default = "default_true_val")]
     pub activate: bool,
 }
@@ -927,6 +966,12 @@ pub async fn theme_save(State(app): State<App>, Json(req): Json<SaveThemeReq>) -
     } else {
         req.id.trim().to_string()
     };
+    if !req.icon_pack.is_empty() && !icon_packs::exists(&app.data_dir, &req.icon_pack) {
+        return bad("Набор иконок не найден");
+    }
+    if !fonts::valid(&app.data_dir, &req.font) {
+        return bad("Шрифт не найден");
+    }
     let prev_theme = find_theme(&app.data_dir, &id)
         .filter(|(_, builtin)| !*builtin)
         .map(|(t, _)| t);
@@ -944,6 +989,8 @@ pub async fn theme_save(State(app): State<App>, Json(req): Json<SaveThemeReq>) -
         bg_file: prev_bg,
         custom_css: req.custom_css,
         screenshots: prev_shots,
+        icon_pack: req.icon_pack,
+        font: req.font,
     };
     let saved = match save_custom_theme(&app.data_dir, manifest, None) {
         Ok(t) => t,
@@ -980,9 +1027,9 @@ pub(super) fn install_theme_bytes(
     activate: bool,
 ) -> Result<Value, String> {
     if bytes.is_empty() || bytes.len() > THEME_ZIP_MAX {
-        return Err("Файл темы пустой или больше 5 МБ".into());
+        return Err("Файл темы пустой или больше 10 МБ".into());
     }
-    let (manifest, bg): (ThemeManifest, Option<(&'static str, Vec<u8>)>) = if bytes.starts_with(b"PK\x03\x04") {
+    let ThemeFile { mut manifest, bg, icons, font } = if bytes.starts_with(b"PK\x03\x04") {
         parse_theme_zip(bytes, hint_name)?
     } else if bytes.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b'{') {
         parse_theme_json(bytes, hint_name)?
@@ -996,22 +1043,27 @@ pub(super) fn install_theme_bytes(
         } else {
             "dark".into()
         };
-        (
-            ThemeManifest {
-                id: slugify_id(hint_name),
-                name: hint_name.to_string(),
-                author: String::new(),
-                scheme,
-                vars: BTreeMap::new(),
-                backdrop_blur: 0,
-                bg_opacity: 0.28,
-                bg_file: String::new(),
-                custom_css: clean,
-                screenshots: Vec::new(),
-            },
-            None,
-        )
+        let manifest = ThemeManifest {
+            id: slugify_id(hint_name),
+            name: hint_name.to_string(),
+            scheme,
+            bg_opacity: 0.28,
+            custom_css: clean,
+            ..Default::default()
+        };
+        ThemeFile { manifest, bg: None, icons: Value::Null, font: Value::Null }
     };
+    // Плохие иконки или шрифт не повод отказываться от темы: ставим её без них и говорим почему.
+    let mut warnings = Vec::new();
+    match icon_packs::install_embedded(&app.data_dir, &icons, &manifest.name) {
+        Ok(id) => manifest.icon_pack = id,
+        Err(e) => warnings.push(format!("Иконки темы не загрузились: {e}")),
+    }
+    let wanted = std::mem::take(&mut manifest.font);
+    match fonts::install_embedded(&app.data_dir, &wanted, &font, &manifest.name) {
+        Ok(font) => manifest.font = font,
+        Err(e) => warnings.push(format!("Шрифт темы не загрузился: {e}")),
+    }
     let bg_ref = bg.as_ref().map(|(ext, b)| (*ext, b.as_slice()));
     let saved = save_custom_theme(&app.data_dir, manifest, bg_ref)?;
     let mut revision = app.store.with(|s| s.panel.theme.revision);
@@ -1024,7 +1076,7 @@ pub(super) fn install_theme_bytes(
             Ok::<(), std::io::Error>(())
         });
     }
-    Ok(json!({ "ok": true, "theme": theme_summary(&saved, false), "revision": revision }))
+    Ok(json!({ "ok": true, "theme": theme_summary(&saved, false), "revision": revision, "warning": warnings.join(". ") }))
 }
 
 #[derive(Deserialize)]
@@ -1040,7 +1092,7 @@ pub async fn theme_import(
     body: Bytes,
 ) -> Response {
     if body.is_empty() || body.len() > THEME_ZIP_MAX {
-        return bad("Файл темы пустой или больше 5 МБ");
+        return bad("Файл темы пустой или больше 10 МБ");
     }
     let activate = query.activate.unwrap_or(true);
     let hint_name = Some(header_text(&headers, "x-theme-name"))
@@ -1053,7 +1105,7 @@ pub async fn theme_import(
     }
 }
 
-fn parse_theme_json(bytes: &[u8], fallback_name: &str) -> Result<(ThemeManifest, Option<(&'static str, Vec<u8>)>), String> {
+fn parse_theme_json(bytes: &[u8], fallback_name: &str) -> Result<ThemeFile, String> {
     let v: Value = serde_json::from_slice(bytes).map_err(|e| format!("Неверный JSON темы: {e}"))?;
     let name = v["name"]
         .as_str()
@@ -1096,11 +1148,13 @@ fn parse_theme_json(bytes: &[u8], fallback_name: &str) -> Result<(ThemeManifest,
             .as_array()
             .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
             .unwrap_or_default(),
+        icon_pack: String::new(),
+        font: v["font"].as_str().unwrap_or("").to_string(),
     };
-    Ok((manifest, bg))
+    Ok(ThemeFile { manifest, bg, icons: v["icons"].clone(), font: v["font_file"].clone() })
 }
 
-fn parse_theme_zip(bytes: &[u8], fallback_name: &str) -> Result<(ThemeManifest, Option<(&'static str, Vec<u8>)>), String> {
+fn parse_theme_zip(bytes: &[u8], fallback_name: &str) -> Result<ThemeFile, String> {
     let mut zr = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("Неверный ZIP-архив: {e}"))?;
     if zr.len() > 32 {
         return Err("В архиве темы слишком много файлов".into());
@@ -1108,6 +1162,8 @@ fn parse_theme_zip(bytes: &[u8], fallback_name: &str) -> Result<(ThemeManifest, 
     let mut json_bytes: Option<Vec<u8>> = None;
     let mut css_bytes: Option<Vec<u8>> = None;
     let mut bg_bytes: Option<(&'static str, Vec<u8>)> = None;
+    let mut icons = Value::Null;
+    let mut font = Value::Null;
 
     for i in 0..zr.len() {
         let mut f = zr.by_index(i).map_err(|e| e.to_string())?;
@@ -1128,6 +1184,10 @@ fn parse_theme_zip(bytes: &[u8], fallback_name: &str) -> Result<(ThemeManifest, 
             json_bytes = Some(buf);
         } else if base == "theme.css" || base == "custom.css" {
             css_bytes = Some(buf);
+        } else if base == "icons.json" {
+            icons = serde_json::from_slice(&buf).map_err(|e| format!("Неверный icons.json: {e}"))?;
+        } else if base == "font.json" {
+            font = serde_json::from_slice(&buf).map_err(|e| format!("Неверный font.json: {e}"))?;
         } else if base.starts_with("background.") || base.starts_with("bg.") {
             let ext = detect_image_ext(&buf, &base, "")?;
             bg_bytes = Some((ext, buf));
@@ -1139,11 +1199,17 @@ fn parse_theme_zip(bytes: &[u8], fallback_name: &str) -> Result<(ThemeManifest, 
     }
 
     let mut manifest = if let Some(jb) = json_bytes {
-        let (m, embedded_bg) = parse_theme_json(&jb, fallback_name)?;
+        let file = parse_theme_json(&jb, fallback_name)?;
         if bg_bytes.is_none() {
-            bg_bytes = embedded_bg;
+            bg_bytes = file.bg;
         }
-        m
+        if icons.is_null() {
+            icons = file.icons;
+        }
+        if font.is_null() {
+            font = file.font;
+        }
+        file.manifest
     } else {
         ThemeManifest {
             id: slugify_id(fallback_name),
@@ -1158,7 +1224,7 @@ fn parse_theme_zip(bytes: &[u8], fallback_name: &str) -> Result<(ThemeManifest, 
         manifest.custom_css = sanitize_custom_css(s)?;
     }
 
-    Ok((manifest, bg_bytes))
+    Ok(ThemeFile { manifest, bg: bg_bytes, icons, font })
 }
 
 #[derive(Deserialize)]
@@ -1167,8 +1233,8 @@ pub struct ExportQuery {
     pub format: String,
 }
 
-/// Тема одним файлом `.json`: вместе с CSS и обоями, импорт понимает и то и другое.
-fn theme_json(theme: &ThemeManifest, bg: Option<&[u8]>) -> Vec<u8> {
+/// Тема одним файлом `.json`: вместе с CSS, обоями, иконками и шрифтом — импорт понимает всё это.
+fn theme_json(theme: &ThemeManifest, bg: Option<&[u8]>, icons: Option<Value>, font: Option<Value>) -> Vec<u8> {
     let mut out = json!({
         "id": theme.id,
         "name": theme.name,
@@ -1183,6 +1249,14 @@ fn theme_json(theme: &ThemeManifest, bg: Option<&[u8]>) -> Vec<u8> {
     }
     if !theme.screenshots.is_empty() {
         out["screenshots"] = json!(theme.screenshots);
+    }
+    if let Some(icons) = icons {
+        out["icons"] = icons;
+    }
+    if let Some(font) = font {
+        out["font_file"] = font;
+    } else if !theme.font.is_empty() {
+        out["font"] = theme.font.clone().into();
     }
     if let Some(bytes) = bg {
         use base64::Engine as _;
@@ -1205,13 +1279,20 @@ pub async fn theme_export(
     } else {
         None
     };
+    let icons = icon_packs::embedded(&app.data_dir, &theme.icon_pack);
+    let font = fonts::embedded(&app.data_dir, &theme.font);
+    // Номера набора и своего шрифта имеют смысл только на этой колонке, в файл идут они сами.
+    theme.icon_pack.clear();
+    if theme.font.starts_with("file:") {
+        theme.font.clear();
+    }
     let as_zip = match query.format.as_str() {
         "zip" => true,
         "json" => false,
         _ => bg_data.is_some() || !theme.custom_css.is_empty(),
     };
     if !as_zip {
-        let json = theme_json(&theme, bg_data.as_deref());
+        let json = theme_json(&theme, bg_data.as_deref(), icons, font);
         return Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
@@ -1233,6 +1314,14 @@ pub async fn theme_export(
         if !custom_css.is_empty() {
             let _ = zw.start_file("theme.css", opts);
             let _ = zw.write_all(custom_css.as_bytes());
+        }
+        if let Some(icons) = &icons {
+            let _ = zw.start_file("icons.json", opts);
+            let _ = zw.write_all(&serde_json::to_vec_pretty(icons).unwrap_or_default());
+        }
+        if let Some(font) = &font {
+            let _ = zw.start_file("font.json", opts);
+            let _ = zw.write_all(&serde_json::to_vec(font).unwrap_or_default());
         }
         if let Some(bytes) = bg_data {
             let ext = theme.bg_file.rsplit('.').next().unwrap_or("png");
@@ -1788,7 +1877,10 @@ mod tests {
             custom_css: ".card { border-width: 2px; }".into(),
             ..Default::default()
         };
-        let (back, bg) = parse_theme_json(&theme_json(&theme, Some(&png)), "x").unwrap();
+        let icons = json!({ "name": "Мои", "icons": { "home": "<svg/>" } });
+        let ThemeFile { manifest: back, bg, icons: icons_back, font } = parse_theme_json(&theme_json(&theme, Some(&png), Some(icons.clone()), Some(json!({ "faces": [] }))), "x").unwrap();
+        assert_eq!(font["faces"], json!([]));
+        assert_eq!(icons_back, icons);
         assert_eq!((back.name.as_str(), back.author.as_str(), back.scheme.as_str()), ("Полная", "Автор", "light"));
         assert_eq!(back.custom_css, theme.custom_css);
         assert_eq!(bg.unwrap(), ("png", png.to_vec()));
@@ -1844,7 +1936,8 @@ mod tests {
             zw.write_all(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]).unwrap();
             zw.finish().unwrap();
         }
-        let (m, bg) = parse_theme_zip(&buf.into_inner(), "Ocean").unwrap();
+        let ThemeFile { manifest: m, bg, icons, .. } = parse_theme_zip(&buf.into_inner(), "Ocean").unwrap();
+        assert!(icons.is_null());
         let bg_ref = bg.as_ref().map(|(e, b)| (*e, b.as_slice()));
         let saved = save_custom_theme(&dir, m, bg_ref).unwrap();
         assert_eq!(saved.id, "ocean-test");

@@ -193,7 +193,7 @@
   </div>
 </section>
 {#if sheet}
-  {#key sheet}<ScheduleSheet tab={sheet} onClose={() => { void goto("/", { replaceState: true, noScroll: true }); void load(); }} />{/key}
+  {#key sheet}<ScheduleSheet tab={sheet} onClose={() => { void goto("/", { replace: true, reset: false }); void load(); }} />{/key}
 {/if}
 {#if editor?.kind === "alarm"}
   <AlarmDialog item={editor} {change} {busy} {providers} {defaultSound} onClose={() => { editor = null; void load(); }} />

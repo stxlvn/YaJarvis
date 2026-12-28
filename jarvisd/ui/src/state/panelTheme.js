@@ -1,5 +1,6 @@
 // Темы оформления, онлайн-каталог тем и раскладка виджетов главной страницы.
 import { api, toast } from "#helpers/core.js";
+import { fontHref } from "#helpers/fonts.js";
 import { reload } from "#state/panelState.js";
 
 let appliedRevision = -1;
@@ -24,6 +25,7 @@ export function applyThemeCss(revision) {
     }
     next.id = "jarvis-theme-css";
     syncMetaColors();
+    syncGoogleFont();
   }, { once: true });
   next.addEventListener("error", () => {
     next.remove();
@@ -47,6 +49,20 @@ function syncMetaColors() {
     const metaScheme = document.querySelector('meta[name="color-scheme"]');
     if (metaScheme) metaScheme.setAttribute("content", scheme);
   } catch { /* ignore */ }
+}
+
+// Шрифт Google подключаем отдельной ссылкой: пока он грузится или недоступен, панель уже работает.
+function syncGoogleFont() {
+  const name = getComputedStyle(document.documentElement).getPropertyValue("--google-font").trim();
+  const old = document.querySelector("link[data-google-font]");
+  if ((old?.dataset.googleFont || "") === name) return;
+  old?.remove();
+  if (!name) return;
+  const link = document.createElement("link");
+  link.rel = "stylesheet";
+  link.href = fontHref(name);
+  link.dataset.googleFont = name;
+  document.head.append(link);
 }
 
 export async function loadThemes() {
@@ -83,7 +99,7 @@ export async function deleteCustomTheme(id) {
 export async function importThemeFile(file, activate = true) {
   const buf = await file.arrayBuffer();
   const baseName = file.name.replace(/\.(theme\.)?(json|css|zip)$/i, "") || "Тема";
-  const r = await fetch(`/api/panel/themes/import?activate=${activate ? "1" : "0"}`, {
+  const r = await fetch(`/api/panel/themes/import?activate=${Boolean(activate)}`, {
     method: "POST",
     headers: {
       "X-Jarvis": "1",
@@ -134,7 +150,7 @@ export function exportThemeUrl(id, format = "") {
 }
 
 export async function loadThemeCatalog(scope = "official", fresh = false) {
-  return api("GET", `/api/panel/themes/catalog?scope=${encodeURIComponent(scope)}${fresh ? "&fresh=1" : ""}`);
+  return api("GET", `/api/panel/themes/catalog?scope=${encodeURIComponent(scope)}${fresh ? "&fresh=true" : ""}`);
 }
 
 export async function installCatalogTheme(item, activate = true) {
@@ -147,7 +163,7 @@ export async function installCatalogTheme(item, activate = true) {
   });
   if (activate) forceReloadThemeCss(res.revision);
   await reload().catch(() => {});
-  toast(`Тема «${res.theme?.name || item.name}» установлена`);
+  toast(res.warning || `Тема «${res.theme?.name || item.name}» установлена`, Boolean(res.warning));
   return res;
 }
 

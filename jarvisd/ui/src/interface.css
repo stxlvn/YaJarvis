@@ -280,6 +280,8 @@ dialog:is(.schedule-sheet,.schedule-dialog)::-webkit-scrollbar {display:none}
 .music-panel .np-info:hover .np-title {color:var(--acc-ink)}
 .music-panel .np .np-title {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-size:clamp(17px,4.7cqw,21px);font-weight:700;line-height:1.28}
 .music-panel .np .np-artist {font-size:clamp(13px,3.55cqw,15px);font-weight:500;line-height:1.3;margin-top:3px}
+/* Поверх обложки текст всегда светлый, какой бы ни была тема. */
+.music-panel .np:has(img.ok) {--fg:#fff;--fg2:#ffffffd1;--fg3:#ffffffa6;--ink2:#ffffffe6;--raise2:#ffffff33;--soft-line:#ffffff2b;--acc-ink:color-mix(in srgb,var(--acc) 62%,#fff);color:#fff}
 .music-panel .np:has(img.ok) :is(.np-artist,.progress) {color:#ffffffce}
 .music-panel .open-player {grid-area:open;display:flex;align-items:center;justify-content:end;gap:8px;min-width:42px;height:42px;color:var(--fg2)}
 .music-panel .np .np-eq {height:15px}
