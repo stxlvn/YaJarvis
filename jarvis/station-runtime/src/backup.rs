@@ -111,6 +111,21 @@ pub fn allowed_backup_path(rel: &str) -> bool {
         }
         return false;
     }
+    if rel == "panel/notes.json" {
+        return true;
+    }
+    if let Some(rest) = rel.strip_prefix("panel/themes/") {
+        let Some((id, file)) = rest.split_once('/') else {
+            return false;
+        };
+        if !is_valid_plugin_id(id) || file.contains('/') {
+            return false;
+        }
+        return matches!(
+            file,
+            "theme.json" | "custom.css" | "bg.png" | "bg.jpg" | "bg.jpeg" | "bg.webp" | "bg.svg"
+        );
+    }
     false
 }
 

@@ -4,6 +4,7 @@
 pub mod catalog;
 mod notes;
 pub mod card;
+pub mod widget;
 pub mod wake_access;
 pub mod coresvc;
 pub mod install;
@@ -383,6 +384,8 @@ pub struct Manifest {
     pub settings: Vec<Setting>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<card::CardAction>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub widgets: Vec<widget::WidgetSpec>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub min_core: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -577,6 +580,7 @@ impl Manifest {
             return Err("id плагина: латиница в нижнем регистре, цифры и дефис, 2–32 символа".into());
         }
         card::validate(&self.actions)?;
+        widget::validate(&self.widgets)?;
         validate_settings(&self.settings, 0)?;
         if self.name.trim().is_empty() {
             return Err("у плагина нет name".into());

@@ -1,16 +1,153 @@
 <script>
   import { onMount } from "svelte";
-  import { api, icon, TELEGRAM_URL } from "#helpers/core.js";
+  import { api, icon, TELEGRAM_URL, toast } from "#helpers/core.js";
   import { PL, plCatalog, plHasUpdate } from "#state/plugins.js";
   import { getPanel } from "#state/panelContext.js";
   import { household } from "#state/house.js";
-  import { S } from "#state/panelState.js";
+  import { loadHomeWidgetsMeta, saveHomeLayout } from "#state/panelTheme.js";
+  import { S, speaker } from "#state/panelState.js";
   import HomeChat from "./HomeChat/HomeChat.svelte";
   import HomeLogs from "./HomeLogs/HomeLogs.svelte";
   import HomeMetrics from "./HomeMetrics/HomeMetrics.svelte";
   import { readOverview } from "./HomeOverview/overview.js";
   import HomePlayer from "./HomePlayer/HomePlayer.svelte";
   import HomeSchedule from "./HomeSchedule.svelte";
+  import ClockWidget from "./HomeWidgets/ClockWidget.svelte";
+  import NotesWidget from "./HomeWidgets/NotesWidget.svelte";
+  import PluginWidget from "./HomeWidgets/PluginWidget.svelte";
+  import SmartHomeWidget from "./HomeWidgets/SmartHomeWidget.svelte";
+  import WeatherWidget from "./HomeWidgets/WeatherWidget.svelte";
+
+  const COLS = 12;
+  const ROW_PX = 64;
+  const MAX_ROW = 30;
+  const MAX_H = 10;
+
+  const BUILTIN_WIDGETS = [
+    { id: "metrics", title: "Метрики колонки", defaultW: 12, defaultH: 2 },
+    { id: "chat", title: "Чат с ассистентом", defaultW: 8, defaultH: 7 },
+    { id: "player", title: "Плеер", defaultW: 4, defaultH: 4 },
+    { id: "schedule", title: "Расписание", defaultW: 4, defaultH: 3 },
+    { id: "logs", title: "Журнал", defaultW: 12, defaultH: 3 },
+    { id: "clock", title: "Часы", defaultW: 4, defaultH: 3 },
+    { id: "weather", title: "Погода", defaultW: 4, defaultH: 4 },
+    { id: "smart_home", title: "Умный дом", defaultW: 6, defaultH: 4 },
+    { id: "notes", title: "Заметки", defaultW: 6, defaultH: 4 },
+  ];
+
+  const DEFAULT_PLACEMENTS = [
+    { id: "metrics", kind: "builtin", enabled: true, size: "full", col: 1, row: 1, w: 12, h: 2 },
+    { id: "chat", kind: "builtin", enabled: true, size: "lg", col: 1, row: 3, w: 8, h: 7 },
+    { id: "player", kind: "builtin", enabled: true, size: "sm", col: 9, row: 3, w: 4, h: 4 },
+    { id: "schedule", kind: "builtin", enabled: true, size: "sm", col: 9, row: 7, w: 4, h: 3 },
+    { id: "logs", kind: "builtin", enabled: true, size: "full", col: 1, row: 10, w: 12, h: 3 },
+  ];
+
+  const DEFAULT_MOBILE_PLACEMENTS = [
+    { id: "player", kind: "builtin", enabled: true, size: "full", col: 1, row: 1, w: 12, h: 4 },
+    { id: "schedule", kind: "builtin", enabled: true, size: "full", col: 1, row: 5, w: 12, h: 3 },
+    { id: "chat", kind: "builtin", enabled: true, size: "full", col: 1, row: 8, w: 12, h: 6 },
+    { id: "logs", kind: "builtin", enabled: true, size: "full", col: 1, row: 14, w: 12, h: 3 },
+    { id: "metrics", kind: "builtin", enabled: true, size: "full", col: 1, row: 17, w: 12, h: 4 },
+  ];
+
+  const SIZE_TO_W = { sm: 4, md: 6, lg: 8, full: 12 };
+  const HEIGHT_TO_H = { sm: 3, md: 5, lg: 7, xl: 9 };
+  const MOBILE_H_ORDER = [2, 3, 4, 5, 7];
+  const MOBILE_H_LABELS = { 2: "S", 3: "M", 4: "L", 5: "XL", 7: "XXL" };
+  const MOBILE_H_PX = { 2: 150, 3: 220, 4: 290, 5: 370, 7: 480 };
+  const mobileHLabel = (h) => MOBILE_H_LABELS[h] || (h <= 2 ? "S" : h <= 3 ? "M" : h <= 4 ? "L" : h <= 6 ? "XL" : "XXL");
+  const snapMobileH = (px) => (px < 185 ? 2 : px < 255 ? 3 : px < 330 ? 4 : px < 425 ? 5 : 7);
+
+  const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+  const wToSize = (w) => (w <= 4 ? "sm" : w <= 6 ? "md" : w <= 9 ? "lg" : "full");
+  const defaultDims = (w) => {
+    const def = BUILTIN_WIDGETS.find((b) => b.id === w.id);
+    return {
+      w: clamp(Number(w.w) || SIZE_TO_W[w.size] || def?.defaultW || 6, 3, COLS),
+      h: clamp(Number(w.h) || HEIGHT_TO_H[w.height] || def?.defaultH || 4, 2, MAX_H),
+    };
+  };
+
+  function overlaps(a, b) {
+    return a.col < b.col + b.w && a.col + a.w > b.col && a.row < b.row + b.h && a.row + a.h > b.row;
+  }
+
+  function findFreeSpot(placed, w, h, startRow = 1) {
+    for (let r = Math.max(1, startRow); r <= MAX_ROW; r++) {
+      for (let c = 1; c <= COLS - w + 1; c++) {
+        const cand = { col: c, row: r, w, h };
+        if (!placed.some((p) => overlaps(p, cand))) return { col: c, row: r };
+      }
+    }
+    const maxR = placed.reduce((m, p) => Math.max(m, p.row + p.h), 1);
+    return { col: 1, row: clamp(maxR, 1, MAX_ROW) };
+  }
+
+  function normalizePlacements(raw) {
+    const out = [];
+    for (const item of raw || []) {
+      const dims = defaultDims(item);
+      let col = Number(item.col) || 0;
+      let row = Number(item.row) || 0;
+      if (col >= 1 && row >= 1) {
+        col = clamp(col, 1, COLS - dims.w + 1);
+        row = clamp(row, 1, MAX_ROW);
+      } else {
+        const spot = findFreeSpot(out, dims.w, dims.h);
+        col = spot.col;
+        row = spot.row;
+      }
+      out.push({ ...item, col, row, w: dims.w, h: dims.h, size: wToSize(dims.w) });
+    }
+    return resolveCollisions(out, null);
+  }
+
+  function resolveCollisions(list, anchorId) {
+    const items = list.map((x) => ({ ...x }));
+    const anchor = anchorId ? items.find((x) => x.id === anchorId) : null;
+    // Сначала сдвигаем тех, кто пересекается с перетащенным виджетом
+    for (let pass = 0; pass < 16; pass++) {
+      let moved = false;
+      if (anchor) {
+        for (const other of items) {
+          if (other.id === anchor.id) continue;
+          if (overlaps(anchor, other)) {
+            other.row = clamp(anchor.row + anchor.h, 1, MAX_ROW);
+            moved = true;
+          }
+        }
+      }
+      items.sort((a, b) => (a.row - b.row) || (a.col - b.col));
+      for (let i = 0; i < items.length; i++) {
+        for (let j = i + 1; j < items.length; j++) {
+          if (overlaps(items[i], items[j])) {
+            const mover = items[j].id === anchorId ? items[i] : items[j];
+            const blocker = mover === items[j] ? items[i] : items[j];
+            mover.row = clamp(blocker.row + blocker.h, 1, MAX_ROW);
+            moved = true;
+          }
+        }
+      }
+      if (!moved) break;
+    }
+    // Сохраняем стабильный порядок по строкам/колонкам
+    return items.sort((a, b) => (a.row - b.row) || (a.col - b.col));
+  }
+
+  function reflowColumns(list, cols) {
+    const span = cols === 2 ? 6 : cols === 3 ? 4 : 0;
+    if (!span) return normalizePlacements(DEFAULT_PLACEMENTS.filter((d) => list.some((x) => x.id === d.id))
+      .concat(list.filter((x) => !DEFAULT_PLACEMENTS.some((d) => d.id === x.id)).map((x) => ({ ...x, col: 0, row: 0 }))));
+    const placed = [];
+    for (const item of list) {
+      const w = item.id === "metrics" ? 12 : span;
+      const h = defaultDims(item).h;
+      const spot = findFreeSpot(placed, w, h);
+      placed.push({ ...item, col: spot.col, row: spot.row, w, h, size: wToSize(w) });
+    }
+    return placed;
+  }
 
   const star = "yajarvis.star.dismissed";
   const telegram = "yajarvis.telegram.dismissed";
@@ -34,7 +171,7 @@
     const id = setInterval(() => { if (!invitation && readInvitation() === "telegram") invitation="telegram"; },60000);
     return () => clearInterval(id);
   });
-  // Вышли новые версии ядра или плагинов — карточкой на главной (закрыли — до следующих версий).
+
   const seenUpdates = "yajarvis.updates.dismissed";
   let updates = $state.raw(null);
   let updateKey = $derived(updates ? [updates.core, ...updates.official, ...updates.community].map(u => u?.key || u).filter(Boolean).join(",") : "");
@@ -55,7 +192,7 @@
         official: fresh.filter(p => p.official),
         community: fresh.filter(p => !p.official),
       };
-    } catch { /* нет связи — просто без карточки */ }
+    } catch { /* ignore */ }
   }
   function dismissUpdates() {
     try { localStorage.setItem(seenUpdates, updateKey); } catch {}
@@ -72,36 +209,654 @@
   let metrics = $state();
   let logs = $state();
   let schedule = $state();
+  let weatherRef = $state();
+  let smartHomeRef = $state();
 
-  onMount(() => onPoll(() => {
-    overview = readOverview(S);
-    chat?.refresh();
-    metrics?.refresh();
-    logs?.refresh();
-    schedule?.refresh();
-  }));
+  // Настройка главной страницы и виджетов (независимые раскладки для ПК и телефона)
+  let isMobileViewport = $state(false);
+  let editing = $state(false);
+  let editTarget = $state("desktop"); // "desktop" | "mobile"
+  let savingLayout = $state(false);
+  let pluginWidgets = $state.raw([]);
+  let draftColumns = $state(0);
+  let draftDesktopWidgets = $state([]);
+  let draftMobileWidgets = $state([]);
+  let desktopDirty = $state(false);
+  let mobileDirty = $state(false);
+  let gridEl = $state();
+
+  // Pointer-based перетаскивание и ресайз (ПК: 12-колоночная сетка + ghost; Телефон: touch drag-reorder + live height bar)
+  let pointerOp = $state.raw(null);
+  let ghost = $state.raw(null);
+  let mobDrag = $state.raw(null); // { id, fromIdx, overIdx }
+  let mobResize = $state.raw(null); // { id, startY, startH }
+
+  let savedHome = $derived($speaker?.panel?.home || { columns: 0, widgets: [], mobile_widgets: [] });
+  let activeMobileMode = $derived(editing ? editTarget === "mobile" : isMobileViewport);
+  let currentSavedWidgets = $derived(isMobileViewport ? (savedHome.mobile_widgets || []) : (savedHome.widgets || []));
+  let isCustomLayout = $derived(editing || (Array.isArray(currentSavedWidgets) && currentSavedWidgets.length > 0));
+  let draftWidgets = $derived(editTarget === "mobile" ? draftMobileWidgets : draftDesktopWidgets);
+  let activeWidgets = $derived(
+    editing
+      ? draftWidgets
+      : normalizePlacements(currentSavedWidgets.filter((w) => w.enabled !== false))
+  );
+
+  function setDraftWidgets(next) {
+    if (editTarget === "mobile") {
+      draftMobileWidgets = next;
+      mobileDirty = true;
+    } else {
+      draftDesktopWidgets = next;
+      desktopDirty = true;
+    }
+  }
+
+  // Кол-во строк для фоновой сетки-разметки в режиме редактирования (всегда +3 пустых ряда снизу)
+  let guideRows = $derived.by(() => {
+    let maxBottom = 10;
+    for (const w of draftWidgets) maxBottom = Math.max(maxBottom, (w.row || 1) + (w.h || 3) - 1);
+    if (ghost) maxBottom = Math.max(maxBottom, ghost.row + ghost.h - 1);
+    return clamp(maxBottom + 3, 12, MAX_ROW);
+  });
+
+  async function loadPluginWidgets() {
+    try {
+      const res = await loadHomeWidgetsMeta();
+      pluginWidgets = res.plugin_widgets || [];
+    } catch { /* ignore */ }
+  }
+
+  onMount(() => {
+    const mq = matchMedia("(max-width: 860px)");
+    const syncMq = () => {
+      isMobileViewport = mq.matches;
+      if (isMobileViewport && editing) editTarget = "mobile";
+    };
+    syncMq();
+    mq.addEventListener("change", syncMq);
+    void loadPluginWidgets();
+    const stopPoll = onPoll(() => {
+      overview = readOverview(S);
+      chat?.refresh();
+      metrics?.refresh();
+      logs?.refresh();
+      schedule?.refresh();
+      weatherRef?.refresh();
+      smartHomeRef?.refresh();
+    });
+    return () => {
+      mq.removeEventListener("change", syncMq);
+      stopPoll();
+    };
+  });
+
+  function startEdit() {
+    editTarget = isMobileViewport ? "mobile" : "desktop";
+    draftColumns = Number(savedHome.columns || 0);
+    draftDesktopWidgets = normalizePlacements(savedHome.widgets?.length ? savedHome.widgets : DEFAULT_PLACEMENTS);
+    draftMobileWidgets = normalizePlacements(savedHome.mobile_widgets?.length ? savedHome.mobile_widgets : DEFAULT_MOBILE_PLACEMENTS);
+    desktopDirty = false;
+    mobileDirty = false;
+    pointerOp = null;
+    ghost = null;
+    editing = true;
+    void loadPluginWidgets();
+  }
+
+  function cancelEdit() {
+    editing = false;
+    pointerOp = null;
+    ghost = null;
+    mobDrag = null;
+    mobResize = null;
+  }
+
+  function serializePlacements(list, forMobile) {
+    return list.map((w, idx) => ({
+      ...w,
+      size: forMobile ? "full" : wToSize(w.w || 6),
+      col: forMobile ? 1 : clamp(w.col || 1, 1, COLS),
+      row: forMobile ? idx + 1 : clamp(w.row || 1, 1, MAX_ROW),
+      w: forMobile ? 12 : clamp(w.w || 6, 3, COLS),
+      h: clamp(w.h || 4, 2, MAX_H),
+    }));
+  }
+
+  async function saveEdit() {
+    savingLayout = true;
+    try {
+      const saveDesktop = desktopDirty || editTarget === "desktop";
+      const saveMobile = mobileDirty || editTarget === "mobile";
+      const nextDesktop = saveDesktop
+        ? serializePlacements(draftDesktopWidgets, false)
+        : (savedHome.widgets || []);
+      const nextMobile = saveMobile
+        ? serializePlacements(draftMobileWidgets, true)
+        : (savedHome.mobile_widgets || []);
+      const nextCols = saveDesktop ? draftColumns : Number(savedHome.columns || 0);
+      await saveHomeLayout({
+        columns: nextCols,
+        widgets: nextDesktop,
+        mobile_widgets: nextMobile,
+      });
+      editing = false;
+      pointerOp = null;
+      ghost = null;
+      const msg = saveDesktop && saveMobile
+        ? "Раскладки для ПК и телефона сохранены"
+        : saveMobile
+          ? "Раскладка для телефона сохранена"
+          : "Раскладка для ПК сохранена";
+      toast(msg);
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      savingLayout = false;
+    }
+  }
+
+  async function resetLayout() {
+    savingLayout = true;
+    try {
+      const payload = editTarget === "mobile"
+        ? { columns: Number(savedHome.columns || 0), widgets: savedHome.widgets || [], mobile_widgets: [] }
+        : { columns: 0, widgets: [], mobile_widgets: savedHome.mobile_widgets || [] };
+      await saveHomeLayout(payload);
+      editing = false;
+      pointerOp = null;
+      ghost = null;
+      toast(editTarget === "mobile" ? "Сброшена раскладка телефона" : "Сброшена раскладка ПК");
+    } catch (e) {
+      toast(e.message, true);
+    } finally {
+      savingLayout = false;
+    }
+  }
+
+  function applyColumnsPreset(cols) {
+    draftColumns = cols;
+    setDraftWidgets(reflowColumns(draftWidgets, cols));
+  }
+
+  function gridMetrics() {
+    if (!gridEl) return { colStep: 90, rowStep: ROW_PX + 14 };
+    const cs = getComputedStyle(gridEl);
+    const gapX = parseFloat(cs.columnGap) || 14;
+    const gapY = parseFloat(cs.rowGap) || 14;
+    const rect = gridEl.getBoundingClientRect();
+    const colW = (rect.width - gapX * (COLS - 1)) / COLS;
+    return { colStep: Math.max(colW + gapX, 20), rowStep: ROW_PX + gapY };
+  }
+
+  function beginPointerOp(e, w, mode) {
+    if (!editing || e.button !== 0) return;
+    if (mode === "drag" && activeMobileMode) return;
+    if (mode === "drag" && e.target?.closest?.(".hw-bar-btns button, .hw-rs")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const { colStep, rowStep } = gridMetrics();
+    pointerOp = {
+      mode,
+      id: w.id,
+      startX: e.clientX,
+      startY: e.clientY,
+      origCol: w.col,
+      origRow: w.row,
+      origW: w.w,
+      origH: w.h,
+      colStep,
+      rowStep,
+      moved: false,
+    };
+    ghost = { id: w.id, col: w.col, row: w.row, w: w.w, h: w.h };
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+  }
+
+  function onPointerMove(e) {
+    const op = pointerOp;
+    if (!op || !ghost) return;
+    const dx = e.clientX - op.startX;
+    const dy = e.clientY - op.startY;
+    if (!op.moved && Math.hypot(dx, dy) < 4) return;
+    op.moved = true;
+
+    const dCols = Math.round(dx / op.colStep);
+    const dRows = Math.round(dy / op.rowStep);
+
+    let nextCol = op.origCol;
+    let nextRow = op.origRow;
+    let nextW = op.origW;
+    let nextH = op.origH;
+
+    if (op.mode === "drag") {
+      nextCol = clamp(op.origCol + dCols, 1, COLS - op.origW + 1);
+      nextRow = clamp(op.origRow + dRows, 1, MAX_ROW);
+    } else {
+      if (op.mode === "e" || op.mode === "se") {
+        nextW = clamp(op.origW + dCols, 3, COLS - op.origCol + 1);
+      }
+      if (op.mode === "s" || op.mode === "se") {
+        nextH = clamp(op.origH + dRows, 2, MAX_H);
+      }
+    }
+
+    if (nextCol !== ghost.col || nextRow !== ghost.row || nextW !== ghost.w || nextH !== ghost.h) {
+      ghost = { id: op.id, col: nextCol, row: nextRow, w: nextW, h: nextH };
+    }
+  }
+
+  function endPointerOp(e) {
+    const op = pointerOp;
+    const g = ghost;
+    try { e?.currentTarget?.releasePointerCapture?.(e.pointerId); } catch { /* ignore */ }
+    pointerOp = null;
+    ghost = null;
+    if (!op || !g || !op.moved) return;
+
+    const updated = draftWidgets.map((w) =>
+      w.id === op.id ? { ...w, col: g.col, row: g.row, w: g.w, h: g.h, size: wToSize(g.w) } : w
+    );
+    setDraftWidgets(resolveCollisions(updated, op.id));
+  }
+
+  function startMobDrag(e, w, idx) {
+    if (!editing || !activeMobileMode) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    mobDrag = { id: w.id, fromIdx: idx, overIdx: idx };
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+  }
+
+  function moveMobDrag(e) {
+    const md = mobDrag;
+    if (!md || !gridEl) return;
+    const slots = [...gridEl.querySelectorAll(".hw-slot[data-hw-idx]")];
+    if (!slots.length) return;
+    let target = md.overIdx;
+    for (let i = 0; i < slots.length; i++) {
+      const rect = slots[i].getBoundingClientRect();
+      if (e.clientY < rect.top + rect.height / 2) {
+        target = i;
+        break;
+      }
+      target = i;
+    }
+    if (target !== md.overIdx) {
+      mobDrag = { ...md, overIdx: target };
+    }
+  }
+
+  function endMobDrag(e) {
+    const md = mobDrag;
+    try { e?.currentTarget?.releasePointerCapture?.(e.pointerId); } catch { /* ignore */ }
+    mobDrag = null;
+    if (!md || md.fromIdx === md.overIdx) return;
+    const copy = [...draftWidgets];
+    const [moved] = copy.splice(md.fromIdx, 1);
+    if (!moved) return;
+    copy.splice(md.overIdx, 0, moved);
+    setDraftWidgets(copy);
+  }
+
+  function startMobResize(e, w) {
+    if (!editing || !activeMobileMode) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const slot = e.currentTarget.closest(".hw-slot");
+    const startH = slot ? slot.getBoundingClientRect().height : (MOBILE_H_PX[w.h] || 220);
+    mobResize = { id: w.id, startY: e.clientY, startH };
+    try { e.currentTarget.setPointerCapture(e.pointerId); } catch { /* ignore */ }
+  }
+
+  function moveMobResize(e) {
+    const mr = mobResize;
+    if (!mr) return;
+    const nextH = snapMobileH(mr.startH + (e.clientY - mr.startY));
+    const idx = draftWidgets.findIndex((w) => w.id === mr.id);
+    if (idx >= 0 && draftWidgets[idx].h !== nextH) {
+      setDraftWidgets(draftWidgets.map((w, i) => (i === idx ? { ...w, h: nextH } : w)));
+    }
+  }
+
+  function endMobResize(e) {
+    try { e?.currentTarget?.releasePointerCapture?.(e.pointerId); } catch { /* ignore */ }
+    mobResize = null;
+  }
+
+  function moveWidgetOrder(idx, delta) {
+    const next = idx + delta;
+    if (next < 0 || next >= draftWidgets.length) return;
+    const copy = [...draftWidgets];
+    if (activeMobileMode) {
+      [copy[idx], copy[next]] = [copy[next], copy[idx]];
+      setDraftWidgets(copy);
+      return;
+    }
+    const a = copy[idx];
+    const b = copy[next];
+    copy[idx] = { ...b, col: a.col, row: a.row };
+    copy[next] = { ...a, col: b.col, row: b.row };
+    setDraftWidgets(resolveCollisions(copy, a.id));
+  }
+
+  function cycleMobileHeight(idx) {
+    const cur = draftWidgets[idx];
+    const pos = MOBILE_H_ORDER.indexOf(cur.h);
+    const nextH = MOBILE_H_ORDER[(pos + 1) % MOBILE_H_ORDER.length];
+    const updated = draftWidgets.map((w, i) => (i === idx ? { ...w, h: nextH } : w));
+    setDraftWidgets(activeMobileMode ? updated : resolveCollisions(updated, cur.id));
+  }
+
+  function removeWidget(idx) {
+    setDraftWidgets(draftWidgets.filter((_, i) => i !== idx));
+  }
+
+  function addBuiltinWidget(def) {
+    if (draftWidgets.some((w) => w.id === def.id)) return;
+    if (activeMobileMode) {
+      setDraftWidgets([
+        ...draftWidgets,
+        { id: def.id, kind: "builtin", enabled: true, size: "full", col: 1, row: draftWidgets.length + 1, w: 12, h: def.defaultH },
+      ]);
+      return;
+    }
+    const spot = findFreeSpot(draftWidgets, def.defaultW, def.defaultH);
+    setDraftWidgets([
+      ...draftWidgets,
+      {
+        id: def.id,
+        kind: "builtin",
+        enabled: true,
+        size: wToSize(def.defaultW),
+        col: spot.col,
+        row: spot.row,
+        w: def.defaultW,
+        h: def.defaultH,
+      },
+    ]);
+  }
+
+  function addPluginWidget(pw) {
+    if (draftWidgets.some((w) => w.id === pw.id)) return;
+    const w = activeMobileMode ? 12 : (SIZE_TO_W[pw.default_size] || 6);
+    const h = 4;
+    if (activeMobileMode) {
+      setDraftWidgets([
+        ...draftWidgets,
+        { id: pw.id, kind: "plugin", plugin_id: pw.plugin_id, enabled: true, size: "full", col: 1, row: draftWidgets.length + 1, w: 12, h },
+      ]);
+      return;
+    }
+    const spot = findFreeSpot(draftWidgets, w, h);
+    setDraftWidgets([
+      ...draftWidgets,
+      {
+        id: pw.id,
+        kind: "plugin",
+        plugin_id: pw.plugin_id,
+        enabled: true,
+        size: wToSize(w),
+        col: spot.col,
+        row: spot.row,
+        w,
+        h,
+      },
+    ]);
+  }
+
+  function widgetTitle(w) {
+    if (w.kind === "plugin") {
+      const found = pluginWidgets.find((p) => p.id === w.id);
+      return found ? `${found.title} (${found.plugin_name})` : w.id;
+    }
+    return BUILTIN_WIDGETS.find((b) => b.id === w.id)?.title || w.id;
+  }
+
+  function pluginMeta(w) {
+    const found = pluginWidgets.find((p) => p.id === w.id);
+    if (found) return found;
+    const parts = String(w.id || "").split(":");
+    return { plugin_id: w.plugin_id || parts[1] || "", widget_id: parts[2] || "", title: w.id, refresh_s: 60 };
+  }
+
+  let availableBuiltins = $derived(BUILTIN_WIDGETS.filter((b) => !draftWidgets.some((w) => w.id === b.id)));
+  let availablePlugins = $derived(pluginWidgets.filter((p) => !draftWidgets.some((w) => w.id === p.id)));
 </script>
 
-<header class="ph ph-row overview-heading">
-  <div>
+<header class={["ph", "ph-row", "overview-heading", editing && "is-editing"]}>
+  <div class="overview-title">
     <h1>Главная</h1>
     <p class="sub" id="home-sub">{[$household?.name !== "Колонка" && $household?.name, overview.summary].filter(Boolean).join(" · ")}</p>
   </div>
-  <a class="device-status" href="/speaker">
-    <i class:online={overview.micOnline && !overview.micMuted}></i>
-    {overview.micMuted ? "Микрофон выкл." : overview.micOnline ? "На связи" : "Нет микрофона"}
-    {@html icon("tune")}
-  </a>
+  <div class="home-head-actions">
+    <a class="btn sm ghost home-head-btn home-hide-edit-mob" href="/themes" title="Темы и оформление">{@html icon("sun")}<span>Темы</span></a>
+    {#if editing}
+      <button type="button" class="btn sm primary home-edit-act" disabled={savingLayout} onclick={saveEdit}>{savingLayout ? "Сохраняю…" : "Сохранить"}</button>
+      <button type="button" class="btn sm ghost home-edit-act" disabled={savingLayout} onclick={cancelEdit}>Отмена</button>
+    {:else}
+      <button type="button" class="btn sm ghost home-head-btn" onclick={startEdit} title="Настроить виджеты главной">{@html icon("grid")}<span>Виджеты</span></button>
+    {/if}
+    <a class="device-status home-hide-edit-mob" href="/speaker">
+      <i class:online={overview.micOnline && !overview.micMuted}></i>
+      {overview.micMuted ? "Микрофон выкл." : overview.micOnline ? "На связи" : "Нет микрофона"}
+      {@html icon("tune")}
+    </a>
+  </div>
 </header>
-<div class="dashboard">
-  <HomeMetrics bind:this={metrics} />
-  <section class="tg" id="home-chat" aria-label="Переписка с ассистентом">
-    <HomeChat {poll} {overview} bind:this={chat} />
+
+{#if editing}
+  <section class="card home-editor" aria-label="Настройка главной страницы">
+    <div class="he-top">
+      <div class="he-group">
+        {#if !isMobileViewport}
+          <span class="he-target-ctl">
+            <span>Устройство:</span>
+            <div class="seg" role="tablist" aria-label="Для какого устройства настраивать">
+              <button type="button" role="tab" aria-selected={editTarget === "desktop"} class:on={editTarget === "desktop"} onclick={() => { editTarget = "desktop"; pointerOp = null; ghost = null; }}>ПК</button>
+              <button type="button" role="tab" aria-selected={editTarget === "mobile"} class:on={editTarget === "mobile"} onclick={() => { editTarget = "mobile"; pointerOp = null; ghost = null; }}>Телефон</button>
+            </div>
+          </span>
+        {:else}
+          <span class="badge">Раскладка телефона</span>
+        {/if}
+        {#if !activeMobileMode}
+          <span class="he-grid-ctl">
+            <span>Сетка:</span>
+            <div class="seg">
+              <button type="button" class:on={draftColumns === 0} onclick={() => applyColumnsPreset(0)}>Авто</button>
+              <button type="button" class:on={draftColumns === 2} onclick={() => applyColumnsPreset(2)}>2 кол.</button>
+              <button type="button" class:on={draftColumns === 3} onclick={() => applyColumnsPreset(3)}>3 кол.</button>
+            </div>
+          </span>
+        {/if}
+      </div>
+      <button type="button" class="btn sm ghost danger he-reset" disabled={savingLayout} onclick={resetLayout}>
+        {editTarget === "mobile" ? "Сбросить (телефон)" : "Сбросить (ПК)"}
+      </button>
+    </div>
+    <p class="he-hint">
+      {!activeMobileMode
+        ? "Перетаскивайте виджет в любую клетку сетки, тяните край или угол для размера."
+        : "Отдельно от ПК: тяните за ⋮⋮ для порядка, за нижнюю полосу или ↕ для высоты."}
+    </p>
+
+    {#if availableBuiltins.length || availablePlugins.length}
+      <div class="he-add">
+        <small>Добавить виджет:</small>
+        <div class="he-chips">
+          {#each availableBuiltins as def (def.id)}
+            <button type="button" class="btn sm" onclick={() => addBuiltinWidget(def)}>{@html icon("plus")} {def.title}</button>
+          {/each}
+          {#each availablePlugins as pw (pw.id)}
+            <button type="button" class="btn sm" onclick={() => addPluginWidget(pw)}>{@html icon("puzzle")} {pw.title} ({pw.plugin_name})</button>
+          {/each}
+        </div>
+      </div>
+    {/if}
   </section>
-  <div class="music-panel"><HomePlayer /></div>
-  <HomeSchedule bind:this={schedule} />
-  <HomeLogs bind:this={logs} />
-</div>
+{/if}
+
+{#if !isCustomLayout}
+  <div class="dashboard">
+    <HomeMetrics bind:this={metrics} />
+    <section class="tg" id="home-chat" aria-label="Переписка с ассистентом">
+      <HomeChat {poll} {overview} bind:this={chat} />
+    </section>
+    <div class="music-panel"><HomePlayer /></div>
+    <HomeSchedule bind:this={schedule} />
+    <HomeLogs bind:this={logs} />
+  </div>
+{:else}
+  <div
+    class={[
+      "dashboard",
+      "custom-grid",
+      editing && "is-editing-grid",
+      activeMobileMode && "is-mobile-grid",
+      pointerOp && "is-interacting",
+    ]}
+    role="list"
+    bind:this={gridEl}
+  >
+    {#if editing && !activeMobileMode}
+      <!-- Фоновая сетка-разметка: показывает доступные клетки, включая пустые зоны -->
+      {#each Array(guideRows) as _, rIdx}
+        {#each Array(COLS) as __, cIdx}
+          <div class={["hw-cell", `gc-${cIdx + 1}`, `gr-${rIdx + 1}`]} aria-hidden="true"></div>
+        {/each}
+      {/each}
+    {/if}
+
+    {#if editing && !activeMobileMode && ghost && pointerOp?.moved}
+      <div
+        class={["hw-ghost", `gc-${ghost.col}`, `gw-${ghost.w}`, `gr-${ghost.row}`, `gh-${ghost.h}`]}
+        aria-hidden="true"
+      >
+        <span>{ghost.w} × {ghost.h}</span>
+      </div>
+    {/if}
+
+    {#each activeWidgets as w, idx (w.id)}
+      <div
+        role="listitem"
+        data-hw-idx={idx}
+        class={[
+          "hw-slot",
+          `gc-${clamp(w.col || 1, 1, COLS)}`,
+          `gw-${clamp(w.w || 6, 3, COLS)}`,
+          `gr-${clamp(w.row || 1, 1, MAX_ROW)}`,
+          `gh-${clamp(w.h || 4, 2, MAX_H)}`,
+          editing && "is-editing",
+          pointerOp?.id === w.id && pointerOp?.moved && "is-active-op",
+          mobDrag?.id === w.id && "is-mob-dragging",
+          mobDrag && mobDrag.id !== w.id && mobDrag.overIdx === idx && (mobDrag.fromIdx > idx ? "is-drop-before" : "is-drop-after"),
+          mobResize?.id === w.id && "is-mob-resizing",
+        ]}
+        onpointerdown={(e) => beginPointerOp(e, w, "drag")}
+        onpointermove={onPointerMove}
+        onpointerup={endPointerOp}
+        onpointercancel={endPointerOp}
+      >
+        {#if editing}
+          <div class="hw-bar">
+            <span
+              role="presentation"
+              class={["hw-title", activeMobileMode && "hw-mob-handle"]}
+              onpointerdown={(e) => startMobDrag(e, w, idx)}
+              onpointermove={moveMobDrag}
+              onpointerup={endMobDrag}
+              onpointercancel={endMobDrag}
+            >
+              <svg class="hw-grip" viewBox="0 0 12 16" width="12" height="16" fill="currentColor" aria-hidden="true">
+                <circle cx="3.5" cy="3" r="1.3"/><circle cx="8.5" cy="3" r="1.3"/>
+                <circle cx="3.5" cy="8" r="1.3"/><circle cx="8.5" cy="8" r="1.3"/>
+                <circle cx="3.5" cy="13" r="1.3"/><circle cx="8.5" cy="13" r="1.3"/>
+              </svg>
+              <b>{widgetTitle(w)}</b>
+              <span class="hw-dim">{w.w}×{w.h}</span>
+            </span>
+            <div class="hw-bar-btns">
+              <button type="button" class="btn sm ghost hw-mob-btn" disabled={idx === 0} onclick={() => moveWidgetOrder(idx, -1)} aria-label="Выше">{@html icon("up")}</button>
+              <button type="button" class="btn sm ghost hw-mob-btn" disabled={idx === activeWidgets.length - 1} onclick={() => moveWidgetOrder(idx, 1)} aria-label="Ниже">{@html icon("down")}</button>
+              <button type="button" class="btn sm hw-mob-btn" onclick={() => cycleMobileHeight(idx)} title="Изменить высоту">↕ {mobileHLabel(w.h)}</button>
+              <button type="button" class="btn sm ghost danger" onclick={() => removeWidget(idx)} aria-label="Убрать виджет">{@html icon("x")}</button>
+            </div>
+          </div>
+        {/if}
+
+        <div class="hw-body" inert={editing || undefined}>
+          {#if w.kind === "plugin"}
+            {@const pm = pluginMeta(w)}
+            <PluginWidget pluginId={pm.plugin_id} widgetId={pm.widget_id} title={pm.title} refreshS={pm.refresh_s} />
+          {:else if w.id === "metrics"}
+            <HomeMetrics bind:this={metrics} />
+          {:else if w.id === "chat"}
+            <section class="tg" id="home-chat" aria-label="Переписка с ассистентом">
+              <HomeChat {poll} {overview} bind:this={chat} />
+            </section>
+          {:else if w.id === "player"}
+            <div class="music-panel"><HomePlayer /></div>
+          {:else if w.id === "schedule"}
+            <HomeSchedule bind:this={schedule} />
+          {:else if w.id === "logs"}
+            <HomeLogs bind:this={logs} />
+          {:else if w.id === "clock"}
+            <ClockWidget />
+          {:else if w.id === "weather"}
+            <WeatherWidget bind:this={weatherRef} />
+          {:else if w.id === "smart_home"}
+            <SmartHomeWidget bind:this={smartHomeRef} />
+          {:else if w.id === "notes"}
+            <NotesWidget />
+          {/if}
+        </div>
+
+        {#if editing && !activeMobileMode}
+          <div
+            class="hw-rs hw-rs-e"
+            role="presentation"
+            onpointerdown={(e) => beginPointerOp(e, w, "e")}
+            onpointermove={onPointerMove}
+            onpointerup={endPointerOp}
+            onpointercancel={endPointerOp}
+          ></div>
+          <div
+            class="hw-rs hw-rs-s"
+            role="presentation"
+            onpointerdown={(e) => beginPointerOp(e, w, "s")}
+            onpointermove={onPointerMove}
+            onpointerup={endPointerOp}
+            onpointercancel={endPointerOp}
+          ></div>
+          <div
+            class="hw-rs hw-rs-se"
+            role="presentation"
+            onpointerdown={(e) => beginPointerOp(e, w, "se")}
+            onpointermove={onPointerMove}
+            onpointerup={endPointerOp}
+            onpointercancel={endPointerOp}
+          ></div>
+        {:else if editing && activeMobileMode}
+          <div
+            class="hw-mob-resize"
+            role="presentation"
+            onpointerdown={(e) => startMobResize(e, w)}
+            onpointermove={moveMobResize}
+            onpointerup={endMobResize}
+            onpointercancel={endMobResize}
+          >
+            <i aria-hidden="true"></i>
+            <span>↕ {mobileHLabel(w.h)}</span>
+          </div>
+        {/if}
+      </div>
+    {/each}
+  </div>
+{/if}
+
 {#if showUpdates}
   <aside class="notice update-notice" id="update-notice">
     <b>Вышли обновления</b>
@@ -132,13 +887,378 @@
   <a href="https://github.com/newfpv/YaJarvis" target="_blank" rel="noopener noreferrer">YaJarvis на GitHub {@html icon("ext")}</a>
   <a href={TELEGRAM_URL} target="_blank" rel="noopener noreferrer">Telegram {@html icon("ext")}</a>
 </footer>
-
 {/if}
 
 <style>
-  .update-links {display:flex;flex-wrap:wrap;column-gap:14px;min-width:0}
-  .update-links a {white-space:nowrap;max-width:100%;overflow:hidden;text-overflow:ellipsis}
-  @media(max-width:860px) {
-    .update-links {grid-column:1;flex-direction:column}
+  .home-head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .home-head-btn { min-height: 36px; gap: 6px; white-space: nowrap; }
+  .home-editor { display: grid; gap: 8px; margin-bottom: var(--space); padding: 11px 15px; }
+  .he-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; }
+  .he-group { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-size: 13px; color: var(--fg2); min-width: 0; }
+  .he-reset { white-space: nowrap; flex: none; }
+  .he-target-ctl, .he-grid-ctl { display: flex; align-items: center; gap: 8px; flex-wrap: nowrap; }
+  .he-hint { margin: 0; font-size: 12px; line-height: 1.35; color: var(--fg3); }
+  .he-add { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 8px; border-top: 1px solid var(--soft-line); }
+  .he-add small { font-size: 12.5px; color: var(--fg2); white-space: nowrap; }
+  .he-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+
+  .dashboard.custom-grid {
+    display: grid;
+    grid-template-columns: repeat(12, minmax(0, 1fr));
+    grid-auto-rows: 64px;
+    grid-template-areas: none;
+    gap: var(--space);
+    align-items: stretch;
+  }
+  .dashboard.custom-grid.is-interacting { user-select: none; }
+
+  /* Мобильный предпросмотр (и на самом телефоне, и при переключении «Телефон» с ПК) */
+  .dashboard.custom-grid.is-mobile-grid {
+    grid-template-columns: minmax(0, 1fr);
+    grid-auto-rows: auto;
+    max-width: 440px;
+    margin-inline: auto;
+    gap: 14px;
+  }
+  .dashboard.custom-grid.is-mobile-grid .hw-slot {
+    grid-column: 1 / -1 !important;
+    grid-row: auto !important;
+    cursor: default;
+    touch-action: pan-y;
+    transition: height .12s ease-out, opacity .15s, box-shadow .15s;
+  }
+  .dashboard.custom-grid.is-mobile-grid .hw-slot.gh-2 { height: 165px; }
+  .dashboard.custom-grid.is-mobile-grid .hw-slot.gh-3 { height: 240px; }
+  .dashboard.custom-grid.is-mobile-grid .hw-slot.gh-4 { height: 315px; }
+  .dashboard.custom-grid.is-mobile-grid .hw-slot.gh-5,
+  .dashboard.custom-grid.is-mobile-grid .hw-slot.gh-6 { height: 400px; }
+  .dashboard.custom-grid.is-mobile-grid .hw-slot.gh-7,
+  .dashboard.custom-grid.is-mobile-grid .hw-slot.gh-8,
+  .dashboard.custom-grid.is-mobile-grid .hw-slot.gh-9,
+  .dashboard.custom-grid.is-mobile-grid .hw-slot.gh-10 { height: 520px; }
+  .dashboard.custom-grid.is-mobile-grid .hw-slot.is-editing.gh-2 { height: 235px; }
+  .dashboard.custom-grid.is-mobile-grid .hw-slot.is-editing.gh-3 { height: 310px; }
+  .dashboard.custom-grid.is-mobile-grid .hw-slot.is-editing.gh-4 { height: 385px; }
+  .dashboard.custom-grid.is-mobile-grid .hw-slot.is-editing.gh-5,
+  .dashboard.custom-grid.is-mobile-grid .hw-slot.is-editing.gh-6 { height: 470px; }
+  .dashboard.custom-grid.is-mobile-grid .hw-slot.is-editing.gh-7,
+  .dashboard.custom-grid.is-mobile-grid .hw-slot.is-editing.gh-8,
+  .dashboard.custom-grid.is-mobile-grid .hw-slot.is-editing.gh-9,
+  .dashboard.custom-grid.is-mobile-grid .hw-slot.is-editing.gh-10 { height: 590px; }
+  .dashboard.custom-grid.is-mobile-grid .hw-dim { display: none; }
+  .dashboard.custom-grid.is-mobile-grid .hw-mob-btn { display: inline-flex; }
+  .hw-mob-handle {
+    flex: 1;
+    min-height: 36px;
+    padding-right: 6px;
+    touch-action: none;
+    cursor: grab;
+    user-select: none;
+  }
+  .hw-slot.is-mob-dragging { opacity: .48; outline: 2px solid var(--acc); }
+  .hw-slot.is-mob-dragging .hw-mob-handle { cursor: grabbing; }
+  .hw-slot.is-drop-before { box-shadow: 0 -4px 0 0 var(--acc); }
+  .hw-slot.is-drop-after { box-shadow: 0 4px 0 0 var(--acc); }
+  .hw-slot.is-mob-resizing { outline: 2px solid var(--acc); }
+
+  /* Наглядная нижняя полоса-ручка высоты на телефоне */
+  .hw-mob-resize {
+    display: flex; align-items: center; justify-content: center; gap: 8px;
+    height: 28px; border-radius: 10px; background: var(--raise);
+    border: 1px dashed color-mix(in srgb, var(--acc) 45%, var(--line2));
+    color: var(--fg2); font-size: 11.5px; font-weight: 650;
+    cursor: ns-resize; touch-action: none; user-select: none; flex: none;
+    transition: background .14s, border-color .14s, color .14s;
+  }
+  .hw-mob-resize i { width: 34px; height: 4px; border-radius: 999px; background: var(--acc); opacity: .75; }
+  .hw-mob-resize:hover, .hw-slot.is-mob-resizing .hw-mob-resize {
+    background: var(--acc-soft); border-color: var(--acc); color: var(--acc-ink);
+  }
+  .hw-slot.is-mob-resizing .hw-mob-resize i { opacity: 1; width: 48px; }
+
+  /* Ячейки фоновой сетки-подсказки */
+  .hw-cell {
+    border: 1px dashed color-mix(in srgb, var(--fg) 10%, transparent);
+    border-radius: 10px;
+    background: color-mix(in srgb, var(--fg) 1.5%, transparent);
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  /* Призрак целевой позиции (примагничивается к клеткам, включая пустые зоны) */
+  .hw-ghost {
+    z-index: 8;
+    border-radius: var(--radius, 16px);
+    border: 2px solid var(--acc);
+    background: color-mix(in srgb, var(--acc) 16%, transparent);
+    box-shadow: 0 0 0 4px color-mix(in srgb, var(--acc) 14%, transparent);
+    display: grid;
+    place-items: center;
+    pointer-events: none;
+    transition: all .08s ease-out;
+  }
+  .hw-ghost span {
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: var(--acc);
+    color: var(--on-acc);
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: .02em;
+  }
+
+  .hw-slot { position: relative; z-index: 2; display: flex; flex-direction: column; min-width: 0; min-height: 0; gap: 6px; }
+  .hw-body { container: hw / size; flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border-radius: var(--radius, 16px); }
+  .hw-body > :global(.card),
+  .hw-body > :global(.music-panel),
+  .hw-body > :global(.tg),
+  .hw-body > :global(.kpis) { flex: 1; height: 100%; min-height: 0; }
+  .hw-body > :global(.card:not(.home-logs)) { overflow-x: hidden; overflow-y: auto; scrollbar-width: none; }
+  .hw-slot :global(.kpis),
+  .hw-slot :global(.tg),
+  .hw-slot :global(.music-panel),
+  .hw-slot :global(.agenda),
+  .hw-slot :global(.home-logs) { grid-area: auto; }
+
+  /* Адаптация содержимого всех встроенных виджетов по именованному контейнеру hw */
+  .hw-body > :global(.kpis) { height: 100%; align-content: stretch; grid-auto-rows: minmax(0, 1fr); gap: clamp(6px, 2cqi, 14px); }
+  .hw-body > :global(.kpis .kpi) { min-height: 0; height: 100%; justify-content: space-between; overflow: hidden; }
+  @container hw (max-width: 320px) {
+    .hw-body > :global(.kpis) { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 5px !important; }
+    .hw-body > :global(.kpis .kpi:last-child:nth-child(odd)) { grid-column: 1 / -1 !important; }
+    .hw-body > :global(.kpis .kpi) { padding: 5px 7px !important; border-radius: 11px !important; gap: 1px !important; }
+    .hw-body > :global(.kpis .kpi .label) { font-size: 10px !important; line-height: 12px !important; }
+    .hw-body > :global(.kpis .kpi .value b) { font-size: 15px !important; line-height: 18px !important; }
+    .hw-body > :global(.kpis .kpi .value span) { font-size: 10px !important; }
+    .hw-body > :global(.kpis .kpi .spark) { height: 14px !important; opacity: .4 !important; }
+  }
+  @container hw (max-height: 195px) and (min-width: 321px) and (max-width: 560px) {
+    .hw-body > :global(.kpis) { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 6px !important; }
+    .hw-body > :global(.kpis .kpi:last-child:nth-child(odd)) { grid-column: auto !important; }
+    .hw-body > :global(.kpis .kpi) { padding: 6px 8px !important; border-radius: 12px !important; gap: 2px !important; }
+    .hw-body > :global(.kpis .kpi .label) { font-size: 10.5px !important; line-height: 13px !important; }
+    .hw-body > :global(.kpis .kpi .value b) { font-size: 17px !important; line-height: 20px !important; }
+    .hw-body > :global(.kpis .kpi .value span) { font-size: 10px !important; }
+    .hw-body > :global(.kpis .kpi .spark) { height: 16px !important; opacity: .45 !important; }
+  }
+  @container hw (min-height: 196px) and (max-height: 280px) and (min-width: 321px) and (max-width: 560px) {
+    .hw-body > :global(.kpis) { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; gap: 7px !important; }
+    .hw-body > :global(.kpis .kpi) { padding: 7px 10px !important; border-radius: 14px !important; gap: 2px !important; }
+    .hw-body > :global(.kpis .kpi .label) { font-size: 11px !important; line-height: 14px !important; }
+    .hw-body > :global(.kpis .kpi .value b) { font-size: 19px !important; line-height: 22px !important; }
+    .hw-body > :global(.kpis .kpi .spark) { height: 20px !important; opacity: .55 !important; }
+  }
+  @container hw (min-height: 281px) and (max-width: 560px) {
+    .hw-body > :global(.kpis) { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; grid-auto-rows: minmax(0, 1fr) !important; gap: 10px !important; }
+    .hw-body > :global(.kpis .kpi:last-child:nth-child(odd)) { grid-column: 1 / -1 !important; }
+  }
+  @container hw (min-height: 281px) {
+    .hw-body > :global(.kpis .kpi) { padding: clamp(12px, 4cqh, 20px) clamp(12px, 3.5cqi, 18px) !important; }
+    .hw-body > :global(.kpis .kpi .value b) { font-size: clamp(24px, min(8cqi, 10cqh), 40px) !important; line-height: 1.1 !important; }
+    .hw-body > :global(.kpis .kpi .spark) { height: 42% !important; }
+  }
+  @container hw (min-width: 561px) {
+    .hw-body > :global(.kpis) { grid-template-columns: repeat(5, minmax(0, 1fr)) !important; }
+    .hw-body > :global(.kpis .kpi:last-child:nth-child(odd)) { grid-column: auto !important; }
+  }
+
+  /* Плеер адаптируется от компактного S до карточно-обложечного hero в высоких слотах — без пустых полей */
+  .hw-body > :global(.music-panel .np) {
+    height: 100%;
+    justify-content: space-between;
+    gap: clamp(6px, 2cqh, 12px);
+    padding: clamp(10px, 3cqh, 18px) clamp(12px, 3.5cqi, 20px) clamp(8px, 2.5cqh, 14px) !important;
+  }
+  @container hw (max-width: 280px) {
+    .hw-body > :global(.music-panel .np .op-prefix) { display: none !important; }
+    .hw-body > :global(.music-panel .np .np-form input) { padding-inline: 10px !important; font-size: 13px !important; }
+    .hw-body > :global(.music-panel .np .np-quick-open) { display: none !important; }
+  }
+  @container hw (max-height: 195px) {
+    .hw-body > :global(.music-panel .np) { padding: 10px 12px 6px !important; gap: 6px !important; }
+    .hw-body > :global(.music-panel .np .op-pill),
+    .hw-body > :global(.music-panel .np .np-quick) { display: none !important; }
+    .hw-body > :global(.music-panel .np .mu-top) { margin-bottom: 0 !important; gap: 10px !important; }
+    .hw-body > :global(.music-panel .np .cover) { width: 38px !important; border-radius: 10px !important; }
+    .hw-body > :global(.music-panel .np .np-form) { margin: 0 !important; }
+    .hw-body > :global(.music-panel .np .np-form input) { height: 34px !important; }
+    .hw-body > :global(.music-panel .np .np-form .cbtn.big) { width: 34px !important; height: 34px !important; }
+  }
+  @container hw (max-height: 148px) {
+    .hw-body > :global(.music-panel .np #np-vol) { display: none !important; }
+  }
+  @container hw (min-height: 255px) {
+    .hw-body > :global(.music-panel .np[data-state="idle"] .np-quick) { display: flex !important; }
+    .hw-body > :global(.music-panel .np .np-quick-play),
+    .hw-body > :global(.music-panel .np .np-quick-open) { height: 36px; }
+  }
+  @container hw (min-height: 365px) {
+    .hw-body > :global(.music-panel .np) { gap: clamp(10px, 2.4cqh, 16px) !important; }
+    .hw-body > :global(.music-panel .np .np-quick-play),
+    .hw-body > :global(.music-panel .np .np-quick-open) { height: 40px; }
+    .hw-body > :global(.music-panel .np .mu-top) {
+      grid-template-columns: minmax(0, 1fr) !important;
+      grid-template-areas: "cover" "info" !important;
+      justify-items: center !important;
+      text-align: center !important;
+      gap: 10px !important;
+      margin: auto 0 0 !important;
+    }
+    .hw-body > :global(.music-panel .np .open-player) {
+      position: absolute !important;
+      top: 10px;
+      right: 10px;
+    }
+    .hw-body > :global(.music-panel .np .cover) {
+      width: clamp(76px, min(40cqi, 28cqh), 136px) !important;
+      border-radius: 20px !important;
+    }
+    .hw-body > :global(.music-panel .np .cover .ic) { width: 36px !important; height: 36px !important; }
+    .hw-body > :global(.music-panel .np .np-info) { width: 100%; max-width: 100%; }
+    .hw-body > :global(.music-panel .np .np-title) { font-size: clamp(19px, 5.5cqi, 25px) !important; }
+    .hw-body > :global(.music-panel .np .np-artist) { font-size: clamp(13px, 3.8cqi, 15px) !important; }
+    .hw-body > :global(.music-panel .np .np-quick) { margin-top: auto; }
+  }
+
+  /* Расписание: чисто заполняет высоту от S до XXL без срезанных строк и пустых полей */
+  .hw-body > :global(.agenda) { height: 100%; justify-content: space-between; }
+  .hw-body > :global(.agenda .events) { flex: 1 !important; max-height: none !important; }
+  @container hw (max-height: 195px) {
+    .hw-body > :global(.agenda) { padding-inline: 10px !important; }
+    .hw-body > :global(.agenda .agenda-top) { padding: 7px 0 2px !important; }
+    .hw-body > :global(.agenda .events) { padding-block: 0 !important; overflow: hidden !important; }
+    .hw-body > :global(.agenda .event) { min-height: 36px !important; padding: 2px 0 !important; }
+    .hw-body > :global(.agenda .event:nth-child(n+3)) { display: none !important; }
+    .hw-body > :global(.agenda .create) { padding: 3px 0 !important; }
+    .hw-body > :global(.agenda .create button) { min-height: 32px !important; }
+  }
+  @container hw (max-height: 150px) {
+    .hw-body > :global(.agenda .event:nth-child(n+2)) { display: none !important; }
+  }
+  @container hw (min-height: 360px) {
+    .hw-body > :global(.agenda .events) { display: flex; flex-direction: column; gap: 8px; padding-block: 8px !important; }
+    .hw-body > :global(.agenda .events > div + div) { border-top: 0 !important; }
+    .hw-body > :global(.agenda .event) {
+      flex: 1;
+      max-height: 92px;
+      min-height: 60px !important;
+      padding: 8px 12px !important;
+      border-radius: 12px;
+      background: var(--raise);
+      border: 1px solid var(--soft-line);
+    }
+    .hw-body > :global(.agenda .summary b) { font-size: clamp(19px, 5.2cqi, 24px) !important; }
+  }
+
+  /* Чат: в компактном S и 3x2 не обрезает строку ввода и пустой экран */
+  @container hw (max-height: 225px) {
+    .hw-body > :global(.tg .tg-h) { height: 42px !important; padding: 0 12px !important; }
+    .hw-body > :global(.tg .tg-body) { padding: 6px 10px !important; }
+    .hw-body > :global(.tg .tg-f) { min-height: 46px !important; padding: 5px 8px !important; }
+    .hw-body > :global(.tg .tg-f input[type=text]) { height: 34px !important; }
+    .hw-body > :global(.tg .tg-f .rb) { width: 34px !important; height: 34px !important; }
+    .hw-body > :global(.tg .voice-mark),
+    .hw-body > :global(.tg .tg-empty > span),
+    .hw-body > :global(.tg .tg-empty p),
+    .hw-body > :global(.tg .tg-empty small) { display: none !important; }
+    .hw-body > :global(.tg .tg-empty) { padding: 2px 0 !important; gap: 0 !important; }
+  }
+  @container hw (max-height: 155px) {
+    .hw-body > :global(.tg .tg-h) { height: 36px !important; padding: 0 10px !important; }
+    .hw-body > :global(.tg .tg-body) { padding: 2px 8px !important; }
+    .hw-body > :global(.tg .tg-f) { min-height: 42px !important; padding: 4px 6px !important; }
+    .hw-body > :global(.tg .tg-f input[type=text]) { height: 32px !important; font-size: 12.5px !important; padding-inline: 10px !important; }
+    .hw-body > :global(.tg .tg-f .rb) { width: 32px !important; height: 32px !important; }
+  }
+
+  .hw-slot.is-editing {
+    outline: 1px solid color-mix(in srgb, var(--acc) 55%, var(--line2));
+    outline-offset: 2px;
+    border-radius: var(--radius, 16px);
+    cursor: grab;
+    user-select: none;
+    touch-action: none;
+  }
+  .hw-slot.is-editing:hover { outline-color: var(--acc); }
+  .hw-slot.is-editing .hw-body { pointer-events: none; user-select: none; }
+  .hw-slot.is-active-op { opacity: .35; cursor: grabbing; z-index: 5; }
+
+  .hw-bar {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    padding: 4px 8px; border-radius: 10px; background: var(--raise); font-size: 12.5px; flex: none;
+  }
+  .hw-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+  .hw-grip { flex: none; color: var(--fg3); }
+  .hw-dim { flex: none; font-size: 11px; color: var(--fg3); font-variant-numeric: tabular-nums; }
+  .hw-bar b { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .hw-bar-btns { display: flex; align-items: center; gap: 4px; flex: none; }
+  .hw-bar-btns button { cursor: pointer; min-height: 26px; padding: 0 7px; }
+  .hw-mob-btn { display: none; }
+
+  /* Ручки изменения размера по правому краю, низу и правому нижнему углу */
+  .hw-rs { position: absolute; z-index: 6; touch-action: none; }
+  .hw-rs-e { top: 10px; right: -7px; bottom: 18px; width: 14px; cursor: ew-resize; }
+  .hw-rs-e::after {
+    content: ""; position: absolute; top: 50%; left: 50%; width: 4px; height: 32px;
+    transform: translate(-50%, -50%); border-radius: 999px; background: var(--acc);
+    opacity: 0; transition: opacity .15s, height .15s;
+  }
+  .hw-rs-e:hover::after { opacity: .95; height: 48px; }
+  .hw-rs-s { left: 10px; right: 18px; bottom: -7px; height: 14px; cursor: ns-resize; }
+  .hw-rs-s::after {
+    content: ""; position: absolute; left: 50%; top: 50%; width: 34px; height: 4px;
+    transform: translate(-50%, -50%); border-radius: 999px; background: var(--acc);
+    opacity: 0; transition: opacity .15s, width .15s;
+  }
+  .hw-rs-s:hover::after { opacity: .95; width: 52px; }
+  .hw-rs-se { right: -6px; bottom: -6px; width: 20px; height: 20px; cursor: nwse-resize; }
+  .hw-rs-se::after {
+    content: ""; position: absolute; right: 3px; bottom: 3px; width: 10px; height: 10px;
+    border-right: 2.5px solid var(--acc); border-bottom: 2.5px solid var(--acc);
+    border-bottom-right-radius: 4px; opacity: .7; transition: opacity .15s, transform .15s;
+  }
+  .hw-rs-se:hover::after { opacity: 1; transform: scale(1.18); }
+
+  /* Координаты 12-колоночной сетки (без inline-стилей ради строгого CSP) */
+  .gc-1 { grid-column-start: 1; } .gc-2 { grid-column-start: 2; } .gc-3 { grid-column-start: 3; }
+  .gc-4 { grid-column-start: 4; } .gc-5 { grid-column-start: 5; } .gc-6 { grid-column-start: 6; }
+  .gc-7 { grid-column-start: 7; } .gc-8 { grid-column-start: 8; } .gc-9 { grid-column-start: 9; }
+  .gc-10 { grid-column-start: 10; } .gc-11 { grid-column-start: 11; } .gc-12 { grid-column-start: 12; }
+
+  .gw-3 { grid-column-end: span 3; } .gw-4 { grid-column-end: span 4; } .gw-5 { grid-column-end: span 5; }
+  .gw-6 { grid-column-end: span 6; } .gw-7 { grid-column-end: span 7; } .gw-8 { grid-column-end: span 8; }
+  .gw-9 { grid-column-end: span 9; } .gw-10 { grid-column-end: span 10; } .gw-11 { grid-column-end: span 11; }
+  .gw-12 { grid-column-end: span 12; }
+
+  .gr-1 { grid-row-start: 1; } .gr-2 { grid-row-start: 2; } .gr-3 { grid-row-start: 3; }
+  .gr-4 { grid-row-start: 4; } .gr-5 { grid-row-start: 5; } .gr-6 { grid-row-start: 6; }
+  .gr-7 { grid-row-start: 7; } .gr-8 { grid-row-start: 8; } .gr-9 { grid-row-start: 9; }
+  .gr-10 { grid-row-start: 10; } .gr-11 { grid-row-start: 11; } .gr-12 { grid-row-start: 12; }
+  .gr-13 { grid-row-start: 13; } .gr-14 { grid-row-start: 14; } .gr-15 { grid-row-start: 15; }
+  .gr-16 { grid-row-start: 16; } .gr-17 { grid-row-start: 17; } .gr-18 { grid-row-start: 18; }
+  .gr-19 { grid-row-start: 19; } .gr-20 { grid-row-start: 20; } .gr-21 { grid-row-start: 21; }
+  .gr-22 { grid-row-start: 22; } .gr-23 { grid-row-start: 23; } .gr-24 { grid-row-start: 24; }
+  .gr-25 { grid-row-start: 25; } .gr-26 { grid-row-start: 26; } .gr-27 { grid-row-start: 27; }
+  .gr-28 { grid-row-start: 28; } .gr-29 { grid-row-start: 29; } .gr-30 { grid-row-start: 30; }
+
+  .gh-2 { grid-row-end: span 2; } .gh-3 { grid-row-end: span 3; } .gh-4 { grid-row-end: span 4; }
+  .gh-5 { grid-row-end: span 5; } .gh-6 { grid-row-end: span 6; } .gh-7 { grid-row-end: span 7; }
+  .gh-8 { grid-row-end: span 8; } .gh-9 { grid-row-end: span 9; } .gh-10 { grid-row-end: span 10; }
+
+  .update-links { display: flex; flex-wrap: wrap; column-gap: 14px; min-width: 0; }
+  .update-links a { white-space: nowrap; max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+
+  @media (max-width: 860px) {
+    .home-head-btn span { display: none; }
+    .home-head-btn { min-width: 38px; min-height: 38px; padding: 0 9px; }
+    .home-head-actions { gap: 6px; }
+    .overview-heading.is-editing .home-hide-edit-mob { display: none; }
+    .overview-heading.is-editing .home-edit-act { flex: 1; min-height: 40px; justify-content: center; }
+    .home-editor { padding: 10px 12px; gap: 8px; }
+    .he-hint { display: none; }
+    .he-chips .btn { min-height: 34px; font-size: 12.5px; }
+    .dashboard.custom-grid.is-mobile-grid { max-width: none; margin-inline: 0; }
+    .hw-bar-btns .btn { min-width: 36px; min-height: 36px; padding: 0 8px; }
+    .update-links { grid-column: 1; flex-direction: column; }
   }
 </style>

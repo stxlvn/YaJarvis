@@ -38,6 +38,67 @@ fn default_bt_codec_quality() -> String {
     "auto".into()
 }
 
+fn default_widget_size() -> String {
+    "md".into()
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanelThemeSettings {
+    pub active: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub overrides: BTreeMap<String, String>,
+    #[serde(default)]
+    pub revision: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HomeWidgetPlacement {
+    pub id: String,
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub plugin_id: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_widget_size")]
+    pub size: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub height: String,
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub col: u8,
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub row: u8,
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub w: u8,
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub h: u8,
+    #[serde(default, skip_serializing_if = "Value::is_null")]
+    pub config: Value,
+}
+
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HomeLayoutSettings {
+    #[serde(default)]
+    pub columns: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub widgets: Vec<HomeWidgetPlacement>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mobile_widgets: Vec<HomeWidgetPlacement>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanelSettings {
+    pub theme: PanelThemeSettings,
+    pub home: HomeLayoutSettings,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct BtSavedDevice {
@@ -874,6 +935,9 @@ pub struct Settings {
     pub no_stats: bool,
     pub auto_once: i64,
 
+    #[serde(default)]
+    pub panel: PanelSettings,
+
     /// Поля модулей и будущих версий: ядро их не трогает, но и не теряет.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
@@ -1011,6 +1075,7 @@ impl Default for Settings {
             update_auto_community: None,
             no_stats: false,
             auto_once: 1,
+            panel: PanelSettings::default(),
             extra,
         }
     }

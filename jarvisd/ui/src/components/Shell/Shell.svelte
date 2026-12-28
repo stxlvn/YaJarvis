@@ -331,17 +331,17 @@
   .phone-foot .btn {min-height:44px;margin-left:-12px}
   :global(.preferences .pref-row .dot) {width:7px;height:7px;border-radius:50%;background:var(--acc);margin-left:auto;box-shadow:0 0 0 3px var(--acc-soft);flex:none}
   @media(max-width:860px) {
-    .phone-dock {position:fixed;z-index:45;bottom:max(10px,env(safe-area-inset-bottom));left:max(10px,env(safe-area-inset-left));right:max(10px,env(safe-area-inset-right));max-width:510px;margin:auto;border-radius:21px;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);background:rgb(37 37 44 / .64);-webkit-backdrop-filter:blur(22px) saturate(165%);backdrop-filter:blur(22px) saturate(165%);border:1px solid #ffffff20;box-shadow:0 8px 26px #0004,inset 0 1px #ffffff0a;padding:4px;transition:transform .22s ease,opacity .2s ease}
+    .phone-dock {position:fixed;z-index:45;bottom:max(10px,env(safe-area-inset-bottom));left:max(10px,env(safe-area-inset-left));right:max(10px,env(safe-area-inset-right));max-width:510px;margin:auto;border-radius:21px;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr);background:color-mix(in srgb,var(--card) 82%,transparent);-webkit-backdrop-filter:blur(22px) saturate(165%);backdrop-filter:blur(22px) saturate(165%);border:1px solid var(--soft-line);box-shadow:0 8px 26px #0003;padding:4px;transition:transform .22s ease,opacity .2s ease}
     .phone-dock.dock-hidden {transform:translateY(calc(100% + 28px));opacity:0;pointer-events:none}
     .phone-dock a,.phone-dock button {min-width:0;display:flex;flex-direction:column;gap:4px;justify-content:center;align-items:center;border-radius:16px;min-height:54px;background:transparent;border:none;text-decoration:none;color:var(--fg2);font:650 clamp(9px,2.7vw,12px)/1.3 var(--sans);padding:0}
     .phone-dock :global(.ic) {width:22px;height:22px}
     .phone-dock a {position:relative}
     .phone-dock .dot {position:absolute;top:7px;left:calc(50% + 9px);width:7px;height:7px;border-radius:50%;background:var(--acc)}
-    .phone-dock .on {color:var(--acc-ink);background:#ff99441f}
+    .phone-dock .on {color:var(--acc-ink);background:var(--acc-soft)}
     .phone-dock :is(a,button):active {background:var(--raise);border-radius:14px}
   }
   @supports not ((backdrop-filter:blur(1px)) or (-webkit-backdrop-filter:blur(1px))) {
-    .phone-dock {background:#212128f5}
+    .phone-dock {background:var(--card)}
   }
   .assistant-sheet {width:min(460px,calc(100% - 20px));max-width:none;max-height:80dvh;margin:auto auto max(10px,env(safe-area-inset-bottom));padding:12px 16px;border:1px solid var(--soft-line);border-radius:26px;background:var(--card);color:var(--fg);box-shadow:0 12px 80px #0006}
   .assistant-sheet::backdrop {background:#08080b99;backdrop-filter:blur(6px)}

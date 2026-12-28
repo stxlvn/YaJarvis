@@ -1,0 +1,1691 @@
+//! Кастомные темы панели (JSON/CSS/ZIP + обои), раскладка виджетов главной, заметки и погода.
+use super::{App, bad, reply};
+use crate::settings::{HomeLayoutSettings, rand_hex, write_atomic};
+use axum::{
+    Json,
+    body::{Body, Bytes},
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode, header},
+    response::Response,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    io::{Cursor, Read, Write},
+    path::{Path as FsPath, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+pub const THEME_ZIP_MAX: usize = 4 << 20;
+pub const THEME_BG_MAX: usize = 3 << 20;
+const CUSTOM_CSS_MAX: usize = 64 * 1024;
+const NOTES_MAX: usize = 100;
+const NOTES_TEXT_MAX: usize = 500;
+const MAX_WIDGETS: usize = 32;
+
+pub const ALLOWED_VARS: &[&str] = &[
+    "--bg0",
+    "--bg",
+    "--card",
+    "--raise",
+    "--raise2",
+    "--line",
+    "--line2",
+    "--line3",
+    "--soft-line",
+    "--soft",
+    "--fg",
+    "--fg2",
+    "--fg3",
+    "--ink2",
+    "--acc",
+    "--acc-ink",
+    "--acc-soft",
+    "--on-acc",
+    "--ok",
+    "--ok-soft",
+    "--warn",
+    "--bad",
+    "--bad-soft",
+    "--radius",
+    "--panel-blur",
+    "--bg-opacity",
+    "--bg-glow",
+    "--side-bg",
+    "--chat-bg",
+];
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThemeManifest {
+    pub id: String,
+    pub name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub author: String,
+    pub scheme: String,
+    #[serde(default)]
+    pub vars: BTreeMap<String, String>,
+    #[serde(default)]
+    pub backdrop_blur: u8,
+    #[serde(default = "default_bg_opacity")]
+    pub bg_opacity: f32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub bg_file: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub custom_css: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub screenshots: Vec<String>,
+}
+
+fn default_bg_opacity() -> f32 {
+    0.28
+}
+
+#[derive(Clone, Debug, Serialize)]
+struct BuiltinTheme {
+    id: &'static str,
+    name: &'static str,
+    scheme: &'static str,
+    vars: &'static [(&'static str, &'static str)],
+}
+
+const BUILTIN_THEMES: &[BuiltinTheme] = &[
+    BuiltinTheme {
+        id: "default",
+        name: "Стандартная (Янтарь)",
+        scheme: "dark",
+        vars: &[
+            ("--bg0", "#121218"),
+            ("--bg", "#14141a"),
+            ("--card", "#1b1b22"),
+            ("--raise", "#25252e"),
+            ("--raise2", "#33333d"),
+            ("--line", "#303039"),
+            ("--line2", "#3a3a46"),
+            ("--line3", "#4e4e5c"),
+            ("--soft-line", "rgb(255 255 255 / 0.07)"),
+            ("--soft", "#1c1c22"),
+            ("--fg", "#f7f5f4"),
+            ("--fg2", "#b0afb9"),
+            ("--fg3", "#9898a5"),
+            ("--ink2", "#cfcfd8"),
+            ("--acc", "#ff8c43"),
+            ("--acc-ink", "#ffb680"),
+            ("--acc-soft", "#432d23"),
+            ("--on-acc", "#211309"),
+            ("--ok", "#4ccf86"),
+            ("--ok-soft", "#1c3326"),
+            ("--warn", "#e2a336"),
+            ("--bad", "#ff8a80"),
+            ("--bad-soft", "#3a1f1f"),
+            ("--radius", "16px"),
+            ("--bg-glow", "rgb(166 84 43 / 0.18)"),
+            ("--side-bg", "#15151a"),
+            ("--chat-bg", "#15151b"),
+        ],
+    },
+    BuiltinTheme {
+        id: "light",
+        name: "Светлая",
+        scheme: "light",
+        vars: &[
+            ("--bg0", "#eef1f6"),
+            ("--bg", "#f5f7fb"),
+            ("--card", "#ffffff"),
+            ("--raise", "#e9edf5"),
+            ("--raise2", "#dce2ee"),
+            ("--line", "#d4dae6"),
+            ("--line2", "#c3cbd9"),
+            ("--line3", "#a6b1c4"),
+            ("--soft-line", "rgb(15 23 42 / 0.09)"),
+            ("--soft", "#ffffff"),
+            ("--fg", "#14161f"),
+            ("--fg2", "#4d5364"),
+            ("--fg3", "#6f768a"),
+            ("--ink2", "#282c38"),
+            ("--acc", "#e56a1c"),
+            ("--acc-ink", "#b54a06"),
+            ("--acc-soft", "#ffebdc"),
+            ("--on-acc", "#ffffff"),
+            ("--ok", "#189653"),
+            ("--ok-soft", "#dcf5e7"),
+            ("--warn", "#c47c08"),
+            ("--bad", "#d6362c"),
+            ("--bad-soft", "#fde7e5"),
+            ("--radius", "16px"),
+            ("--bg-glow", "rgb(229 106 28 / 0.10)"),
+            ("--side-bg", "#f8f9fc"),
+            ("--chat-bg", "#f1f4f9"),
+        ],
+    },
+    BuiltinTheme {
+        id: "midnight",
+        name: "Полночь",
+        scheme: "dark",
+        vars: &[
+            ("--bg0", "#0b101b"),
+            ("--bg", "#0f1626"),
+            ("--card", "#161f33"),
+            ("--raise", "#1e2942"),
+            ("--raise2", "#283654"),
+            ("--line", "#283552"),
+            ("--line2", "#324266"),
+            ("--line3", "#445885"),
+            ("--soft-line", "rgb(148 180 255 / 0.11)"),
+            ("--soft", "#161f33"),
+            ("--fg", "#eef3ff"),
+            ("--fg2", "#a5b4d4"),
+            ("--fg3", "#7e90b8"),
+            ("--ink2", "#cad5ed"),
+            ("--acc", "#5b8cff"),
+            ("--acc-ink", "#9dbcff"),
+            ("--acc-soft", "#1d2d52"),
+            ("--on-acc", "#ffffff"),
+            ("--ok", "#3dd68c"),
+            ("--ok-soft", "#143528"),
+            ("--warn", "#f0b24a"),
+            ("--bad", "#ff7c7c"),
+            ("--bad-soft", "#3d1e26"),
+            ("--radius", "16px"),
+            ("--bg-glow", "rgb(91 140 255 / 0.16)"),
+            ("--side-bg", "#0d1321"),
+            ("--chat-bg", "#11192b"),
+        ],
+    },
+    BuiltinTheme {
+        id: "emerald",
+        name: "Изумруд",
+        scheme: "dark",
+        vars: &[
+            ("--bg0", "#0c1311"),
+            ("--bg", "#101916"),
+            ("--card", "#16221e"),
+            ("--raise", "#1e2e29"),
+            ("--raise2", "#283d36"),
+            ("--line", "#283b34"),
+            ("--line2", "#334b42"),
+            ("--line3", "#46665b"),
+            ("--soft-line", "rgb(110 231 183 / 0.10)"),
+            ("--soft", "#16221e"),
+            ("--fg", "#edf7f3"),
+            ("--fg2", "#9fbdb2"),
+            ("--fg3", "#78998d"),
+            ("--ink2", "#c6ded5"),
+            ("--acc", "#3ccf7a"),
+            ("--acc-ink", "#8ceab3"),
+            ("--acc-soft", "#173626"),
+            ("--on-acc", "#082013"),
+            ("--ok", "#45e08a"),
+            ("--ok-soft", "#153827"),
+            ("--warn", "#e6b445"),
+            ("--bad", "#ff847c"),
+            ("--bad-soft", "#3b1f21"),
+            ("--radius", "16px"),
+            ("--bg-glow", "rgb(60 207 122 / 0.14)"),
+            ("--side-bg", "#0e1613"),
+            ("--chat-bg", "#121c18"),
+        ],
+    },
+    BuiltinTheme {
+        id: "oled",
+        name: "Чистый чёрный (OLED)",
+        scheme: "dark",
+        vars: &[
+            ("--bg0", "#000000"),
+            ("--bg", "#000000"),
+            ("--card", "#0b0b0f"),
+            ("--raise", "#14141b"),
+            ("--raise2", "#1e1e28"),
+            ("--line", "#22222d"),
+            ("--line2", "#2c2c3a"),
+            ("--line3", "#3e3e50"),
+            ("--soft-line", "rgb(255 255 255 / 0.08)"),
+            ("--soft", "#0b0b0f"),
+            ("--fg", "#f7f7fa"),
+            ("--fg2", "#a2a2b0"),
+            ("--fg3", "#7a7a89"),
+            ("--ink2", "#d2d2dc"),
+            ("--acc", "#ff8c43"),
+            ("--acc-ink", "#ffb680"),
+            ("--acc-soft", "#2e1d14"),
+            ("--on-acc", "#211309"),
+            ("--ok", "#4ccf86"),
+            ("--ok-soft", "#13291d"),
+            ("--warn", "#e2a336"),
+            ("--bad", "#ff8a80"),
+            ("--bad-soft", "#331818"),
+            ("--radius", "16px"),
+            ("--bg-glow", "rgb(255 140 67 / 0.08)"),
+            ("--side-bg", "#050507"),
+            ("--chat-bg", "#060609"),
+        ],
+    },
+];
+
+fn themes_root(data_dir: &FsPath) -> PathBuf {
+    data_dir.join("panel").join("themes")
+}
+
+fn notes_path(data_dir: &FsPath) -> PathBuf {
+    data_dir.join("panel").join("notes.json")
+}
+
+fn valid_id(id: &str) -> bool {
+    let b = id.as_bytes();
+    (2..=32).contains(&b.len())
+        && (b[0].is_ascii_lowercase() || b[0].is_ascii_digit())
+        && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
+}
+
+fn is_builtin_id(id: &str) -> bool {
+    BUILTIN_THEMES.iter().any(|t| t.id == id)
+}
+
+fn slugify_id(raw: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for ch in raw.to_lowercase().chars() {
+        let mapped = match ch {
+            'a'..='z' | '0'..='9' => Some(ch),
+            'а' => Some('a'), 'б' => Some('b'), 'в' => Some('v'), 'г' => Some('g'),
+            'д' => Some('d'), 'е' | 'ё' => Some('e'), 'ж' => Some('z'), 'з' => Some('z'),
+            'и' | 'й' => Some('i'), 'к' => Some('k'), 'л' => Some('l'), 'м' => Some('m'),
+            'н' => Some('n'), 'о' => Some('o'), 'п' => Some('p'), 'р' => Some('r'),
+            'с' => Some('s'), 'т' => Some('t'), 'у' => Some('u'), 'ф' => Some('f'),
+            'х' => Some('h'), 'ц' => Some('c'), 'ч' => Some('c'), 'ш' | 'щ' => Some('s'),
+            'ы' => Some('y'), 'э' => Some('e'), 'ю' => Some('u'), 'я' => Some('y'),
+            _ => None,
+        };
+        if let Some(c) = mapped {
+            out.push(c);
+            last_dash = false;
+        } else if !out.is_empty() && !last_dash {
+            out.push('-');
+            last_dash = true;
+        }
+        if out.len() >= 26 {
+            break;
+        }
+    }
+    let trimmed = out.trim_matches('-').to_string();
+    if valid_id(&trimmed) && !is_builtin_id(&trimmed) {
+        trimmed
+    } else {
+        format!("theme-{}", rand_hex(3))
+    }
+}
+
+pub fn valid_css_var_name(name: &str) -> bool {
+    ALLOWED_VARS.contains(&name)
+}
+
+pub fn valid_css_var_value(value: &str) -> bool {
+    let v = value.trim();
+    if v.is_empty() || v.len() > 160 {
+        return false;
+    }
+    let low = v.to_ascii_lowercase();
+    if [";", "{", "}", "/*", "*/", "\\", "<", ">", "url(", "expression", "javascript:", "@import"]
+        .iter()
+        .any(|bad| low.contains(bad))
+    {
+        return false;
+    }
+    v.chars().all(|c| {
+        c.is_ascii_alphanumeric()
+            || matches!(c, '#' | ' ' | '.' | ',' | '(' | ')' | '%' | '/' | '-' | '+')
+    })
+}
+
+pub fn sanitize_vars(raw: &BTreeMap<String, String>) -> Result<BTreeMap<String, String>, String> {
+    let mut clean = BTreeMap::new();
+    for (k, v) in raw {
+        let key = k.trim();
+        let val = v.trim();
+        if !valid_css_var_name(key) {
+            return Err(format!("Недопустимая переменная темы: {key}"));
+        }
+        if !valid_css_var_value(val) {
+            return Err(format!("Недопустимое значение для {key}"));
+        }
+        clean.insert(key.to_string(), val.to_string());
+    }
+    Ok(clean)
+}
+
+/// Проверяет пользовательский CSS: запрещает внешние импорты, скрипты и внешние URL.
+pub fn sanitize_custom_css(raw: &str) -> Result<String, String> {
+    if raw.len() > CUSTOM_CSS_MAX {
+        return Err("CSS темы превышает 64 КБ".into());
+    }
+    if raw.contains('\0') {
+        return Err("В CSS обнаружен нулевой байт".into());
+    }
+    let low = raw.to_ascii_lowercase();
+    for forbidden in ["@import", "@charset", "expression(", "behavior:", "-moz-binding", "javascript:", "vbscript:", "</style", "<script"] {
+        if low.contains(forbidden) {
+            return Err(format!("Запрещённая конструкция в CSS: {forbidden}"));
+        }
+    }
+    // Проверяем все url(...): разрешаем только /api/panel/themes/... или data:image/ (без svg+xml)
+    let mut rest = low.as_str();
+    while let Some(idx) = rest.find("url(") {
+        let after = &rest[idx + 4..];
+        let Some(end) = after.find(')') else {
+            return Err("Незакрытый url(...) в CSS".into());
+        };
+        let inner = after[..end].trim().trim_matches(|c| c == '\'' || c == '"').trim();
+        let ok_local = inner.starts_with("/api/panel/themes/");
+        let ok_data = inner.starts_with("data:image/png;")
+            || inner.starts_with("data:image/jpeg;")
+            || inner.starts_with("data:image/webp;");
+        if !ok_local && !ok_data {
+            return Err("В CSS разрешены только локальные url(/api/panel/themes/...) или data:image/(png|jpeg|webp)".into());
+        }
+        rest = &after[end + 1..];
+    }
+    Ok(raw.trim().to_string())
+}
+
+fn detect_image_ext(bytes: &[u8], hint_name: &str, hint_ct: &str) -> Result<&'static str, String> {
+    if bytes.is_empty() || bytes.len() > THEME_BG_MAX {
+        return Err("Размер изображения фона должен быть от 1 байта до 3 МБ".into());
+    }
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+        return Ok("png");
+    }
+    if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        return Ok("jpg");
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Ok("webp");
+    }
+    let looks_svg = hint_ct.contains("svg")
+        || hint_name.to_ascii_lowercase().ends_with(".svg")
+        || std::str::from_utf8(&bytes[..bytes.len().min(256)])
+            .is_ok_and(|s| s.to_ascii_lowercase().contains("<svg"));
+    if looks_svg {
+        let text = std::str::from_utf8(bytes).map_err(|_| "Некорректный UTF-8 в SVG".to_string())?;
+        let low = text.to_ascii_lowercase();
+        if ["<script", "<foreignobject", "javascript:", "onload=", "onerror=", "onclick="]
+            .iter()
+            .any(|bad| low.contains(bad))
+        {
+            return Err("В SVG обнаружены запрещённые элементы".into());
+        }
+        return Ok("svg");
+    }
+    Err("Поддерживаются только PNG, JPEG, WebP и безопасный SVG".into())
+}
+
+fn bg_mime(file: &str) -> &'static str {
+    match file.rsplit('.').next().unwrap_or("") {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        _ => "application/octet-stream",
+    }
+}
+
+fn read_custom_theme(dir: &FsPath) -> Option<ThemeManifest> {
+    let raw = fs::read(dir.join("theme.json")).ok()?;
+    let mut t: ThemeManifest = serde_json::from_slice(&raw).ok()?;
+    if !valid_id(&t.id) || is_builtin_id(&t.id) {
+        return None;
+    }
+    if t.scheme != "light" {
+        t.scheme = "dark".into();
+    }
+    t.vars = sanitize_vars(&t.vars).unwrap_or_default();
+    if let Ok(css) = fs::read_to_string(dir.join("custom.css")) {
+        t.custom_css = sanitize_custom_css(&css).unwrap_or_default();
+    }
+    if !t.bg_file.is_empty() && !dir.join(&t.bg_file).is_file() {
+        t.bg_file.clear();
+    }
+    Some(t)
+}
+
+fn list_custom_themes(data_dir: &FsPath) -> Vec<ThemeManifest> {
+    let mut out = Vec::new();
+    let Ok(entries) = fs::read_dir(themes_root(data_dir)) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
+            continue;
+        }
+        if let Some(t) = read_custom_theme(&entry.path()) {
+            out.push(t);
+        }
+    }
+    out.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    out
+}
+
+fn find_theme(data_dir: &FsPath, id: &str) -> Option<(ThemeManifest, bool)> {
+    if let Some(b) = BUILTIN_THEMES.iter().find(|t| t.id == id) {
+        let vars = b.vars.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect();
+        return Some((
+            ThemeManifest {
+                id: b.id.to_string(),
+                name: b.name.to_string(),
+                author: "YaJarvis".into(),
+                scheme: b.scheme.to_string(),
+                vars,
+                backdrop_blur: 0,
+                bg_opacity: 0.28,
+                bg_file: String::new(),
+                custom_css: String::new(),
+                screenshots: Vec::new(),
+            },
+            true,
+        ));
+    }
+    if !valid_id(id) {
+        return None;
+    }
+    read_custom_theme(&themes_root(data_dir).join(id)).map(|t| (t, false))
+}
+
+fn save_custom_theme(
+    data_dir: &FsPath,
+    mut theme: ThemeManifest,
+    bg: Option<(&'static str, &[u8])>,
+) -> Result<ThemeManifest, String> {
+    if !valid_id(&theme.id) || is_builtin_id(&theme.id) {
+        return Err("Некорректный ID темы (2..32 символа, латиница, цифры, дефис, не имя встроенной)".into());
+    }
+    if theme.name.trim().is_empty() {
+        theme.name = theme.id.clone();
+    }
+    theme.name = theme.name.trim().chars().take(60).collect();
+    theme.author = theme.author.trim().chars().take(60).collect();
+    theme.scheme = if theme.scheme == "light" { "light".into() } else { "dark".into() };
+    theme.vars = sanitize_vars(&theme.vars)?;
+    theme.backdrop_blur = theme.backdrop_blur.min(40);
+    theme.bg_opacity = theme.bg_opacity.clamp(0.05, 1.0);
+    if !theme.custom_css.is_empty() {
+        theme.custom_css = sanitize_custom_css(&theme.custom_css)?;
+    }
+    theme.screenshots = sanitize_screenshots(&theme.screenshots);
+
+    let dir = themes_root(data_dir).join(&theme.id);
+    fs::create_dir_all(&dir).map_err(|e| format!("Не удалось создать папку темы: {e}"))?;
+
+    if let Some((ext, bytes)) = bg {
+        for old in ["bg.png", "bg.jpg", "bg.jpeg", "bg.webp", "bg.svg"] {
+            let _ = fs::remove_file(dir.join(old));
+        }
+        let fname = format!("bg.{ext}");
+        write_atomic(&dir.join(&fname), bytes, 0o644).map_err(|e| e.to_string())?;
+        theme.bg_file = fname;
+    }
+
+    let css_path = dir.join("custom.css");
+    if theme.custom_css.is_empty() {
+        let _ = fs::remove_file(&css_path);
+    } else {
+        write_atomic(&css_path, theme.custom_css.as_bytes(), 0o644).map_err(|e| e.to_string())?;
+    }
+
+    let mut meta = theme.clone();
+    meta.custom_css.clear();
+    let json_bytes = serde_json::to_vec_pretty(&meta).map_err(|e| e.to_string())?;
+    write_atomic(&dir.join("theme.json"), &json_bytes, 0o644).map_err(|e| e.to_string())?;
+    Ok(theme)
+}
+
+fn build_theme_css(data_dir: &FsPath, active_id: &str, overrides: &BTreeMap<String, String>, rev: u64) -> String {
+    let id = if active_id.is_empty() { "default" } else { active_id };
+    let (mut theme, _) = find_theme(data_dir, id).unwrap_or_else(|| find_theme(data_dir, "default").unwrap());
+    if let Ok(clean_ov) = sanitize_vars(overrides) {
+        for (k, v) in clean_ov {
+            theme.vars.insert(k, v);
+        }
+    }
+
+    let is_light = theme.scheme == "light";
+    let base_id = if is_light { "light" } else { "default" };
+    let mut resolved = BTreeMap::<String, String>::new();
+    if let Some(base) = BUILTIN_THEMES.iter().find(|b| b.id == base_id) {
+        for (k, v) in base.vars {
+            resolved.insert((*k).to_string(), (*v).to_string());
+        }
+    }
+    for (k, v) in &theme.vars {
+        resolved.insert(k.clone(), v.clone());
+    }
+    if !theme.vars.contains_key("--side-bg") {
+        if let Some(bg0) = theme.vars.get("--bg0").or_else(|| theme.vars.get("--bg")) {
+            resolved.insert("--side-bg".into(), bg0.clone());
+        }
+    }
+    if !theme.vars.contains_key("--chat-bg") {
+        if let Some(bg) = theme.vars.get("--bg").or_else(|| theme.vars.get("--bg0")) {
+            resolved.insert("--chat-bg".into(), bg.clone());
+        }
+    }
+    if !theme.vars.contains_key("--soft") {
+        if let Some(card) = theme.vars.get("--card") {
+            resolved.insert("--soft".into(), card.clone());
+        }
+    }
+    if !theme.vars.contains_key("--line2") {
+        if let Some(line) = theme.vars.get("--line") {
+            resolved.insert("--line2".into(), line.clone());
+        }
+    }
+
+    let mut css = String::new();
+    css.push_str("html:root {\n");
+    css.push_str(&format!("  color-scheme: {};\n", theme.scheme));
+    css.push_str(if is_light {
+        "  --soft-hi: rgb(255 255 255 / 0.65);\n"
+    } else {
+        "  --soft-hi: rgb(255 255 255 / 0.04);\n"
+    });
+    for (k, v) in &resolved {
+        css.push_str(&format!("  {k}: {v};\n"));
+    }
+    if theme.backdrop_blur > 0 {
+        css.push_str(&format!("  --panel-blur: {}px;\n", theme.backdrop_blur));
+    }
+    css.push_str("}\n");
+
+    if is_light {
+        css.push_str(
+            "html:root, body {\n  color-scheme: light;\n}\n\
+             body::before { opacity: 1; }\n\
+             .app .side { background: var(--side-bg, var(--bg0)); border-right-color: var(--soft-line); }\n\
+             .side .nav a.on { background: color-mix(in srgb, var(--acc) 16%, transparent); color: var(--acc-ink); }\n\
+             .card, .sec, .np, .kpi, .tg, .dashboard :is(.card, .tg, .kpi), .view[data-route=speaker] .vol-card { background: var(--card); border-color: var(--soft-line); box-shadow: 0 2px 10px rgb(15 23 42 / 0.06); }\n\
+             .dashboard .tg-body, .tg-body { background-color: var(--chat-bg, var(--bg)); background-image: radial-gradient(rgb(15 23 42 / 0.06) 1px, transparent 1px); }\n\
+             .b.him { background: var(--raise); color: var(--fg); }\n\
+             .b.me { background: color-mix(in srgb, var(--acc) 18%, var(--card)); color: var(--fg); }\n\
+             .svc { background: var(--raise); color: var(--fg2); }\n\
+             .tg-f input[type=text], .np-form input, input[type=text], input[type=password], input[type=number], input[type=url], input[type=time], input[type=search], select, textarea { background: var(--card); border-color: var(--line); color: var(--fg); }\n\
+             .seg, .app .section-pills { background: var(--raise); border-color: var(--soft-line); }\n\
+             .seg button.on, .seg-pill, .app .section-pills button.on { background: var(--card); color: var(--fg); box-shadow: 0 1px 3px rgb(15 23 42 / 0.08); }\n\
+             .settings-frame.overlay { background: var(--bg); box-shadow: 0 24px 80px rgb(15 23 42 / 0.22); }\n\
+             .overlay .preferences { background: var(--side-bg, var(--bg0)); }\n\
+             .overlay .pref-search { background: var(--card); box-shadow: 0 0 0 11px var(--side-bg, var(--bg0)), 0 -6px 0 10px var(--side-bg, var(--bg0)); }\n\
+             .preferences a { color: var(--fg2); }\n\
+             .preferences a.on { color: var(--fg); }\n\
+             .panel-tip, .toast { background: var(--card); color: var(--fg); border-color: var(--line); box-shadow: 0 8px 24px rgb(15 23 42 / 0.14); }\n\
+             .opt, .voice, .vpn, .nr, .upd, .bg-run, .play-led, .rvp { background: var(--raise); border-color: var(--soft-line); }\n\
+             .ring .track { stroke: rgb(15 23 42 / 0.15); }\n",
+        );
+    }
+
+    if !theme.bg_file.is_empty() {
+        let opacity = theme.bg_opacity.clamp(0.05, 1.0);
+        css.push_str(&format!(
+            "body::before {{\n\
+               background-image: url('/api/panel/themes/{}/bg?v={rev}');\n\
+               background-size: cover;\n\
+               background-position: center;\n\
+               background-repeat: no-repeat;\n\
+               opacity: {opacity:.2};\n\
+             }}\n",
+            theme.id
+        ));
+    }
+
+    if theme.backdrop_blur > 0 {
+        css.push_str(&format!(
+            ".dashboard :is(.card, .tg, .kpi), .app .side, .card, .sec {{ backdrop-filter: blur({}px); -webkit-backdrop-filter: blur({}px); }}\n",
+            theme.backdrop_blur, theme.backdrop_blur
+        ));
+    }
+
+    if !theme.custom_css.is_empty() {
+        css.push('\n');
+        css.push_str(&theme.custom_css);
+        css.push('\n');
+    }
+    css
+}
+
+pub async fn theme_css(State(app): State<App>) -> Response {
+    let (active, overrides, rev) = app.store.with(|s| {
+        (
+            s.panel.theme.active.clone(),
+            s.panel.theme.overrides.clone(),
+            s.panel.theme.revision,
+        )
+    });
+    let css = build_theme_css(&app.data_dir, &active, &overrides, rev);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/css; charset=utf-8")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(css))
+        .unwrap()
+}
+
+pub async fn theme_bg(State(app): State<App>, Path(id): Path<String>) -> Response {
+    if !valid_id(&id) {
+        return super::empty(StatusCode::NOT_FOUND);
+    }
+    let Some((theme, builtin)) = find_theme(&app.data_dir, &id) else {
+        return super::empty(StatusCode::NOT_FOUND);
+    };
+    if builtin || theme.bg_file.is_empty() {
+        return super::empty(StatusCode::NOT_FOUND);
+    }
+    let path = themes_root(&app.data_dir).join(&theme.id).join(&theme.bg_file);
+    let Ok(bytes) = fs::read(&path) else {
+        return super::empty(StatusCode::NOT_FOUND);
+    };
+    let mime = bg_mime(&theme.bg_file);
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, mime)
+        .header(header::CACHE_CONTROL, "public, max-age=300");
+    if mime == "image/svg+xml" {
+        builder = builder.header("content-security-policy", "sandbox");
+    }
+    builder.body(Body::from(bytes)).unwrap()
+}
+
+pub fn sanitize_screenshots(raw: &[String]) -> Vec<String> {
+    raw.iter()
+        .map(|s| s.trim())
+        .filter(|s| {
+            s.starts_with("https://")
+                && s.len() <= 512
+                && !s.contains(' ')
+                && !s.contains('"')
+                && !s.contains('\'')
+                && !s.contains('<')
+                && !s.contains('>')
+        })
+        .take(8)
+        .map(str::to_string)
+        .collect()
+}
+
+fn theme_summary(t: &ThemeManifest, builtin: bool) -> Value {
+    json!({
+        "id": t.id,
+        "name": t.name,
+        "author": t.author,
+        "scheme": t.scheme,
+        "builtin": builtin,
+        "vars": t.vars,
+        "backdrop_blur": t.backdrop_blur,
+        "bg_opacity": t.bg_opacity,
+        "has_bg": !t.bg_file.is_empty(),
+        "bg_url": if t.bg_file.is_empty() { Value::Null } else { json!(format!("/api/panel/themes/{}/bg", t.id)) },
+        "has_custom_css": !t.custom_css.is_empty(),
+        "custom_css": t.custom_css,
+        "screenshots": t.screenshots,
+    })
+}
+
+pub async fn themes_list(State(app): State<App>) -> Response {
+    let (active, overrides, revision) = app.store.with(|s| {
+        (
+            if s.panel.theme.active.is_empty() { "default".into() } else { s.panel.theme.active.clone() },
+            s.panel.theme.overrides.clone(),
+            s.panel.theme.revision,
+        )
+    });
+    let mut themes = Vec::new();
+    for b in BUILTIN_THEMES {
+        if let Some((t, _)) = find_theme(&app.data_dir, b.id) {
+            themes.push(theme_summary(&t, true));
+        }
+    }
+    for t in list_custom_themes(&app.data_dir) {
+        themes.push(theme_summary(&t, false));
+    }
+    reply(
+        StatusCode::OK,
+        json!({
+            "active": active,
+            "revision": revision,
+            "overrides": overrides,
+            "themes": themes,
+        }),
+    )
+}
+
+#[derive(Deserialize)]
+pub struct ActivateThemeReq {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub overrides: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    pub reset_overrides: bool,
+}
+
+pub async fn theme_activate(State(app): State<App>, Json(req): Json<ActivateThemeReq>) -> Response {
+    if let Some(id) = &req.id {
+        if !valid_id(id) || find_theme(&app.data_dir, id).is_none() {
+            return bad("Тема не найдена");
+        }
+    }
+    let clean_ov = match &req.overrides {
+        Some(ov) => match sanitize_vars(ov) {
+            Ok(v) => Some(v),
+            Err(e) => return bad(e),
+        },
+        None => None,
+    };
+    let mut saved_theme = None;
+    let res = app.store.update(|s| {
+        if let Some(id) = &req.id {
+            s.panel.theme.active = id.clone();
+        }
+        if req.reset_overrides {
+            s.panel.theme.overrides.clear();
+        }
+        if let Some(ov) = &clean_ov {
+            s.panel.theme.overrides = ov.clone();
+        }
+        s.panel.theme.revision = s.panel.theme.revision.saturating_add(1);
+        saved_theme = Some(s.panel.theme.clone());
+        Ok::<(), std::io::Error>(())
+    });
+    match res {
+        Ok::<(), std::io::Error>(()) => reply(StatusCode::OK, json!({ "ok": true, "theme": saved_theme })),
+        Err(e) => bad(e.to_string()),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct SaveThemeReq {
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    #[serde(default = "default_dark")]
+    pub scheme: String,
+    #[serde(default)]
+    pub vars: BTreeMap<String, String>,
+    #[serde(default)]
+    pub backdrop_blur: u8,
+    #[serde(default = "default_bg_opacity")]
+    pub bg_opacity: f32,
+    #[serde(default)]
+    pub custom_css: String,
+    #[serde(default = "default_true_val")]
+    pub activate: bool,
+}
+
+fn default_dark() -> String { "dark".into() }
+fn default_true_val() -> bool { true }
+
+pub async fn theme_save(State(app): State<App>, Json(req): Json<SaveThemeReq>) -> Response {
+    let id = if req.id.trim().is_empty() || is_builtin_id(req.id.trim()) {
+        slugify_id(&req.name)
+    } else {
+        req.id.trim().to_string()
+    };
+    let prev_theme = find_theme(&app.data_dir, &id)
+        .filter(|(_, builtin)| !*builtin)
+        .map(|(t, _)| t);
+    let prev_bg = prev_theme.as_ref().map(|t| t.bg_file.clone()).unwrap_or_default();
+    let prev_shots = prev_theme.map(|t| t.screenshots).unwrap_or_default();
+
+    let manifest = ThemeManifest {
+        id: id.clone(),
+        name: req.name,
+        author: String::new(),
+        scheme: req.scheme,
+        vars: req.vars,
+        backdrop_blur: req.backdrop_blur,
+        bg_opacity: req.bg_opacity,
+        bg_file: prev_bg,
+        custom_css: req.custom_css,
+        screenshots: prev_shots,
+    };
+    let saved = match save_custom_theme(&app.data_dir, manifest, None) {
+        Ok(t) => t,
+        Err(e) => return bad(e),
+    };
+    let mut revision = app.store.with(|s| s.panel.theme.revision);
+    if req.activate {
+        let _ = app.store.update(|s| {
+            s.panel.theme.active = saved.id.clone();
+            s.panel.theme.overrides.clear();
+            s.panel.theme.revision = s.panel.theme.revision.saturating_add(1);
+            revision = s.panel.theme.revision;
+            Ok::<(), std::io::Error>(())
+        });
+    }
+    reply(
+        StatusCode::OK,
+        json!({ "ok": true, "theme": theme_summary(&saved, false), "revision": revision }),
+    )
+}
+
+pub(super) fn valid_theme_id(id: &str) -> bool {
+    valid_id(id)
+}
+
+pub(super) fn slugify_theme_id(raw: &str) -> String {
+    slugify_id(raw)
+}
+
+pub(super) fn install_theme_bytes(
+    app: &App,
+    bytes: &[u8],
+    hint_name: &str,
+    activate: bool,
+) -> Result<Value, String> {
+    if bytes.is_empty() || bytes.len() > THEME_ZIP_MAX {
+        return Err("Файл темы пустой или больше 4 МБ".into());
+    }
+    let (manifest, bg): (ThemeManifest, Option<(&'static str, Vec<u8>)>) = if bytes.starts_with(b"PK\x03\x04") {
+        parse_theme_zip(bytes, hint_name)?
+    } else if bytes.iter().copied().find(|b| !b.is_ascii_whitespace()) == Some(b'{') {
+        parse_theme_json(bytes, hint_name)?
+    } else {
+        let css = std::str::from_utf8(bytes).map_err(|_| "Файл CSS должен быть в UTF-8".to_string())?;
+        let clean = sanitize_custom_css(css)?;
+        let scheme = if clean.to_ascii_lowercase().contains("color-scheme: light")
+            || clean.to_ascii_lowercase().contains("color-scheme:light")
+        {
+            "light".into()
+        } else {
+            "dark".into()
+        };
+        (
+            ThemeManifest {
+                id: slugify_id(hint_name),
+                name: hint_name.to_string(),
+                author: String::new(),
+                scheme,
+                vars: BTreeMap::new(),
+                backdrop_blur: 0,
+                bg_opacity: 0.28,
+                bg_file: String::new(),
+                custom_css: clean,
+                screenshots: Vec::new(),
+            },
+            None,
+        )
+    };
+    let bg_ref = bg.as_ref().map(|(ext, b)| (*ext, b.as_slice()));
+    let saved = save_custom_theme(&app.data_dir, manifest, bg_ref)?;
+    let mut revision = app.store.with(|s| s.panel.theme.revision);
+    if activate {
+        let _ = app.store.update(|s| {
+            s.panel.theme.active = saved.id.clone();
+            s.panel.theme.overrides.clear();
+            s.panel.theme.revision = s.panel.theme.revision.saturating_add(1);
+            revision = s.panel.theme.revision;
+            Ok::<(), std::io::Error>(())
+        });
+    }
+    Ok(json!({ "ok": true, "theme": theme_summary(&saved, false), "revision": revision }))
+}
+
+#[derive(Deserialize)]
+pub struct ImportQuery {
+    #[serde(default)]
+    pub activate: Option<bool>,
+}
+
+pub async fn theme_import(
+    State(app): State<App>,
+    Query(query): Query<ImportQuery>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if body.is_empty() || body.len() > THEME_ZIP_MAX {
+        return bad("Файл темы пустой или больше 4 МБ");
+    }
+    let activate = query.activate.unwrap_or(true);
+    let hint_name = headers
+        .get("x-theme-name")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Импортированная тема".into());
+
+    match install_theme_bytes(&app, &body, &hint_name, activate) {
+        Ok(resp) => reply(StatusCode::OK, resp),
+        Err(e) => bad(e),
+    }
+}
+
+fn parse_theme_json(bytes: &[u8], fallback_name: &str) -> Result<(ThemeManifest, Option<(&'static str, Vec<u8>)>), String> {
+    let v: Value = serde_json::from_slice(bytes).map_err(|e| format!("Неверный JSON темы: {e}"))?;
+    let name = v["name"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(fallback_name)
+        .to_string();
+    let raw_id = v["id"].as_str().map(str::trim).unwrap_or("");
+    let id = if valid_id(raw_id) && !is_builtin_id(raw_id) {
+        raw_id.to_string()
+    } else {
+        slugify_id(&name)
+    };
+    let vars: BTreeMap<String, String> = if v["vars"].is_object() {
+        serde_json::from_value(v["vars"].clone()).map_err(|e| format!("Неверные vars: {e}"))?
+    } else {
+        BTreeMap::new()
+    };
+    let bg = if let Some(b64) = v["bg_base64"].as_str().filter(|s| !s.is_empty()) {
+        use base64::Engine as _;
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(b64)
+            .map_err(|_| "Неверный base64 фона".to_string())?;
+        let ext = detect_image_ext(&decoded, v["bg_file"].as_str().unwrap_or(""), "")?;
+        Some((ext, decoded))
+    } else {
+        None
+    };
+    let manifest = ThemeManifest {
+        id,
+        name,
+        author: v["author"].as_str().unwrap_or("").to_string(),
+        scheme: v["scheme"].as_str().unwrap_or("dark").to_string(),
+        vars,
+        backdrop_blur: v["backdrop_blur"].as_u64().unwrap_or(0).min(40) as u8,
+        bg_opacity: v["bg_opacity"].as_f64().unwrap_or(0.28) as f32,
+        bg_file: String::new(),
+        custom_css: v["custom_css"].as_str().unwrap_or("").to_string(),
+        screenshots: v["screenshots"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+            .unwrap_or_default(),
+    };
+    Ok((manifest, bg))
+}
+
+fn parse_theme_zip(bytes: &[u8], fallback_name: &str) -> Result<(ThemeManifest, Option<(&'static str, Vec<u8>)>), String> {
+    let mut zr = zip::ZipArchive::new(Cursor::new(bytes)).map_err(|e| format!("Неверный ZIP-архив: {e}"))?;
+    if zr.len() > 32 {
+        return Err("В архиве темы слишком много файлов".into());
+    }
+    let mut json_bytes: Option<Vec<u8>> = None;
+    let mut css_bytes: Option<Vec<u8>> = None;
+    let mut bg_bytes: Option<(&'static str, Vec<u8>)> = None;
+
+    for i in 0..zr.len() {
+        let mut f = zr.by_index(i).map_err(|e| e.to_string())?;
+        let name = f.name().replace('\\', "/");
+        if f.is_dir() || name.starts_with("__MACOSX") || name.contains("/__MACOSX/") {
+            continue;
+        }
+        if f.is_symlink() || !f.is_file() || name.starts_with('/') || name.split('/').any(|p| p == ".." || p.is_empty() || p == ".") {
+            return Err(format!("Недопустимый путь в архиве: {name}"));
+        }
+        if f.size() > THEME_ZIP_MAX as u64 {
+            return Err(format!("Файл {name} слишком большой"));
+        }
+        let mut buf = Vec::new();
+        f.read_to_end(&mut buf).map_err(|e| e.to_string())?;
+        let base = name.rsplit('/').next().unwrap_or("").to_ascii_lowercase();
+        if base == "theme.json" {
+            json_bytes = Some(buf);
+        } else if base == "theme.css" || base == "custom.css" {
+            css_bytes = Some(buf);
+        } else if base.starts_with("background.") || base.starts_with("bg.") {
+            let ext = detect_image_ext(&buf, &base, "")?;
+            bg_bytes = Some((ext, buf));
+        }
+    }
+
+    if json_bytes.is_none() && css_bytes.is_none() {
+        return Err("В архиве нужен theme.json или theme.css".into());
+    }
+
+    let mut manifest = if let Some(jb) = json_bytes {
+        let (m, embedded_bg) = parse_theme_json(&jb, fallback_name)?;
+        if bg_bytes.is_none() {
+            bg_bytes = embedded_bg;
+        }
+        m
+    } else {
+        ThemeManifest {
+            id: slugify_id(fallback_name),
+            name: fallback_name.to_string(),
+            scheme: "dark".into(),
+            ..Default::default()
+        }
+    };
+
+    if let Some(cb) = css_bytes {
+        let s = std::str::from_utf8(&cb).map_err(|_| "theme.css должен быть в UTF-8".to_string())?;
+        manifest.custom_css = sanitize_custom_css(s)?;
+    }
+
+    Ok((manifest, bg_bytes))
+}
+
+#[derive(Deserialize)]
+pub struct ExportQuery {
+    #[serde(default)]
+    pub format: String,
+}
+
+pub async fn theme_export(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Query(query): Query<ExportQuery>,
+) -> Response {
+    let Some((mut theme, builtin)) = find_theme(&app.data_dir, &id) else {
+        return bad("Тема не найдена");
+    };
+    let as_zip = query.format == "zip" || (!builtin && (!theme.bg_file.is_empty() || !theme.custom_css.is_empty()));
+    if !as_zip {
+        let json = serde_json::to_vec_pretty(&json!({
+            "id": theme.id,
+            "name": theme.name,
+            "author": theme.author,
+            "scheme": theme.scheme,
+            "vars": theme.vars,
+            "backdrop_blur": theme.backdrop_blur,
+            "bg_opacity": theme.bg_opacity,
+        }))
+        .unwrap();
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/json; charset=utf-8")
+            .header(
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}.theme.json\"", theme.id),
+            )
+            .body(Body::from(json))
+            .unwrap();
+    }
+
+    let bg_data = if !builtin && !theme.bg_file.is_empty() {
+        fs::read(themes_root(&app.data_dir).join(&theme.id).join(&theme.bg_file)).ok()
+    } else {
+        None
+    };
+    let custom_css = std::mem::take(&mut theme.custom_css);
+    let mut buf = Cursor::new(Vec::new());
+    {
+        let mut zw = zip::ZipWriter::new(&mut buf);
+        let opts = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let _ = zw.start_file("theme.json", opts);
+        let _ = zw.write_all(&serde_json::to_vec_pretty(&theme).unwrap());
+        if !custom_css.is_empty() {
+            let _ = zw.start_file("theme.css", opts);
+            let _ = zw.write_all(custom_css.as_bytes());
+        }
+        if let Some(bytes) = bg_data {
+            let ext = theme.bg_file.rsplit('.').next().unwrap_or("png");
+            let _ = zw.start_file(format!("background.{ext}"), opts);
+            let _ = zw.write_all(&bytes);
+        }
+        let _ = zw.finish();
+    }
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/zip")
+        .header(
+            header::CONTENT_DISPOSITION,
+            format!("attachment; filename=\"{}.theme.zip\"", theme.id),
+        )
+        .body(Body::from(buf.into_inner()))
+        .unwrap()
+}
+
+pub async fn theme_wallpaper_upload(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let Some((theme, builtin)) = find_theme(&app.data_dir, &id) else {
+        return bad("Тема не найдена");
+    };
+    if builtin {
+        return bad("Сначала сохраните копию встроенной темы");
+    }
+    let ct = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).unwrap_or("");
+    let name = headers.get("x-file-name").and_then(|v| v.to_str().ok()).unwrap_or("");
+    let ext = match detect_image_ext(&body, name, ct) {
+        Ok(e) => e,
+        Err(e) => return bad(e),
+    };
+    let saved = match save_custom_theme(&app.data_dir, theme, Some((ext, &body))) {
+        Ok(t) => t,
+        Err(e) => return bad(e),
+    };
+    let mut rev = 0u64;
+    let _ = app.store.update(|s| {
+        s.panel.theme.revision = s.panel.theme.revision.saturating_add(1);
+        rev = s.panel.theme.revision;
+        Ok::<(), std::io::Error>(())
+    });
+    reply(StatusCode::OK, json!({ "ok": true, "theme": theme_summary(&saved, false), "revision": rev }))
+}
+
+pub async fn theme_wallpaper_delete(State(app): State<App>, Path(id): Path<String>) -> Response {
+    let Some((mut theme, builtin)) = find_theme(&app.data_dir, &id) else {
+        return bad("Тема не найдена");
+    };
+    if builtin {
+        return bad("Встроенную тему нельзя изменить");
+    }
+    let dir = themes_root(&app.data_dir).join(&theme.id);
+    if !theme.bg_file.is_empty() {
+        let _ = fs::remove_file(dir.join(&theme.bg_file));
+        theme.bg_file.clear();
+    }
+    let saved = match save_custom_theme(&app.data_dir, theme, None) {
+        Ok(t) => t,
+        Err(e) => return bad(e),
+    };
+    let mut rev = 0u64;
+    let _ = app.store.update(|s| {
+        s.panel.theme.revision = s.panel.theme.revision.saturating_add(1);
+        rev = s.panel.theme.revision;
+        Ok::<(), std::io::Error>(())
+    });
+    reply(StatusCode::OK, json!({ "ok": true, "theme": theme_summary(&saved, false), "revision": rev }))
+}
+
+pub async fn theme_delete(State(app): State<App>, Path(id): Path<String>) -> Response {
+    if !valid_id(&id) || is_builtin_id(&id) {
+        return bad("Встроенную тему удалить нельзя");
+    }
+    let dir = themes_root(&app.data_dir).join(&id);
+    if !dir.is_dir() {
+        return bad("Тема не найдена");
+    }
+    if let Err(e) = fs::remove_dir_all(&dir) {
+        return bad(format!("Не удалось удалить тему: {e}"));
+    }
+    let mut rev = 0u64;
+    let _ = app.store.update(|s| {
+        if s.panel.theme.active == id {
+            s.panel.theme.active = "default".into();
+            s.panel.theme.overrides.clear();
+            s.panel.theme.revision = s.panel.theme.revision.saturating_add(1);
+        }
+        rev = s.panel.theme.revision;
+        Ok::<(), std::io::Error>(())
+    });
+    reply(StatusCode::OK, json!({ "ok": true, "revision": rev }))
+}
+
+pub async fn home_get(State(app): State<App>) -> Response {
+    let home = app.store.with(|s| s.panel.home.clone());
+    reply(StatusCode::OK, json!(home))
+}
+
+fn validate_home_widgets(widgets: &mut Vec<crate::settings::HomeWidgetPlacement>) -> Result<(), String> {
+    if widgets.len() > MAX_WIDGETS {
+        return Err("Слишком много виджетов на главной".into());
+    }
+    let mut seen = HashSet::new();
+    for w in widgets.iter_mut() {
+        w.id = w.id.trim().to_string();
+        if w.id.is_empty() || w.id.len() > 64 || !w.id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':')) {
+            return Err(format!("Некорректный ID виджета: {}", w.id));
+        }
+        if !seen.insert(w.id.clone()) {
+            return Err(format!("Повторяющийся виджет: {}", w.id));
+        }
+        if !matches!(w.kind.as_str(), "builtin" | "plugin") {
+            return Err(format!("Неизвестный тип виджета: {}", w.kind));
+        }
+        if w.kind == "plugin" && !valid_id(&w.plugin_id) {
+            return Err(format!("Некорректный plugin_id у виджета {}", w.id));
+        }
+        if !matches!(w.size.as_str(), "sm" | "md" | "lg" | "full") {
+            w.size = "md".into();
+        }
+        if !matches!(w.height.as_str(), "" | "sm" | "md" | "lg" | "xl") {
+            w.height.clear();
+        }
+        if w.w > 0 {
+            w.w = w.w.clamp(3, 12);
+        }
+        if w.col > 0 {
+            let span = if w.w > 0 { w.w } else { 6 };
+            w.col = w.col.clamp(1, 13 - span);
+        }
+        if w.row > 48 {
+            w.row = 48;
+        }
+        if w.h > 10 {
+            w.h = 10;
+        }
+    }
+    Ok(())
+}
+
+pub async fn home_put(State(app): State<App>, Json(mut home): Json<HomeLayoutSettings>) -> Response {
+    if !matches!(home.columns, 0 | 2 | 3) {
+        return bad("columns должен быть 0, 2 или 3");
+    }
+    if let Err(e) = validate_home_widgets(&mut home.widgets) {
+        return bad(e);
+    }
+    if let Err(e) = validate_home_widgets(&mut home.mobile_widgets) {
+        return bad(e);
+    }
+    let mut saved_home = None;
+    match app.store.update(|s| {
+        s.panel.home = home.clone();
+        saved_home = Some(s.panel.home.clone());
+        Ok::<(), std::io::Error>(())
+    }) {
+        Ok::<(), std::io::Error>(()) => reply(StatusCode::OK, json!({ "ok": true, "home": saved_home })),
+        Err(e) => bad(e.to_string()),
+    }
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NoteItem {
+    pub id: String,
+    pub text: String,
+    pub done: bool,
+    pub updated_at: u64,
+}
+
+static NOTES_LOCK: Mutex<()> = Mutex::new(());
+
+fn now_unix() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn read_notes(data_dir: &FsPath) -> Vec<NoteItem> {
+    let path = notes_path(data_dir);
+    fs::read(&path)
+        .ok()
+        .and_then(|b| serde_json::from_slice::<Vec<NoteItem>>(&b).ok())
+        .unwrap_or_default()
+}
+
+fn save_notes(data_dir: &FsPath, notes: &[NoteItem]) -> Result<(), String> {
+    let path = notes_path(data_dir);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let bytes = serde_json::to_vec(notes).map_err(|e| e.to_string())?;
+    write_atomic(&path, &bytes, 0o600).map_err(|e| e.to_string())
+}
+
+pub async fn notes_list(State(app): State<App>) -> Response {
+    let _g = NOTES_LOCK.lock().unwrap();
+    reply(StatusCode::OK, json!({ "items": read_notes(&app.data_dir) }))
+}
+
+#[derive(Deserialize)]
+pub struct CreateNoteReq {
+    pub text: String,
+}
+
+pub async fn notes_create(State(app): State<App>, Json(req): Json<CreateNoteReq>) -> Response {
+    let text: String = req.text.trim().chars().take(NOTES_TEXT_MAX).collect();
+    if text.is_empty() {
+        return bad("Текст заметки пуст");
+    }
+    let _g = NOTES_LOCK.lock().unwrap();
+    let mut notes = read_notes(&app.data_dir);
+    if notes.len() >= NOTES_MAX {
+        return bad("Достигнут предел заметок (100)");
+    }
+    let item = NoteItem {
+        id: rand_hex(6),
+        text,
+        done: false,
+        updated_at: now_unix(),
+    };
+    notes.insert(0, item.clone());
+    if let Err(e) = save_notes(&app.data_dir, &notes) {
+        return bad(e);
+    }
+    reply(StatusCode::OK, json!({ "ok": true, "item": item, "items": notes }))
+}
+
+#[derive(Deserialize)]
+pub struct UpdateNoteReq {
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub done: Option<bool>,
+}
+
+pub async fn notes_update(
+    State(app): State<App>,
+    Path(id): Path<String>,
+    Json(req): Json<UpdateNoteReq>,
+) -> Response {
+    let _g = NOTES_LOCK.lock().unwrap();
+    let mut notes = read_notes(&app.data_dir);
+    let Some(item) = notes.iter_mut().find(|n| n.id == id) else {
+        return bad("Заметка не найдена");
+    };
+    if let Some(t) = req.text {
+        let trimmed: String = t.trim().chars().take(NOTES_TEXT_MAX).collect();
+        if trimmed.is_empty() {
+            return bad("Текст заметки пуст");
+        }
+        item.text = trimmed;
+    }
+    if let Some(done) = req.done {
+        item.done = done;
+    }
+    item.updated_at = now_unix();
+    let updated = item.clone();
+    if let Err(e) = save_notes(&app.data_dir, &notes) {
+        return bad(e);
+    }
+    reply(StatusCode::OK, json!({ "ok": true, "item": updated, "items": notes }))
+}
+
+pub async fn notes_delete(State(app): State<App>, Path(id): Path<String>) -> Response {
+    let _g = NOTES_LOCK.lock().unwrap();
+    let mut notes = read_notes(&app.data_dir);
+    let before = notes.len();
+    notes.retain(|n| n.id != id);
+    if notes.len() == before {
+        return bad("Заметка не найдена");
+    }
+    if let Err(e) = save_notes(&app.data_dir, &notes) {
+        return bad(e);
+    }
+    reply(StatusCode::OK, json!({ "ok": true, "items": notes }))
+}
+
+#[derive(Clone)]
+struct CachedWeather {
+    city: String,
+    at: Instant,
+    payload: Value,
+}
+
+static WEATHER_CACHE: OnceLock<Mutex<Option<CachedWeather>>> = OnceLock::new();
+
+#[derive(Deserialize)]
+pub struct WeatherQuery {
+    #[serde(default)]
+    pub city: String,
+    #[serde(default)]
+    pub fresh: bool,
+}
+
+pub async fn weather_get(State(app): State<App>, Query(query): Query<WeatherQuery>) -> Response {
+    let city = {
+        let q = query.city.trim();
+        if !q.is_empty() {
+            q.to_string()
+        } else {
+            app.store.with(|s| s.city.trim().to_string())
+        }
+    };
+    if city.is_empty() {
+        return reply(StatusCode::OK, json!({ "configured": false }));
+    }
+    let cache = WEATHER_CACHE.get_or_init(|| Mutex::new(None));
+    if !query.fresh {
+        let g = cache.lock().unwrap();
+        if let Some(c) = g.as_ref()
+            && c.city.eq_ignore_ascii_case(&city)
+            && c.at.elapsed() < Duration::from_secs(900)
+        {
+            return reply(StatusCode::OK, c.payload.clone());
+        }
+    }
+
+    let client = crate::net::direct();
+    let geo: Value = match client
+        .get("https://geocoding-api.open-meteo.com/v1/search")
+        .query(&[("name", city.as_str()), ("count", "1"), ("language", "ru")])
+        .timeout(Duration::from_secs(6))
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or(Value::Null),
+        Ok(r) => return bad(format!("Open-Meteo geo HTTP {}", r.status())),
+        Err(e) => return bad(format!("Не удалось получить координаты города: {e}")),
+    };
+    let Some(place) = geo["results"].as_array().and_then(|a| a.first()) else {
+        return bad(format!("Город «{city}» не найден"));
+    };
+    let lat = place["latitude"].as_f64().unwrap_or(0.0);
+    let lon = place["longitude"].as_f64().unwrap_or(0.0);
+    let resolved_name = place["name"].as_str().unwrap_or(&city).to_string();
+
+    let forecast: Value = match client
+        .get("https://api.open-meteo.com/v1/forecast")
+        .query(&[
+            ("latitude", lat.to_string()),
+            ("longitude", lon.to_string()),
+            ("current", "temperature_2m,apparent_temperature,relative_humidity_2m,weather_code,wind_speed_10m,precipitation".into()),
+            ("hourly", "temperature_2m,weather_code,precipitation_probability".into()),
+            ("daily", "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max".into()),
+            ("forecast_days", "7".into()),
+            ("timezone", "auto".into()),
+        ])
+        .timeout(Duration::from_secs(6))
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r.json().await.unwrap_or(Value::Null),
+        Ok(r) => return bad(format!("Open-Meteo HTTP {}", r.status())),
+        Err(e) => return bad(format!("Не удалось загрузить погоду: {e}")),
+    };
+
+    let payload = json!({
+        "configured": true,
+        "city": resolved_name,
+        "current": forecast["current"],
+        "hourly": forecast["hourly"],
+        "daily": forecast["daily"],
+    });
+    *cache.lock().unwrap() = Some(CachedWeather {
+        city,
+        at: Instant::now(),
+        payload: payload.clone(),
+    });
+    reply(StatusCode::OK, payload)
+}
+
+pub async fn widgets_list(State(app): State<App>) -> Response {
+    let home = app.store.with(|s| s.panel.home.clone());
+    let plugin_widgets = app.plugins.list_widgets();
+    reply(
+        StatusCode::OK,
+        json!({
+            "home": home,
+            "plugin_widgets": plugin_widgets,
+        }),
+    )
+}
+
+#[derive(Deserialize)]
+pub struct WidgetRenderQuery {
+    #[serde(default)]
+    pub fresh: bool,
+}
+
+pub async fn widget_render(
+    State(app): State<App>,
+    Path((plugin_id, widget_id)): Path<(String, String)>,
+    Query(q): Query<WidgetRenderQuery>,
+) -> Response {
+    let config = app.store.with(|s| {
+        let full_id = format!("plugin:{plugin_id}:{widget_id}");
+        s.panel
+            .home
+            .widgets
+            .iter()
+            .find(|w| w.id == full_id)
+            .map(|w| w.config.clone())
+            .unwrap_or(Value::Null)
+    });
+    match app.plugins.render_widget(&plugin_id, &widget_id, config, q.fresh).await {
+        Ok(view) => reply(StatusCode::OK, view),
+        Err(e) => bad(e),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct WidgetActionReq {
+    pub action: String,
+    #[serde(default)]
+    pub payload: Value,
+}
+
+pub async fn widget_action(
+    State(app): State<App>,
+    Path((plugin_id, widget_id)): Path<(String, String)>,
+    Json(req): Json<WidgetActionReq>,
+) -> Response {
+    match app
+        .plugins
+        .widget_action(&plugin_id, &widget_id, &req.action, req.payload)
+        .await
+    {
+        Ok(res) => reply(StatusCode::OK, res),
+        Err(e) => bad(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitizes_vars_and_rejects_unsafe_css() {
+        assert!(valid_css_var_value("#ff8c43"));
+        assert!(valid_css_var_value("rgb(255 255 255 / 0.1)"));
+        assert!(!valid_css_var_value("red; background: url(https://evil.test)"));
+        assert!(!valid_css_var_value("expression(alert(1))"));
+
+        assert!(sanitize_custom_css(":root { --acc: #123456; } body::before { background: url('/api/panel/themes/my/bg'); }").is_ok());
+        assert!(sanitize_custom_css("@import url('https://evil.test/x.css');").is_err());
+        assert!(sanitize_custom_css("body { background: url(https://evil.test/x.png); }").is_err());
+        assert!(sanitize_custom_css("body { behavior: url(x.htc); }").is_err());
+    }
+
+    #[test]
+    fn light_theme_css_generates_light_color_scheme() {
+        let dir = std::env::temp_dir().join(format!("jarvis-panel-test-{}", rand_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let css = build_theme_css(&dir, "light", &BTreeMap::new(), 1);
+        assert!(css.contains("color-scheme: light;"));
+        assert!(css.contains("--card: #ffffff;"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn minimal_light_theme_derives_light_sidebar_and_borders() {
+        let dir = std::env::temp_dir().join(format!("jarvis-panel-minlight-{}", rand_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let mut vars = BTreeMap::new();
+        vars.insert("--bg0".into(), "#fbf5f7".into());
+        vars.insert("--bg".into(), "#fffafb".into());
+        vars.insert("--card".into(), "#ffffff".into());
+        vars.insert("--line".into(), "#e6d2da".into());
+        vars.insert("--acc".into(), "#d94f7a".into());
+        let m = ThemeManifest {
+            id: "sakura-test".into(),
+            name: "Сакура".into(),
+            scheme: "light".into(),
+            vars,
+            ..Default::default()
+        };
+        save_custom_theme(&dir, m, None).unwrap();
+        let css = build_theme_css(&dir, "sakura-test", &BTreeMap::new(), 1);
+        assert!(css.contains("--side-bg: #fbf5f7;"));
+        assert!(css.contains("--chat-bg: #fffafb;"));
+        assert!(css.contains("--line2: #e6d2da;"));
+        assert!(css.contains("--soft-line: rgb(15 23 42 / 0.09);"));
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn zip_theme_import_roundtrips_and_notes_work() {
+        let dir = std::env::temp_dir().join(format!("jarvis-panel-zip-{}", rand_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+
+        let mut buf = Cursor::new(Vec::new());
+        {
+            let mut zw = zip::ZipWriter::new(&mut buf);
+            let opts = zip::write::SimpleFileOptions::default();
+            zw.start_file("theme.json", opts).unwrap();
+            zw.write_all(br##"{"id":"ocean-test","name":"Ocean","scheme":"dark","vars":{"--acc":"#00bcd4"}}"##).unwrap();
+            zw.start_file("theme.css", opts).unwrap();
+            zw.write_all(b".card { border-radius: 20px; }").unwrap();
+            zw.start_file("background.png", opts).unwrap();
+            zw.write_all(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]).unwrap();
+            zw.finish().unwrap();
+        }
+        let (m, bg) = parse_theme_zip(&buf.into_inner(), "Ocean").unwrap();
+        let bg_ref = bg.as_ref().map(|(e, b)| (*e, b.as_slice()));
+        let saved = save_custom_theme(&dir, m, bg_ref).unwrap();
+        assert_eq!(saved.id, "ocean-test");
+        assert_eq!(saved.bg_file, "bg.png");
+        let css = build_theme_css(&dir, "ocean-test", &BTreeMap::new(), 42);
+        assert!(css.contains("--acc: #00bcd4;"));
+        assert!(css.contains("/api/panel/themes/ocean-test/bg?v=42"));
+        assert!(css.contains(".card { border-radius: 20px; }"));
+
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn custom_theme_delete_removes_directory_and_hides_from_list() {
+        let dir = std::env::temp_dir().join(format!("jarvis-panel-del-{}", rand_hex(6)));
+        fs::create_dir_all(&dir).unwrap();
+        let m = ThemeManifest {
+            id: "del-me".into(),
+            name: "Удаляемая".into(),
+            scheme: "light".into(),
+            ..Default::default()
+        };
+        save_custom_theme(&dir, m, None).unwrap();
+        assert_eq!(list_custom_themes(&dir).len(), 1);
+        fs::remove_dir_all(themes_root(&dir).join("del-me")).unwrap();
+        assert!(list_custom_themes(&dir).is_empty());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn desktop_and_mobile_home_layouts_are_independent() {
+        let mut layout = HomeLayoutSettings {
+            columns: 2,
+            widgets: vec![crate::settings::HomeWidgetPlacement {
+                id: "chat".into(),
+                kind: "builtin".into(),
+                size: "lg".into(),
+                col: 1,
+                row: 1,
+                w: 8,
+                h: 7,
+                ..Default::default()
+            }],
+            mobile_widgets: vec![crate::settings::HomeWidgetPlacement {
+                id: "clock".into(),
+                kind: "builtin".into(),
+                size: "full".into(),
+                col: 1,
+                row: 1,
+                w: 12,
+                h: 3,
+                ..Default::default()
+            }],
+        };
+        assert!(validate_home_widgets(&mut layout.widgets).is_ok());
+        assert!(validate_home_widgets(&mut layout.mobile_widgets).is_ok());
+        let raw = serde_json::to_string(&layout).unwrap();
+        let parsed: HomeLayoutSettings = serde_json::from_str(&raw).unwrap();
+        assert_eq!(parsed.widgets.len(), 1);
+        assert_eq!(parsed.widgets[0].id, "chat");
+        assert_eq!(parsed.mobile_widgets.len(), 1);
+        assert_eq!(parsed.mobile_widgets[0].id, "clock");
+    }
+}

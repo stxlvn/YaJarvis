@@ -26,6 +26,8 @@ mod home_vendor;
 mod keys;
 mod memory;
 mod music;
+mod panel;
+mod theme_catalog;
 mod plugins;
 mod remote_access;
 mod standalone;
@@ -307,6 +309,27 @@ pub fn router(app: App) -> Router {
         .route("/api/memory/archive", get(memory::archive))
         .route("/api/memory/forget", post(memory::forget))
         .route("/api/memory/compact", post(memory::compact))
+        .route("/api/panel/themes", get(panel::themes_list).post(panel::theme_save))
+        .route("/api/panel/themes/catalog", get(theme_catalog::catalog_get))
+        .route("/api/panel/themes/install", post(theme_catalog::catalog_install))
+        .route("/api/panel/themes/active", put(panel::theme_activate))
+        .route("/api/panel/themes/import", post(panel::theme_import).layer(DefaultBodyLimit::max(panel::THEME_ZIP_MAX + 1)))
+        .route("/api/panel/themes/{id}/export", get(panel::theme_export))
+        .route(
+            "/api/panel/themes/{id}/wallpaper",
+            post(panel::theme_wallpaper_upload)
+                .delete(panel::theme_wallpaper_delete)
+                .layer(DefaultBodyLimit::max(panel::THEME_BG_MAX + 1)),
+        )
+        .route("/api/panel/themes/{id}", delete(panel::theme_delete))
+        .route("/api/panel/themes/{id}/delete", post(panel::theme_delete))
+        .route("/api/panel/home", get(panel::home_get).put(panel::home_put))
+        .route("/api/panel/widgets", get(panel::widgets_list))
+        .route("/api/panel/widgets/plugin/{plugin_id}/{widget_id}", get(panel::widget_render))
+        .route("/api/panel/widgets/plugin/{plugin_id}/{widget_id}/action", post(panel::widget_action))
+        .route("/api/panel/notes", get(panel::notes_list).post(panel::notes_create))
+        .route("/api/panel/notes/{id}", put(panel::notes_update).delete(panel::notes_delete))
+        .route("/api/panel/weather", get(panel::weather_get))
         .route("/api/chatgpt/newchat", post(memory::new_chat))
         .route("/api/timers", get(standalone::timers_list).post(standalone::timers_add))
         .route(
@@ -372,6 +395,8 @@ pub fn router(app: App) -> Router {
         .route("/api/login", post(auth::login))
         .route("/api/logout", post(auth::logout))
         .route("/api/setup", post(auth::setup))
+        .route("/api/panel/theme.css", get(panel::theme_css))
+        .route("/api/panel/themes/{id}/bg", get(panel::theme_bg))
         .merge(ha_bridge)
         .merge(api)
         .route("/api/{*rest}", any(not_ported))
