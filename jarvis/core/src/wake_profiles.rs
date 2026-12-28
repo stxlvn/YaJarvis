@@ -240,9 +240,9 @@ pub fn select(data: &Path, id: &str, store: &Store) -> Result<(), String> {
         .update(|s| -> std::io::Result<()> {
             let before = std::mem::replace(&mut s.wake_profile, id.into());
             if before != id {
-                // Прежнюю «активную фразу» новая заменяет. У других ассистентов слова не трогаем.
-                let key = format!("profile:{before}");
-                if let Some(p) = active(s) {
+                // Прежнюю «активную фразу» новая заменяет. Слова, которые человек добавил сам, не трогаем.
+                let (owner, key) = (std::mem::take(&mut s.wake_profile_owner), format!("profile:{before}"));
+                if let Some(p) = s.profiles.iter_mut().find(|p| p.id == owner) {
                     p.wake_words.retain(|w| *w != key);
                 }
             }
@@ -270,6 +270,7 @@ fn bind(s: &mut crate::settings::Settings, own: Option<String>) {
         && let Some(p) = active(s)
     {
         p.wake_words.push(key);
+        s.wake_profile_owner = s.active.clone();
     }
 }
 
@@ -368,6 +369,15 @@ mod tests {
         listener.request_reload();
         assert!(listener.take_reload(&root, &store, true).is_some());
         assert_eq!(listener.phrase(), DEFAULT_PHRASE);
+
+        // Слово, которое человек добавил ассистенту сам, смена «активной фразы» не убирает.
+        store.update(|s| {
+            s.profiles[0].wake_words.push(bound_key.clone());
+            Ok::<(), std::io::Error>(())
+        }).unwrap();
+        select(&root, &first.id, &store).unwrap();
+        select(&root, "", &store).unwrap();
+        assert!(store.with(|s| s.profiles[0].wake_words.contains(&bound_key)));
 
         assert_eq!(validate_wake_words(&root, &[" alice ".into(), bound_key.clone(), "alice".into()]).unwrap(), vec!["alice", bound_key.as_str()]);
         store.update(|s| {
