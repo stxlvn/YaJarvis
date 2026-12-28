@@ -1,4 +1,4 @@
-use jarvis_station::{CORE, FAILURE, NEXT, PENDING, PREVIOUS, Pending, atomic, sha256, sync_dir};
+use jarvis_station::{CORE, FAILURE, NEXT, PENDING, PREVIOUS, PROBATION, Pending, atomic, sha256, sync_dir};
 use std::{
     env, fs, io,
     path::{Path, PathBuf},
@@ -31,8 +31,23 @@ fn main() -> io::Result<()> {
         libc::signal(libc::SIGTERM, signal as *const () as libc::sighandler_t);
         libc::signal(libc::SIGINT, signal as *const () as libc::sighandler_t);
     }
-    supervise(&data, &runtime)
+    // Полный /tmp или сбой диска — не повод оставить колонку без Джарвиса до перезагрузки.
+    loop {
+        match supervise(&data, &runtime) {
+            Ok(()) => return Ok(()),
+            Err(error) => eprintln!("jarvis-supervisor: {error}, пробую снова"),
+        }
+        sleep_interruptible(Duration::from_secs(10));
+        if STOP.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+    }
 }
+
+/// Сколько раз за включение перезапускаем ядро из-за памяти. Если ему и вправду нужно больше,
+/// бесконечные перезапуски хуже.
+const RSS_RESTARTS: u32 = 3;
+const CRASHES_ON_PROBATION: u32 = 3;
 
 const DEFAULT_MAX_RSS_KB: u64 = 98_304;
 const RSS_CHECK_INTERVAL: Duration = Duration::from_secs(10);
@@ -100,6 +115,9 @@ fn supervise(data: &Path, runtime: &Path) -> io::Result<()> {
     let port_file = runtime.join("port");
     let rss_limit = max_rss_kb();
     let mut backoff = Backoff::default();
+    let mut memory_restarts = 0;
+    // Когда подтвердили обновление и сколько раз новая сборка с тех пор упала сама.
+    let mut probation: Option<(Instant, u32)> = None;
     while !STOP.load(Ordering::Relaxed) && !data.join("disabled").exists() {
         let update = if marker.exists() {
             match prepare(data) {
@@ -152,6 +170,7 @@ fn supervise(data: &Path, runtime: &Path) -> io::Result<()> {
             });
         }
         let child_started = Instant::now();
+        let mut stopped_by_us = false;
         match command.spawn() {
             Ok(mut child) => {
                 if let Err(error) = fs::write(runtime.join("jarvisd.pid"), child.id().to_string()) {
@@ -162,6 +181,7 @@ fn supervise(data: &Path, runtime: &Path) -> io::Result<()> {
                     if wait_ready(&mut child, &ready, &pending.version)? {
                         remove(&marker)?;
                         sync_dir(data)?;
+                        probation = Some((Instant::now(), 0));
                     } else {
                         terminate(&mut child);
                         rollback(data, "Новая сборка не прошла проверку запуска")?;
@@ -174,10 +194,11 @@ fn supervise(data: &Path, runtime: &Path) -> io::Result<()> {
                 let mut high_rss_hits = 0u32;
                 while child.try_wait()?.is_none() {
                     if STOP.load(Ordering::Relaxed) || data.join("disabled").exists() {
+                        stopped_by_us = true;
                         terminate(&mut child);
                         break;
                     }
-                    if let Some(limit) = rss_limit
+                    if let Some(limit) = rss_limit.filter(|_| memory_restarts < RSS_RESTARTS)
                         && last_rss_check.elapsed() >= RSS_CHECK_INTERVAL
                     {
                         last_rss_check = Instant::now();
@@ -193,11 +214,24 @@ fn supervise(data: &Path, runtime: &Path) -> io::Result<()> {
                             }
                             false
                         }) {
+                            memory_restarts += 1;
+                            stopped_by_us = true;
                             terminate(&mut child);
                             break;
                         }
                     }
                     thread::sleep(Duration::from_millis(200));
+                }
+                // Обычный выход с кодом 0 — перезапуск из панели или обновление, а не падение.
+                if !stopped_by_us && !child.wait()?.success()
+                    && let Some((_, crashes)) = probation.as_mut().filter(|(since, _)| since.elapsed() < PROBATION)
+                {
+                    *crashes += 1;
+                    if *crashes >= CRASHES_ON_PROBATION && previous.is_file() && !marker.exists() {
+                        eprintln!("jarvis-supervisor: новая сборка падает, возвращаю прежнюю");
+                        rollback(data, "Новая сборка падала после запуска, вернул прежнюю")?;
+                        probation = None;
+                    }
                 }
             }
             Err(error) if update.is_some() => {
@@ -292,7 +326,8 @@ fn terminate(child: &mut Child) {
     unsafe {
         libc::kill(child.id() as libc::pid_t, libc::SIGTERM);
     }
-    for _ in 0..20 {
+    // Плагины ядро останавливает по одному, на каждый уходит до двух секунд.
+    for _ in 0..45 {
         if child.try_wait().is_ok_and(|status| status.is_some()) {
             return;
         }
