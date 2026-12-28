@@ -4,6 +4,7 @@
 pub mod catalog;
 mod notes;
 pub mod card;
+pub mod types;
 pub mod widget;
 pub mod wake_access;
 pub mod coresvc;
@@ -380,6 +381,9 @@ pub struct Manifest {
     pub category: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub provides: Vec<String>,
+    /// Что добавляет плагин (`types.rs`): по этому полю фильтрует каталог.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub types: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub settings: Vec<Setting>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -609,6 +613,7 @@ impl Manifest {
             let ids: Vec<_> = CATEGORIES.iter().map(|c| c.0).collect();
             return Err(format!("category плагина — одна из: {}", ids.join(", ")));
         }
+        self.validate_types()?;
         let official_rust_ok = self.kind == "rust"
             && (modules::official_rust(&self.id) || modules::official_lua_service(&self.id))
             && self.provides == [self.id.clone()];
@@ -2226,6 +2231,7 @@ impl Host {
             .map(|(m, st, rt, err, dir, vals)| {
                 let mut v = serde_json::to_value(&m).unwrap_or(json!({}));
                 let o = v.as_object_mut().unwrap();
+                o.insert("types".into(), json!(m.plugin_types()));
                 o.insert("enabled".into(), st.enabled.into());
                 o.insert("running".into(), rt.as_ref().is_some_and(Runtime::running).into());
                 o.insert("official".into(), st.official.into());
