@@ -605,7 +605,7 @@ impl Voice {
                 &cand.model,
                 voice,
                 &p.voice_fallback,
-                &format!("{instructions}\n{context}"),
+                &format!("{instructions}\n{context}{}", crate::rules::model_note(&cand.model)),
                 &settings.language,
                 &defs,
                 search,
