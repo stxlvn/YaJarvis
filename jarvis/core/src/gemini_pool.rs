@@ -486,8 +486,9 @@ impl GeminiPool {
                     updated_at: now,
                 };
                 let msg = format!(
-                    "ключ #{} ({tail}): модель {model} недоступна (пауза 10 мин)",
-                    key_index + 1
+                    "ключ #{} ({tail}): модель {model} недоступна (пауза 10 мин): {}",
+                    key_index + 1,
+                    failure.detail
                 );
                 (false, cd, msg)
             }

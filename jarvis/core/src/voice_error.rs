@@ -588,6 +588,17 @@ pub fn classify(
         return mk(Stage::Auth, FailureKind::BillingRequired, None, "Проверьте биллинг и баланс сервиса или добавьте другой ключ.", false);
     }
 
+    // Google закрыл проект или его служебный аккаунт. В живом разговоре это приходит с тем же кодом
+    // 1008, что и «нет такой модели», поэтому смотрим на текст (#396).
+    if provider == "gemini"
+        && (lower.contains("consumer_suspended")
+            || lower.contains("account_state_invalid")
+            || lower.contains("service account is deleted or disabled")
+            || lower.contains("has been suspended"))
+    {
+        return mk(Stage::Auth, FailureKind::AuthInvalid, None, "Google заблокировал проект этого ключа. Создайте ключ в другом проекте AI Studio или обжалуйте блокировку.", false);
+    }
+
     // 401 / невалидный ключ / истёкший токен
     if contains_http(&lower, "401")
         || lower.contains("api_key_invalid")
@@ -818,6 +829,16 @@ mod tests {
         let vpn = classify("openai", Stage::Connect, "VPN применяет настройки", None, true);
         assert_eq!(vpn.kind, FailureKind::VpnBlocked);
         assert!(vpn.alice_phrase(&tz).contains("через ВПН"));
+
+        for (raw, code) in [
+            ("The bound service account is deleted or disabled.", Some(1008)),
+            ("gemini ответил 403: [reason=CONSUMER_SUSPENDED, PERMISSION_DENIED]", None),
+            ("Consumer 'api_key:x' has been suspended.", Some(1008)),
+        ] {
+            let suspended = classify("gemini", Stage::Connect, raw, code, false);
+            assert_eq!(suspended.kind, FailureKind::AuthInvalid, "{raw}");
+            assert!(suspended.action.contains("заблокировал проект"));
+        }
 
         let model = classify("gemini", Stage::Connect, "gemini: models/bad is not found", Some(1008), false);
         assert_eq!(model.kind, FailureKind::ModelUnavailable);
