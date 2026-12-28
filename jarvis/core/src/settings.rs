@@ -833,7 +833,8 @@ pub struct Settings {
     /// Слово `wake_profile` уже назначено ассистенту (раньше оно срабатывало и без этого).
     pub wake_profile_bound: bool,
     /// Какому ассистенту его назначила колонка. Пусто — человек добавил слово сам, и смена «активной фразы» его не уберёт.
-    pub wake_profile_owner: String,
+    /// `None` — назначила версия 0.11.8.4 или 0.11.8.5, она этого ещё не записывала.
+    pub wake_profile_owner: Option<String>,
     pub wake_check: bool,
     pub wake_sensitivity: i64,
     /// Ноль означает общую чувствительность.
@@ -1039,7 +1040,7 @@ impl Default for Settings {
             voice_error_alice: true,
             wake_profile: String::new(),
             wake_profile_bound: false,
-            wake_profile_owner: String::new(),
+            wake_profile_owner: None,
             wake_check: false,
             wake_sensitivity: 5,
             wake_sensitivity_music: 0,
