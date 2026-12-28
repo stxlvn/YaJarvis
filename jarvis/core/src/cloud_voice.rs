@@ -126,6 +126,12 @@ fn grok_session(instructions: &str, voice: &str, defs: &[Value]) -> Value {
     json!({"type":"session.update","session":{"instructions":instructions,"voice":voice,"turn_detection":{"type":"server_vad","threshold":0.5},"audio":{"input":{"format":{"type":"audio/pcm","rate":24000}},"output":{"format":{"type":"audio/pcm","rate":24000}}},"tools":defs}})
 }
 
+/// Имя сказали тихо или издалека: на сколько дБ поднять остальное. Слышимое хорошо не трогаем.
+/// Выше 18 дБ вместе с голосом поднимается и комната.
+pub(crate) fn far_boost_db(name: &[i16]) -> i64 {
+    quiet_mic_gain(name).map_or(0, |gain| (20.0 * gain.min(8.0).log10()).round() as i64)
+}
+
 /// None — голоса ещё не было, усиливать пока нечего: поднялся бы только шум комнаты.
 fn quiet_mic_gain(pcm: &[i16]) -> Option<f32> {
     const FRAME: usize = crate::audio::MIC_RATE as usize / 50;
@@ -1561,6 +1567,10 @@ mod tests {
         assert_eq!(quiet_mic_gain(&record(80.0, 4000.0)), Some(1.0), "громкий микрофон не трогаем");
         assert_eq!(quiet_mic_gain(&record(60.0, 90.0)), None, "шум без голоса");
         assert_eq!(quiet_mic_gain(&record(2.0, 60.0)), Some(20.0), "предел");
+        assert_eq!(far_boost_db(&record(80.0, 4000.0)), 0);
+        assert_eq!(far_boost_db(&record(2.0, 1250.0)), 6);
+        assert_eq!(far_boost_db(&record(2.0, 60.0)), 18);
+        assert_eq!(far_boost_db(&record(60.0, 90.0)), 0, "шумная комната");
         // Без начала записи (играл отклик) мерка — первая фраза; найденное усиление больше не меняется.
         let mut level = MicLevel::default();
         let quiet = record(2.0, 250.0);
