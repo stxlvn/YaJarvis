@@ -1207,8 +1207,8 @@ impl Memory {
                         m.text = drop_lines(&m.text, t);
                     }
                 }
-                self.backup();
                 self.save(&st);
+                self.backup(); // забытое не должно вернуться из копии
                 return;
             }
             st.compacting = true;
@@ -1264,6 +1264,9 @@ impl Memory {
         }
         st.d.summary_at = now.timestamp().as_second();
         self.save(&st);
+        if terms.iter().any(|t| !t.is_empty()) {
+            self.backup(); // забытое не должно вернуться из копии
+        }
         log::info!("память: переписана по просьбе хозяина ({} правок)", edits.len());
     }
 
@@ -1414,6 +1417,7 @@ impl Memory {
         let mut st = self.st.lock().unwrap();
         st.reset();
         self.save(&st);
+        self.backup();
     }
 
     /// «Стереть память»: досье, летопись и архив.
@@ -1432,6 +1436,7 @@ impl Memory {
         st.forgets.clear();
         let _ = std::fs::remove_file(self.archive_path());
         self.save(&st);
+        let _ = std::fs::remove_file(self.path.with_extension("bak.json"));
     }
 
     /// Любая правка руками отменяет сжатие, которое шло в этот момент (оно повторится само).
@@ -1439,6 +1444,7 @@ impl Memory {
         st.epoch += 1;
         st.profile_rev += 1;
         self.save(st);
+        self.backup();
     }
 
     pub fn set_profile(&self, text: &str) -> Result<(), String> {
@@ -1466,6 +1472,7 @@ impl Memory {
         }
         st.epoch += 1;
         st.profile_rev += 1;
+        self.backup();
         Ok(())
     }
 
@@ -1682,6 +1689,16 @@ mod tests {
         let m = mem(&dir);
         assert_eq!(m.thread(), thread);
         assert!(m.context(KEEP_CHARS).contains("Любит острое"));
+        // Удалили факт в панели, а потом стёрли всё: из копии ничего не возвращается.
+        m.set_profile("Любит чай").unwrap();
+        drop(m);
+        std::fs::write(dir.join("chatgpt-chat.json"), b"").unwrap();
+        let m = mem(&dir);
+        assert!(m.facts().contains("чай") && !m.facts().contains("острое"));
+        m.erase();
+        drop(m);
+        std::fs::write(dir.join("chatgpt-chat.json"), b"").unwrap();
+        assert!(mem(&dir).facts().is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 

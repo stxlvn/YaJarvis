@@ -170,10 +170,10 @@ pub fn start(data_dir: &Path) {
 }
 
 /// Живой журнал лежит в оперативной памяти, а прежде начинался заново только с перезапуском ядра.
-/// Пишут в него в режиме дополнения, поэтому обрезать можно на месте.
+/// Пишут в него в режиме дополнения, поэтому обрезать можно на месте: остаётся последняя половина.
 #[cfg_attr(not(unix), allow(dead_code))]
 fn trim_live_log(path: &Path, limit: u64) {
-    use std::io::{Read, Seek, SeekFrom};
+    use std::io::{Read, Seek, SeekFrom, Write};
     if !std::fs::metadata(path).is_ok_and(|m| m.len() > limit) {
         return;
     }
@@ -183,8 +183,8 @@ fn trim_live_log(path: &Path, limit: u64) {
         let mut tail = Vec::new();
         file.read_to_end(&mut tail)?;
         let start = tail.iter().position(|b| *b == b'\n').map_or(0, |i| i + 1);
-        std::fs::write(path.with_extension("log.1"), &tail[start..])?;
-        file.set_len(0)
+        file.set_len(0)?;
+        std::fs::OpenOptions::new().append(true).open(path)?.write_all(&tail[start..])
     })();
     if let Err(error) = trimmed {
         log::warn!("журнал: не удалось обрезать ({error})");
@@ -264,7 +264,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn live_log_keeps_its_tail_and_starts_over() {
+    fn live_log_keeps_only_its_tail() {
         let dir = std::env::temp_dir().join(format!("jarvis-trim-{}", crate::settings::rand_hex(6)));
         std::fs::create_dir_all(&dir).unwrap();
         let log = dir.join("jarvisd.log");
@@ -274,10 +274,9 @@ mod tests {
         trim_live_log(&log, 1 << 20);
         assert!(std::fs::metadata(&log).unwrap().len() > 1000, "ещё маленький");
         trim_live_log(&log, 1000);
-        let old = std::fs::read_to_string(dir.join("jarvisd.log.1")).unwrap();
-        assert!(old.starts_with("строка ") && old.ends_with("строка 99\n") && old.len() <= 500);
         writeln!(writer, "дальше").unwrap();
-        assert_eq!(std::fs::read_to_string(&log).unwrap(), "дальше\n");
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.starts_with("строка ") && text.ends_with("строка 99\nдальше\n") && text.len() <= 520, "{text}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
