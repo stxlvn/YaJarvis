@@ -123,6 +123,10 @@ pub fn automatic(app: App) {
     tokio::spawn(async move {
         use std::time::Duration;
         tokio::time::sleep(Duration::from_secs(120)).await;
+        if app.data_dir.join(jarvis_station::PREVIOUS).exists() {
+            // Прежняя сборка ещё занимает место, и обновлению плагинов его может не хватить.
+            tokio::time::sleep(jarvis_station::PROBATION).await;
+        }
         let mut plugins_checked = None;
         loop {
             let (enabled, core, plugins, now) = app

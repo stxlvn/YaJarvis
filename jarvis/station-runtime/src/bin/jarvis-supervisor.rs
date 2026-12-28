@@ -106,6 +106,17 @@ fn sleep_interruptible(d: Duration) {
     }
 }
 
+/// Любой сбой посреди присмотра останавливает и само ядро: иначе через 10 секунд запустилось бы второе.
+struct Core(Child);
+
+impl Drop for Core {
+    fn drop(&mut self) {
+        if !matches!(self.0.try_wait(), Ok(Some(_))) {
+            terminate(&mut self.0);
+        }
+    }
+}
+
 fn supervise(data: &Path, runtime: &Path) -> io::Result<()> {
     let binary = data.join(CORE);
     let marker = data.join(PENDING);
@@ -172,18 +183,20 @@ fn supervise(data: &Path, runtime: &Path) -> io::Result<()> {
         let child_started = Instant::now();
         let mut stopped_by_us = false;
         match command.spawn() {
-            Ok(mut child) => {
-                if let Err(error) = fs::write(runtime.join("jarvisd.pid"), child.id().to_string()) {
-                    terminate(&mut child);
-                    return Err(error);
-                }
+            Ok(child) => {
+                let mut core = Core(child);
+                let child = &mut core.0;
+                fs::write(runtime.join("jarvisd.pid"), child.id().to_string())?;
                 if let Some(pending) = update {
-                    if wait_ready(&mut child, &ready, &pending.version)? {
-                        remove(&marker)?;
-                        sync_dir(data)?;
+                    if wait_ready(child, &ready, &pending.version)? {
+                        // Не стёрлась отметка — не повод останавливать здоровое ядро: проверим его ещё раз
+                        // при следующем запуске.
+                        if let Err(error) = remove(&marker).and_then(|()| sync_dir(data)) {
+                            eprintln!("jarvis-supervisor: отметка обновления осталась ({error})");
+                        }
                         probation = Some((Instant::now(), 0));
                     } else {
-                        terminate(&mut child);
+                        terminate(child);
                         rollback(data, "Новая сборка не прошла проверку запуска")?;
                         remove(&runtime.join("jarvisd.pid"))?;
                         remove(&port_file)?;
@@ -195,7 +208,7 @@ fn supervise(data: &Path, runtime: &Path) -> io::Result<()> {
                 while child.try_wait()?.is_none() {
                     if STOP.load(Ordering::Relaxed) || data.join("disabled").exists() {
                         stopped_by_us = true;
-                        terminate(&mut child);
+                        terminate(child);
                         break;
                     }
                     if let Some(limit) = rss_limit.filter(|_| memory_restarts < RSS_RESTARTS)
@@ -216,7 +229,7 @@ fn supervise(data: &Path, runtime: &Path) -> io::Result<()> {
                         }) {
                             memory_restarts += 1;
                             stopped_by_us = true;
-                            terminate(&mut child);
+                            terminate(child);
                             break;
                         }
                     }
@@ -359,6 +372,15 @@ mod tests {
         assert_eq!(b.next_delay(Duration::from_secs(2)), Duration::from_secs(15));
         assert_eq!(b.next_delay(Duration::from_secs(30)), Duration::from_secs(1));
         assert_eq!(b.next_delay(Duration::from_secs(1)), Duration::from_secs(1));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_failure_does_not_leave_the_core_running() {
+        let child = Command::new("sleep").arg("60").spawn().unwrap();
+        let pid = child.id() as libc::pid_t;
+        drop(Core(child));
+        assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "ядро осталось без присмотра");
     }
 
     #[test]
