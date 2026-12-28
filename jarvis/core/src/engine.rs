@@ -2962,6 +2962,18 @@ impl Engine {
             SpotAction::HomeCommand(cmd) => {
                 if let Some(matched) = self.match_ha_phrase(cmd) {
                     self.on_phrase_hit(&matched, self.speech_epoch.load(Ordering::SeqCst), false);
+                } else if let Some(answer) = self.plugin_home_command(cmd) {
+                    log::info!("Джарвис: «{phrase}» → плагин (встроенный распознаватель)");
+                    self.journal.note("плагин", phrase, &answer);
+                    let silent_tts = self.store.with(|s| {
+                        let p = s.active_profile();
+                        p.is_classic() && p.effective_tts_engine() == "none"
+                    });
+                    if answer.trim().is_empty() || silent_tts {
+                        self.iot_earcon(cmd, true);
+                    } else {
+                        self.say_text(&answer);
+                    }
                 } else if let Some(r) = self.rt.block_on(self.tools.fast_smart_home(cmd)) {
                     log::info!("Джарвис: «{phrase}» → {}: {} (встроенный распознаватель)", r.route, r.answer);
                     self.journal.note(r.route, phrase, &r.answer);
@@ -2989,6 +3001,13 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// Команду дома мог взять плагин: в разговоре его спрашивают первым, здесь тоже.
+    fn plugin_home_command(&self, cmd: &str) -> Option<String> {
+        self.rt.block_on(async {
+            tokio::time::timeout(Duration::from_secs(5), self.host.command(cmd)).await.ok().flatten()
+        })
     }
 
     /// Идёт ли разговор (или он открывается).
@@ -9380,6 +9399,42 @@ end}"#).unwrap();
         assert_eq!(alice.as_ref(), expected.as_slice());
         // Timers / saying / idle use raw unchanged even on standalone VQE.
         assert_eq!(super::cmd_spot_input(&raw, &clean, false, 12, false, true).as_ref(), &raw);
+    }
+
+    /// Проба голоса и быстрый отклик идут через тот же плагин, что и разговор (#360).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn voice_preview_uses_the_realtime_plugin() {
+        let dir = std::env::temp_dir().join(format!("jarvis-preview-{}", crate::settings::rand_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = test_engine_with_player(&dir, &dir);
+        let profile = crate::settings::Profile { engine: "my-voice".into(), ..Default::default() };
+        let session = engine.wake_reply_session(engine.store.get(), profile);
+        let ready = session.clone();
+        let failure = tokio::task::spawn_blocking(move || ready.ready(std::time::Duration::from_secs(5))).await.unwrap().unwrap_err();
+        assert_eq!(failure, "Плагин «my-voice» не установлен", "сессию открывает сам плагин, а не облачный голос");
+        session.close();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Встроенный распознаватель отдаёт команду дома плагину, как и разговор (#363).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn spotted_home_command_reaches_a_plugin() {
+        let dir = std::env::temp_dir().join(format!("jarvis-spot-{}", crate::settings::rand_hex(6)));
+        let plugin = dir.join("plugins/lamp");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(plugin.join("plugin.json"), serde_json::json!({
+            "id": "lamp", "name": "Лампа", "version": "1", "kind": "lua", "category": "home", "main": "main.lua", "permissions": ["commands"]
+        }).to_string()).unwrap();
+        std::fs::write(plugin.join("main.lua"),
+            "return {command=function(text) if text=='выключи свет' then return {handled=true,answer='Лампа погасла.'} end end}").unwrap();
+        let engine = test_engine_with_player(&dir, &dir);
+        engine.host.load().await;
+        let e = engine.clone();
+        let ask = move |cmd: &'static str| { let e = e.clone(); std::thread::spawn(move || e.plugin_home_command(cmd)).join().unwrap() };
+        assert_eq!(ask("выключи свет").as_deref(), Some("Лампа погасла."));
+        assert_eq!(ask("включи свет"), None, "плагин промолчал — команда идёт дальше");
+        engine.host.stop_all().await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Модель слышит «стоп» сама, пока микрофон для неё открыт. Закрыт — верим и тихому «стоп» распознавателя.
