@@ -2296,7 +2296,7 @@ mod tests {
                 handler = function(a)
                     if not (jarvis.dialog and jarvis.dialog.start) then return 'нет права' end
                     local ok, why = jarvis.dialog.start(a.text or 'Как дела?', {context = 'Был дождь', assistant = 'Бро', join = true})
-                    return tostring(ok) .. ':' .. tostring(why) 
+                    return tostring(ok) .. ':' .. tostring(why)
                 end,
             }} }
         "#;
