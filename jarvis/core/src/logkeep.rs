@@ -157,6 +157,8 @@ pub fn start(data_dir: &Path) {
     let _ = std::thread::Builder::new().name("logkeep".into()).spawn(|| {
         loop {
             std::thread::sleep(Duration::from_secs(20));
+            #[cfg(unix)]
+            trim_live_log(Path::new("/tmp/jarvisd/jarvisd.log"), 2 << 20);
             let due = JOURNAL.get().is_some_and(|j| {
                 j.keeper.lock().is_ok_and(|k| k.due(j.started.elapsed().as_secs()))
             });
@@ -165,6 +167,28 @@ pub fn start(data_dir: &Path) {
             }
         }
     });
+}
+
+/// Живой журнал лежит в оперативной памяти, а прежде начинался заново только с перезапуском ядра.
+/// Пишут в него в режиме дополнения, поэтому обрезать можно на месте.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn trim_live_log(path: &Path, limit: u64) {
+    use std::io::{Read, Seek, SeekFrom};
+    if !std::fs::metadata(path).is_ok_and(|m| m.len() > limit) {
+        return;
+    }
+    let trimmed = (|| {
+        let mut file = std::fs::OpenOptions::new().read(true).write(true).open(path)?;
+        file.seek(SeekFrom::End(-((limit / 2) as i64)))?;
+        let mut tail = Vec::new();
+        file.read_to_end(&mut tail)?;
+        let start = tail.iter().position(|b| *b == b'\n').map_or(0, |i| i + 1);
+        std::fs::write(path.with_extension("log.1"), &tail[start..])?;
+        file.set_len(0)
+    })();
+    if let Err(error) = trimmed {
+        log::warn!("журнал: не удалось обрезать ({error})");
+    }
 }
 
 /// Значения настроек плагинов, которые нельзя выносить с колонки.
@@ -238,6 +262,24 @@ pub fn export(data_dir: &Path, runtime_log: &Path) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_log_keeps_its_tail_and_starts_over() {
+        let dir = std::env::temp_dir().join(format!("jarvis-trim-{}", crate::settings::rand_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let log = dir.join("jarvisd.log");
+        // Пишет чужой процесс и о нашей обрезке не знает.
+        let mut writer = std::fs::OpenOptions::new().create(true).append(true).open(&log).unwrap();
+        for i in 0..100 { writeln!(writer, "строка {i}").unwrap(); }
+        trim_live_log(&log, 1 << 20);
+        assert!(std::fs::metadata(&log).unwrap().len() > 1000, "ещё маленький");
+        trim_live_log(&log, 1000);
+        let old = std::fs::read_to_string(dir.join("jarvisd.log.1")).unwrap();
+        assert!(old.starts_with("строка ") && old.ends_with("строка 99\n") && old.len() <= 500);
+        writeln!(writer, "дальше").unwrap();
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "дальше\n");
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     fn folder(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("jarvis-logkeep-{tag}-{}", std::process::id()));
