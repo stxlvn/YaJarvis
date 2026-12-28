@@ -1,8 +1,7 @@
 //! Кастомные темы панели (JSON/CSS/ZIP + обои), раскладка виджетов главной, заметки и погода.
-use super::{App, bad, fonts, icon_packs, reply};
-use crate::settings::{HomeLayoutSettings, rand_hex, write_atomic};
+use super::{App, Tree, bad, fonts, icon_packs, reply};
+use crate::settings::{HomeLayoutSettings, rand_hex, read_tree, write_atomic};
 use axum::{
-    Json,
     body::{Body, Bytes},
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, header},
@@ -482,7 +481,7 @@ fn percent_decode(raw: &str) -> String {
 
 fn read_custom_theme(dir: &FsPath) -> Option<ThemeManifest> {
     let raw = fs::read(dir.join("theme.json")).ok()?;
-    let mut t: ThemeManifest = serde_json::from_slice(&raw).ok()?;
+    let mut t: ThemeManifest = read_tree(&raw)?;
     if !valid_id(&t.id) || is_builtin_id(&t.id) {
         return None;
     }
@@ -900,7 +899,7 @@ pub struct ActivateThemeReq {
     pub reset_overrides: bool,
 }
 
-pub async fn theme_activate(State(app): State<App>, Json(req): Json<ActivateThemeReq>) -> Response {
+pub async fn theme_activate(State(app): State<App>, Tree(req): Tree<ActivateThemeReq>) -> Response {
     if let Some(id) = &req.id {
         if !valid_id(id) || find_theme(&app.data_dir, id).is_none() {
             return bad("Тема не найдена");
@@ -960,7 +959,7 @@ pub struct SaveThemeReq {
 fn default_dark() -> String { "dark".into() }
 fn default_true_val() -> bool { true }
 
-pub async fn theme_save(State(app): State<App>, Json(req): Json<SaveThemeReq>) -> Response {
+pub async fn theme_save(State(app): State<App>, Tree(req): Tree<SaveThemeReq>) -> Response {
     let id = if req.id.trim().is_empty() || is_builtin_id(req.id.trim()) {
         free_id(&app.data_dir, &req.name)
     } else {
@@ -1466,7 +1465,7 @@ fn validate_home_widgets(widgets: &mut Vec<crate::settings::HomeWidgetPlacement>
     Ok(())
 }
 
-pub async fn home_put(State(app): State<App>, Json(mut home): Json<HomeLayoutSettings>) -> Response {
+pub async fn home_put(State(app): State<App>, Tree(mut home): Tree<HomeLayoutSettings>) -> Response {
     if !matches!(home.columns, 0 | 2 | 3) {
         return bad("columns должен быть 0, 2 или 3");
     }
@@ -1506,7 +1505,7 @@ fn read_notes(data_dir: &FsPath) -> Vec<NoteItem> {
     let path = notes_path(data_dir);
     fs::read(&path)
         .ok()
-        .and_then(|b| serde_json::from_slice::<Vec<NoteItem>>(&b).ok())
+        .and_then(|b| read_tree::<Vec<NoteItem>>(&b))
         .unwrap_or_default()
 }
 
@@ -1529,7 +1528,7 @@ pub struct CreateNoteReq {
     pub text: String,
 }
 
-pub async fn notes_create(State(app): State<App>, Json(req): Json<CreateNoteReq>) -> Response {
+pub async fn notes_create(State(app): State<App>, Tree(req): Tree<CreateNoteReq>) -> Response {
     let text: String = req.text.trim().chars().take(NOTES_TEXT_MAX).collect();
     if text.is_empty() {
         return bad("Текст заметки пуст");
@@ -1563,7 +1562,7 @@ pub struct UpdateNoteReq {
 pub async fn notes_update(
     State(app): State<App>,
     Path(id): Path<String>,
-    Json(req): Json<UpdateNoteReq>,
+    Tree(req): Tree<UpdateNoteReq>,
 ) -> Response {
     let _g = NOTES_LOCK.lock().unwrap();
     let mut notes = read_notes(&app.data_dir);
@@ -1746,7 +1745,7 @@ pub struct WidgetActionReq {
 pub async fn widget_action(
     State(app): State<App>,
     Path((plugin_id, widget_id)): Path<(String, String)>,
-    Json(req): Json<WidgetActionReq>,
+    Tree(req): Tree<WidgetActionReq>,
 ) -> Response {
     match app
         .plugins

@@ -144,6 +144,21 @@ pub fn vol_pair() -> (i64, i64) {
 }
 
 /// Ответ JSON с кодом.
+/// Тело запроса через общее дерево JSON, см. `settings::read_tree`.
+pub(crate) struct Tree<T>(pub T);
+
+async fn body_tree(req: axum::extract::Request) -> Result<Value, Response> {
+    use axum::{extract::FromRequest, response::IntoResponse};
+    axum::Json::<Value>::from_request(req, &()).await.map(|v| v.0).map_err(IntoResponse::into_response)
+}
+
+impl<S: Send + Sync, T: serde::de::DeserializeOwned> axum::extract::FromRequest<S> for Tree<T> {
+    type Rejection = Response;
+    async fn from_request(req: axum::extract::Request, _: &S) -> Result<Self, Response> {
+        serde_json::from_value(body_tree(req).await?).map(Tree).map_err(|e| bad(e.to_string()))
+    }
+}
+
 pub fn reply(code: StatusCode, v: Value) -> Response {
     (code, Json(v)).into_response()
 }
