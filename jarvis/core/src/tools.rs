@@ -823,7 +823,7 @@ impl Tools {
     }
 
     pub async fn definitions_except(&self, skip_plugin: Option<&str>) -> Vec<Value> {
-        let mut defs = vec![def("set_speaker_volume")];
+        let mut defs = vec![def("set_speaker_volume"), def("get_speaker_volume")];
         if crate::hardware::has_battery() {
             defs.push(def("get_battery_status"));
         }
@@ -1087,9 +1087,9 @@ impl Tools {
                 None => "Отложенные действия недоступны.".into(),
             };
         }
-        if name == "set_speaker_volume" {
-            // Без уровня это вопрос «какая громкость?»: только читаем, ничего не меняя.
-            if a.get("level").is_none_or(Value::is_null) {
+        if name == "set_speaker_volume" || name == "get_speaker_volume" {
+            // Узнать громкость — отдельный инструмент: на вопрос модель присылала level 0, и звук пропадал (#417).
+            if name == "get_speaker_volume" || a.get("level").is_none_or(Value::is_null) {
                 return tokio::task::spawn_blocking(crate::speakervol::speaker_volume).await.ok().flatten()
                     .map_or_else(|| "Не удалось узнать громкость.".into(), |n| format!("Сейчас громкость колонки {n} из 10."));
             }
