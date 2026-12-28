@@ -1,5 +1,6 @@
 <script module>
   import { api } from "#helpers/core.js";
+  import { pullDown } from "#helpers/pullDown.js";
 
   let shared = null;
   let lastFetch = 0;
@@ -282,8 +283,10 @@
 {#if open}
   <div class="op-backdrop" use:portal role="presentation" onclick={(e) => { if (e.target === e.currentTarget) closeSheet(); }}>
     <div class="op-sheet" role="dialog" aria-modal="true" aria-labelledby="op-sheet-title">
-      <div class="op-handle" aria-hidden="true"></div>
-      <h3 class="op-title" id="op-sheet-title">Выберите устройство</h3>
+      <div class="op-top" use:pullDown={{ tab: ".op-handle", close: closeSheet }}>
+        <div class="op-handle" aria-hidden="true"></div>
+        <h3 class="op-title" id="op-sheet-title">Выберите устройство</h3>
+      </div>
 
       <div class="op-presets" class:single={!canStereo}>
         <button
@@ -613,13 +616,30 @@
     flex-direction: column;
     gap: 12px;
   }
+  /* Язычок с названием: за него шторку тянут вниз. */
+  .op-top {
+    flex: none;
+    margin: -12px -16px 0;
+    touch-action: none;
+    user-select: none;
+    cursor: grab;
+  }
+  .op-top:active { cursor: grabbing; }
   .op-handle {
-    width: 38px;
-    height: 4px;
+    display: grid;
+    place-items: center;
+    height: 28px;
+  }
+  .op-handle::before {
+    content: "";
+    width: 40px;
+    height: 5px;
     border-radius: 999px;
     background: var(--line3);
-    margin: 0 auto 2px;
+    transition: background 0.15s;
   }
+  .op-top:hover .op-handle::before,
+  .op-top:active .op-handle::before { background: var(--fg3); }
   .op-title {
     margin: 0;
     text-align: center;

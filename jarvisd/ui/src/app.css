@@ -1424,3 +1424,11 @@ select[aria-expanded=true] { border-color: var(--acc); box-shadow: 0 0 0 3px var
   .view select { min-height: 44px; }
 }
 @media (prefers-reduced-motion: reduce) { select { transition: none; } }
+/* Список открыли мышью или касанием (SelectMenu): рамка фокуса нужна только клавиатуре. */
+select[data-pointer]:focus-visible { outline: none !important; }
+/* Пока открыта шторка или окно, страница под ними не листается. Правила порознь: старый браузер отбросит только незнакомое. */
+@media (max-width: 860px), (pointer: coarse) {
+  html:has(dialog[open]) { overflow: hidden; }
+  html:has(.op-backdrop) { overflow: hidden; }
+  html:has(.sm-sheet:popover-open) { overflow: hidden; }
+}

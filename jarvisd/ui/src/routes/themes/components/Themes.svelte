@@ -587,7 +587,7 @@
     <div class="sec-b">
       <div class="f">
         <label for="th-refresh">Каталог</label>
-        <button id="th-refresh" class="btn" type="button" disabled={catLoading || !!busy} onclick={() => refreshCatalog(true)}>
+        <button id="th-refresh" class="btn even" type="button" disabled={catLoading || !!busy} onclick={() => refreshCatalog(true)}>
           {catLoading ? "Обновляю…" : "Обновить"}
         </button>
         <small>Список официальных тем и репозиториев GitHub с темой <code>yajarvis-theme</code>.</small>
@@ -595,14 +595,14 @@
       <div class="f">
         <label for="th-file">Тема из файла</label>
         <input type="file" bind:this={fileInput} accept=".json,.css,.zip,application/json,text/css,application/zip" hidden onchange={onImportFile}>
-        <button id="th-file" class="btn" type="button" disabled={!!busy} onclick={() => fileInput.click()}>
+        <button id="th-file" class="btn even" type="button" disabled={!!busy} onclick={() => fileInput.click()}>
           {busy === "import" ? "Импортирую…" : "Выбрать файл"}
         </button>
         <small>Поддерживаются <code>.json</code>, <code>.css</code> и архивы <code>.zip</code> с обоями.</small>
       </div>
       <div class="f">
         <label for="th-new">Своя тема</label>
-        <button id="th-new" class="btn" type="button" onclick={startNewTheme}>Создать тему</button>
+        <button id="th-new" class="btn even" type="button" onclick={startNewTheme}>Создать тему</button>
         <small>Настройте цвета, скругления, обои и CSS во встроенном редакторе.</small>
       </div>
     </div>
@@ -693,16 +693,16 @@
           </div>
 
           {#if isActive}
-            <button class="btn" type="button" onclick={() => openEditorFor(theme)}>Редактировать</button>
+            <button class="btn even" type="button" onclick={() => openEditorFor(theme)}>Редактировать</button>
           {:else if theme.installed}
             <div class="cat-actions">
               <button class="btn primary" type="button" disabled={!!busy} onclick={() => pickTheme(theme.id)}>
                 {busy === "use:" + theme.id ? "Ставлю…" : "Применить"}
               </button>
-              <button class="btn" type="button" onclick={() => openEditorFor(theme)}>Редактировать</button>
+              <button class="btn even" type="button" onclick={() => openEditorFor(theme)}>Редактировать</button>
             </div>
           {:else}
-            <button class="btn cat-install" type="button" disabled={!!busy} onclick={() => installTheme(theme)}>
+            <button class="btn cat-install even" type="button" disabled={!!busy} onclick={() => installTheme(theme)}>
               {busy === "inst:" + theme.id ? "Ставлю…" : "Установить"}
             </button>
           {/if}
@@ -824,7 +824,7 @@
   /* 1-в-1 стили Catalog.svelte (каталог плагинов) */
   .cat-bar { display: grid; gap: 10px; margin: 0 0 22px; }
   .cat-tools { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; }
-  .cat-tools select { width: auto; height: var(--pref-h, 34px); min-height: var(--pref-h, 34px); border-radius: var(--pref-r, 8px); font-size: 13.5px; }
+  .cat-tools select { padding-inline: 12px; text-align: center; text-align-last: center; width: auto; height: var(--pref-h, 34px); min-height: var(--pref-h, 34px); border-radius: var(--pref-r, 8px); font-size: 13.5px; }
   .cat-sources { margin: 0; width: fit-content; max-width: 100%; flex-wrap: wrap; border-radius: var(--pref-r, 8px); }
   .cat-sources button { height: calc(var(--pref-h, 34px) - 6px); min-height: 0; padding: 0 12px; border-radius: calc(var(--pref-r, 8px) - 2px); font-size: 13px; }
   .cat-sources small { margin-left: 6px; color: var(--fg2); }
@@ -940,9 +940,11 @@
   @media (max-width: 560px) {
     .ed-ph .ed-back-btn { margin-left: -13px; }
     .ed-form .ctl > .btn { flex: 1; }
-    .cat-tools { grid-template-columns: minmax(0, 0.78fr) minmax(0, 1.22fr); }
+    .cat-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .cat-sources { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
+    .cat-sources button { height: 40px; padding: 0 6px; white-space: nowrap; }
     .cat-search { grid-column: 1 / -1; }
-    .cat-tools select { width: 100%; height: 40px; min-height: 40px; font-size: 13px; padding-inline: 10px 26px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .cat-tools select { width: 100%; height: 42px; padding-inline: 6px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .cat-row { grid-template-columns: 44px minmax(0, 1fr); }
     .cat-row .btn, .cat-actions { grid-column: 2; justify-self: start; justify-content: flex-start; }
     .color-grid { grid-template-columns: 1fr; }
