@@ -1091,7 +1091,8 @@ async fn run(f: Flags, store: settings::Store) {
                 std::thread::sleep(std::time::Duration::from_millis(120));
                 if device.engine.mic.is_external_override() { continue; }
                 if !vqe_ctl::is_standalone_vqe() {
-                    if back.observe(device.engine.mic.live()) && device.engine.mic.is_muted() {
+                    // Отметку оставляет только сама кнопка. Микрофон, выключенный из Home Assistant, не трогаем.
+                    if back.observe(device.engine.mic.live()) && device.engine.mic.is_muted() && cut.is_file() {
                         device.engine.set_mic_muted(false);
                         buttons::persist_mic_muted(&device.data_dir, None, false);
                         log::info!("Микрофон включён: Алиса снова слышит звук");
