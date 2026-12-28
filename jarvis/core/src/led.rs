@@ -250,6 +250,8 @@ struct Midi {
     ring: Option<crate::led_midi::Strip<{ crate::led_midi::RING }>>,
     logo: Option<crate::led_midi::Strip<{ crate::led_midi::LOGO }>>,
     display: Option<crate::led_midi::Display>,
+    /// Разовая анимация Алисы на часах и кольце Мини 2.
+    show: Option<crate::led_mini2::Show>,
     music: Option<crate::led_midi::MusicLook>,
     meter: crate::music_meter::Meter,
     lights: crate::led_midi::Lights,
@@ -2185,23 +2187,96 @@ impl St {
 
     /// Старая анимация состояний на часах — когда глазки выключены.
     fn draw_clock_mode(&mut self, t: f64, minute_edge: bool) {
+        if self.mini2_display() && let Some(anim) = crate::led_mini2::mode_clock(self.mode) {
+            self.draw_alice_frame(&anim.frame_at(t), minute_edge);
+            return;
+        }
         let pal = self.palette.get(self.mode);
         let (mode, one_based, level, hear) = (self.mode, self.clock_one_based, self.speech_level(t), self.hear);
         self.frames += 1;
         let k = (pal.iter().fold(0f64, |a, &v| a.max(v)) * 1.6).min(1.0);
         // В начале минуты прошивка рисует свои цифры, а кеш сегментов об этом не знает.
         let rewrite = minute_edge || self.frames % 12 == 0;
-        // Здесь яркость умножается после гаммы, поэтому нижняя граница своя.
-        let dim = if self.auto_dim && self.midi.ring.is_none() && self.midi.display.is_none() {
-            active_dim(self.ambient.factor(Instant::now()), ACTIVE_CLOCK_DIM, true)
-        } else {
-            self.dim
-        };
+        let dim = self.active_clock_dim();
         for c in self.clock.iter_mut() {
             let s = Self::clock_shape_at(mode, one_based, level, hear, &c.color, t);
             let v = clock_brightness(k * s, c.max, dim);
             c.write_segment(v, rewrite);
         }
+    }
+
+    /// Здесь яркость умножается после гаммы, поэтому нижняя граница своя.
+    fn active_clock_dim(&mut self) -> f64 {
+        if self.auto_dim && self.midi.ring.is_none() && self.midi.display.is_none() {
+            active_dim(self.ambient.factor(Instant::now()), ACTIVE_CLOCK_DIM, true)
+        } else {
+            self.dim
+        }
+    }
+
+    /// Кадр анимации Алисы на часах Мини 2 с яркостью из настроек.
+    fn draw_alice_frame(&mut self, frame: &crate::led_midi::Frame, rewrite: bool) {
+        self.frames += 1;
+        let full = clock_brightness((self.bright_k * 1.6).min(1.0), 255, self.active_clock_dim()) as f64 / 255.0;
+        for c in &mut self.clock {
+            let v = match mini2_index(&c.color).map_or(0, |i| frame[i]) {
+                0 => 0,
+                pct => ((f64::from(pct) / 100.0 * full * c.max as f64).round() as i64).clamp(1, c.max),
+            };
+            c.write_segment(v, rewrite || self.frames % 12 == 0);
+        }
+    }
+
+    /// Разовая анимация Алисы на Мини 2. Время на часах она закрывает ненадолго.
+    fn start_show(&mut self, show: crate::led_mini2::Show) {
+        self.end_show();
+        if self.mode == Mode::Off && show.clock.is_some() && self.read_clock().is_none() {
+            // Время ведёт прошивка: запоминаем её цифры, чтобы потом вернуть.
+            for c in &self.clock {
+                self.saved.insert(c.path.clone(), read_int(&c.path));
+            }
+            self.remember_firmware_minute();
+        }
+        self.midi.show = Some(show);
+    }
+
+    fn end_show(&mut self) {
+        let Some(show) = self.midi.show.take() else { return };
+        for c in &mut self.clock {
+            c.last = -1;
+        }
+        if self.mode != Mode::Off { return; }
+        if show.ring.is_some() {
+            self.finish_idle_overlay();
+        }
+        if show.clock.is_some() && self.read_clock().is_none() {
+            self.advance_firmware_minute();
+            for c in &self.clock {
+                if let Some(&v) = self.saved.get(&c.path).filter(|v| **v >= 0) {
+                    write(&c.path, v);
+                }
+            }
+        }
+    }
+
+    /// Кадр разовой анимации: `Some(true)` — часы заняты ею. В разговоре кольцо остаётся за ним.
+    fn draw_show(&mut self, now: Instant) -> Option<bool> {
+        let show = self.midi.show.clone()?;
+        let Some(at) = show.elapsed(now) else {
+            self.end_show();
+            return None;
+        };
+        let frame = show.frame(at);
+        if let Some(frame) = &frame {
+            self.draw_alice_frame(frame, false);
+        }
+        if self.mode == Mode::Off && !self.muted
+            && let Some(px) = show.ring.as_ref().and_then(|ring| ring.sample(at.as_millis() as u64, crate::led_midi::RING))
+        {
+            let ring = self.calibrate(std::array::from_fn(|i| px[i % px.len()]));
+            self.paint_sysfs_ring(&ring, self.bright_k);
+        }
+        Some(frame.is_some())
     }
 
     fn mini1_mode_pixels(
@@ -2261,6 +2336,7 @@ impl St {
         }
         let now = Instant::now();
         if self.alice_owns_ring(now) || (self.plum_ring() && self.mode == Mode::Off && self.firmware_music) {
+            self.end_show();
             if self.plum_ring() { self.finish_idle_overlay(); }
             self.yield_midi_lights();
             if let Some(mini1) = &mut self.mini1 {
@@ -2354,6 +2430,10 @@ impl St {
             }
         }
         if self.mode == Mode::Off {
+            if let Some(clock_busy) = self.draw_show(now) {
+                if !clock_busy && !self.clock.is_empty() { self.draw_clock_time(); }
+                return;
+            }
             if let Some(panel) = &mut self.station2 {
                 if self.muted {
                     panel.release();
@@ -2407,7 +2487,7 @@ impl St {
             return;
         }
         // Волна идёт и поверх часов Алисы: после разговора сегменты возвращаются как были (#149).
-        if !display_playing && !self.clock.is_empty() {
+        if !display_playing && !self.clock.is_empty() && self.draw_show(now) != Some(true) {
             self.draw_clock_mode(t, minute_edge(unix_now()));
         }
         let style = self.effective_style().to_string();
@@ -2667,6 +2747,7 @@ impl Leds {
                     let mut st = inner.st.lock().unwrap();
                     loop {
                         if st.stopped {
+                            st.end_show();
                             if st.plum_ring() { st.finish_idle_overlay(); }
                             st.restore_midi();
                             if let Some(mini1) = &mut st.mini1 { mini1.release(); }
@@ -2689,7 +2770,7 @@ impl Leds {
                             }
                             let clock_animation = st.midi.display.as_ref().is_some_and(|d| d.pending())
                                 || st.station3.as_ref().is_some_and(|s| s.animating());
-                            let scene = st.lamp.is_some() || st.ring_clip.is_some() || st.weather.is_some();
+                            let scene = st.lamp.is_some() || st.ring_clip.is_some() || st.weather.is_some() || st.midi.show.is_some();
                             // В режиме Off продолжаем обновлять панель до конца затухания.
                             let station2_exit = st.station2.as_ref().is_some_and(|p| p.exiting());
                             if station2_exit || clock_animation || st.dialogue_face().is_some() || scene || st.mood.is_some() || (!st.muted && st.midi.music_active()) || st.midi.fading() {
@@ -3326,9 +3407,19 @@ pub fn eye_preview(style: &str, brightness: f64) -> crate::led_midi::Clip {
     }).collect()).expect("кадры волны в пределах 0..100")
 }
 
-pub fn station_event(name:&str) {
+pub fn station_event(name:&'static str) {
     let Some(inner) = GLOBAL.get().and_then(std::sync::Weak::upgrade) else { return };
     let mut st = inner.st.lock().unwrap();
+    if st.mini2_display() {
+        // Свою музыку Алиса показывает сама.
+        if !st.off && !(st.firmware_music && name.starts_with("player_"))
+            && let Some(show) = crate::led_mini2::Show::event(name)
+        {
+            st.start_show(show);
+            inner.wake.notify_one();
+        }
+        return;
+    }
     if st.off || st.midi.ring.is_none() || (st.firmware && name.starts_with("player_")) { return; }
     if let Some(clip)=crate::led_scene::event_clip(name) {
         st.ring_clip=Some(clip);
@@ -3350,9 +3441,24 @@ pub fn transport_event(op:&str) {
     match op {
         "pause" | "stop" => station_event("player_pause"),
         "resume" | "resume_saved" => station_event("player_continue"),
-        "next" | "related" | "queue_play" => ring_swipe(true),
-        "prev" => ring_swipe(false),
+        "next" | "related" | "queue_play" => {
+            ring_swipe(true);
+            mini2_event("player_next_track");
+        }
+        "prev" => {
+            ring_swipe(false);
+            mini2_event("player_previous_track");
+        }
+        "like" => mini2_event("player_like"),
+        "dislike" => mini2_event("player_dislike"),
         _=>{}
+    }
+}
+
+/// На кольце Миди у этих событий своя анимация или никакой.
+fn mini2_event(name: &'static str) {
+    if GLOBAL.get().and_then(std::sync::Weak::upgrade).is_some_and(|inner| inner.st.lock().unwrap().mini2_display()) {
+        station_event(name);
     }
 }
 
@@ -3391,6 +3497,11 @@ pub fn show_weather_text(text: &str) {
     let Some((weather, temp)) = crate::led_scene::weather_from_text(text) else { return };
     let Some(inner) = GLOBAL.get().and_then(std::sync::Weak::upgrade) else { return };
     let mut st = inner.st.lock().unwrap();
+    if let Some(t) = temp.filter(|_| st.mini2_display() && !st.off) {
+        st.start_show(crate::led_mini2::Show::temperature(t));
+        inner.wake.notify_one();
+        return;
+    }
     if st.midi.ring.is_none() || st.off {
         return;
     }
@@ -3558,6 +3669,7 @@ impl Inner {
             if st.midi.ring.is_none() {
                 st.restore_midi();
             }
+            st.end_show();
             st.finish_idle_overlay();
             let display_playing = st.midi.display.as_ref().is_some_and(|d| d.pending());
             let paths: Vec<PathBuf> = st.chans.iter()
@@ -3611,6 +3723,10 @@ impl Inner {
                     write(&c.path, v);
                 }
                 c.last = -1;
+            }
+            if st.midi.show.is_some() {
+                // Анимация доиграет поверх часов, и минуту придётся вернуть ещё раз.
+                st.remember_firmware_minute();
             }
             st.restore_triggers();
             st.paint_backlight();
@@ -4988,6 +5104,51 @@ mod tests {
         assert!(!leds.inner.st.lock().unwrap().firmware_music);
         leds.flash_volume_step(5.0, 1);
         assert!(leds.inner.st.lock().unwrap().vol_flash.is_some());
+    }
+
+    /// Часы ведёт Алиса: анимация закрывает её цифры и возвращает их, даже если посреди неё начался разговор.
+    #[cfg(unix)]
+    #[test]
+    fn mini2_shows_a_clip_and_returns_alice_digits() {
+        let dir = std::env::temp_dir().join(format!("mini2-show-{}", crate::settings::rand_hex(6)));
+        // На часах 11:11: горят b и c всех цифр и двоеточие.
+        let names: Vec<String> = (1..=4).flat_map(|d| ["a", "b", "c", "g"].map(|s| format!("{s}{d}")))
+            .chain(["plus1", "plus2", "minus", "degree"].map(String::from)).collect();
+        let time = |seg: &str| if seg.starts_with(['b', 'c']) || seg.starts_with("plus") { 111 } else { 0 };
+        let clock: Vec<Chan> = names.iter().map(|seg| {
+            let folder = dir.join(format!("mini2:white:clock-{seg}"));
+            std::fs::create_dir_all(&folder).unwrap();
+            let path = folder.join("brightness");
+            std::fs::write(&path, time(seg).to_string()).unwrap();
+            Chan { path, color: seg.clone(), color_idx: 3, max: 255, group: 0, last: -1, trig: String::new() }
+        }).collect();
+        let value = |seg: &str| read_int(&dir.join(format!("mini2:white:clock-{seg}/brightness")));
+        let alice = || names.iter().all(|seg| value(seg) == time(seg));
+        let mut st = state_with_clock(clock);
+        st.auto_dim = false;
+
+        let show = crate::led_mini2::Show::temperature(-1);
+        st.start_show(show.clone());
+        st.frame();
+        assert!(value("minus") > 0 && value("degree") > 0 && value("b4") > 0);
+        assert_eq!((value("b1"), value("plus1")), (0, 0), "время закрыто");
+        assert!(st.draw_show(Instant::now() + Duration::from_secs(7)).is_none());
+        assert!(alice(), "цифры Алисы вернулись");
+
+        // Разговор начался, пока на часах температура: запоминаем время, а не её.
+        st.start_show(show.clone());
+        st.frame();
+        let inner = Inner { st: Mutex::new(st), wake: Condvar::new(), source: Box::new(crate::settings::default_led) };
+        inner.set_inner(Mode::Listening, false);
+        assert!(inner.st.lock().unwrap().midi.show.is_none());
+        // В ответе — снова температура, и разговор кончился раньше неё.
+        inner.st.lock().unwrap().start_show(show);
+        inner.set_inner(Mode::Off, false);
+        inner.st.lock().unwrap().frame();
+        assert!(value("minus") > 0 && value("b1") == 0);
+        inner.st.lock().unwrap().end_show();
+        assert!(alice());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     // Мини 2 узнаётся по имени «mini2:white:…», а двоеточие в имени папки Windows не разрешает.

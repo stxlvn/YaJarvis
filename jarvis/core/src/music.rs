@@ -1434,6 +1434,7 @@ impl Music {
             }
         }
         let swipe = matches!(op, "next" | "prev" | "related" | "queue_play");
+        let removed_like = op == "like" && args["liked"] == false;
         if swipe { crate::led::transport_event(op); }
         let mut cancel = self.cancel.subscribe();
         let (timeout, cancellable) = call_timeout_secs(op);
@@ -1503,7 +1504,7 @@ impl Music {
         if let Some(err) = err {
             return Err(err);
         }
-        if !swipe { crate::led::transport_event(op); }
+        if !swipe && !removed_like { crate::led::transport_event(op); }
         let val = out.get("value").cloned().unwrap_or(Value::Null);
         let should_record = switch_active
             || matches!(op, "next" | "related" | "prev");
