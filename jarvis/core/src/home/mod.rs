@@ -265,7 +265,9 @@ impl Home {
             loop {
                 std::thread::sleep(Duration::from_secs(5));
                 let Some(h) = w.upgrade() else { return };
-                let due = h.dirty.lock().unwrap().is_some_and(|t| t.elapsed() > Duration::from_secs(20));
+                // Розетка присылает мощность каждые несколько секунд, а запись изнашивает флеш-память.
+                // Имена, пары и настройки сохраняются сразу, здесь только последние показания.
+                let due = h.dirty.lock().unwrap().is_some_and(|t| t.elapsed() > Duration::from_secs(600));
                 if due {
                     h.save_devices();
                 }
@@ -507,7 +509,9 @@ impl Home {
                 }
             }
         }
-        self.mark_dirty();
+        if !changed.is_empty() {
+            self.mark_dirty();
+        }
         for (property, value) in changed {
             self.signal(Signal::Changed { device: id.to_string(), property, value });
         }
