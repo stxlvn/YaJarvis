@@ -964,7 +964,7 @@ pub struct Settings {
     pub no_stats: bool,
     pub auto_once: i64,
 
-    #[serde(default)]
+    #[serde(default, deserialize_with = "by_tree")]
     pub panel: PanelSettings,
 
     /// Поля модулей и будущих версий: ядро их не трогает, но и не теряет.
@@ -1756,6 +1756,17 @@ fn add_gemini4(p: &mut Profile) {
     if gemini {
         p.live_model = V4.into();
     }
+}
+
+/// Тип из файла через общее дерево JSON. Напрямую serde собирает разбор каждого типа отдельно для файла,
+/// тела запроса и `Value`, а так на всё хватает одной копии: ядро меньше на десятки килобайт.
+pub(crate) fn read_tree<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    serde_json::from_slice::<Value>(bytes).ok().and_then(|v| serde_json::from_value(v).ok())
+}
+
+/// То же для поля: `#[serde(deserialize_with = "by_tree")]`.
+pub(crate) fn by_tree<'de, D: serde::Deserializer<'de>, T: serde::de::DeserializeOwned>(d: D) -> Result<T, D::Error> {
+    serde_json::from_value(Value::deserialize(d)?).map_err(serde::de::Error::custom)
 }
 
 /// Записать файл атомарно: временный файл рядом, потом rename.

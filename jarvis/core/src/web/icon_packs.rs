@@ -2,10 +2,9 @@
 //!
 //! Картинки попадают прямо в разметку панели, поэтому файл пользователя не вставляем как есть:
 //! из SVG собираем новую разметку, где есть только простые фигуры и проверенные значения.
-use super::{App, bad, panel::{self, slugify_id, valid_id}, reply};
-use crate::settings::{MenuGroup, PanelMenuSettings, write_atomic};
+use super::{App, Tree, bad, panel::{self, slugify_id, valid_id}, reply};
+use crate::settings::{MenuGroup, PanelMenuSettings, read_tree, write_atomic};
 use axum::{
-    Json,
     extract::{Path, State},
     http::StatusCode,
     response::Response,
@@ -48,7 +47,7 @@ fn pack_path(data_dir: &FsPath, id: &str) -> Option<PathBuf> {
 
 fn read_pack(data_dir: &FsPath, id: &str) -> Option<IconPack> {
     let bytes = fs::read(pack_path(data_dir, id)?).ok()?;
-    let mut pack: IconPack = serde_json::from_slice(&bytes).ok()?;
+    let mut pack: IconPack = read_tree(&bytes)?;
     pack.id = id.to_string();
     Some(pack)
 }
@@ -554,7 +553,7 @@ fn activate(app: &App, id: &str) -> u64 {
     rev
 }
 
-pub async fn pack_import(State(app): State<App>, Json(req): Json<ImportReq>) -> Response {
+pub async fn pack_import(State(app): State<App>, Tree(req): Tree<ImportReq>) -> Response {
     let (pack, skipped) = match build_pack(&req) {
         Ok(v) => v,
         Err(e) => return bad(e),
@@ -574,7 +573,7 @@ pub struct ActivateReq {
 }
 
 /// `id` набора, `standard` — всегда стандартные, пусто — как в теме.
-pub async fn pack_activate(State(app): State<App>, Json(req): Json<ActivateReq>) -> Response {
+pub async fn pack_activate(State(app): State<App>, Tree(req): Tree<ActivateReq>) -> Response {
     if !matches!(req.id.as_str(), "" | STANDARD) && read_pack(&app.data_dir, &req.id).is_none() {
         return bad("Набор иконок не найден");
     }
@@ -619,7 +618,7 @@ fn clean_menu(menu: PanelMenuSettings) -> Result<PanelMenuSettings, String> {
     Ok(PanelMenuSettings { groups, hidden })
 }
 
-pub async fn menu_put(State(app): State<App>, Json(menu): Json<PanelMenuSettings>) -> Response {
+pub async fn menu_put(State(app): State<App>, Tree(menu): Tree<PanelMenuSettings>) -> Response {
     let menu = match clean_menu(menu) {
         Ok(m) => m,
         Err(e) => return bad(e),

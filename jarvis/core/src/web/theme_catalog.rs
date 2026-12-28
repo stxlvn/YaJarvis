@@ -1,8 +1,7 @@
 //! Онлайн-каталог тем: официальный индекс (`themes/index.json`) и репозитории сообщества GitHub с темой `yajarvis-theme`.
-use super::{App, bad, panel, reply};
+use super::{App, Tree, bad, panel, reply};
 use crate::plugins::catalog::{github_api, github_web, valid_repo};
 use axum::{
-    Json,
     extract::{Query, State},
     http::StatusCode,
     response::Response,
@@ -261,7 +260,7 @@ fn default_activate() -> bool {
     true
 }
 
-pub async fn catalog_install(State(app): State<App>, Json(req): Json<InstallThemeReq>) -> Response {
+pub async fn catalog_install(State(app): State<App>, Tree(req): Tree<InstallThemeReq>) -> Response {
     // 1) Официальная тема из индекса (может содержать inline vars или repo)
     if req.official || (req.repo.is_empty() && !req.id.is_empty()) {
         let items = {

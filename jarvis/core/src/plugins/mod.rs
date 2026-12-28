@@ -388,7 +388,7 @@ pub struct Manifest {
     pub settings: Vec<Setting>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<card::CardAction>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::settings::by_tree")]
     pub widgets: Vec<widget::WidgetSpec>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub min_core: String,

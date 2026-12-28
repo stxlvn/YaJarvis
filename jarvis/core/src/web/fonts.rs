@@ -1,9 +1,8 @@
 //! Шрифт панели: свой файл хранится на колонке, шрифт Google Fonts — только по названию,
 //! сам файл браузер берёт у Google.
-use super::{App, bad, panel::{self, slugify_id, valid_id}, reply};
-use crate::settings::{rand_hex, write_atomic};
+use super::{App, Tree, bad, panel::{self, slugify_id, valid_id}, reply};
+use crate::settings::{rand_hex, read_tree, write_atomic};
 use axum::{
-    Json,
     body::Body,
     extract::{Path, State},
     http::{StatusCode, header},
@@ -50,7 +49,7 @@ fn read(data_dir: &FsPath, id: &str) -> Option<Font> {
     if !valid_id(id) {
         return None;
     }
-    let mut font: Font = serde_json::from_slice(&fs::read(root(data_dir).join(id).join("font.json")).ok()?).ok()?;
+    let mut font: Font = read_tree(&fs::read(root(data_dir).join(id).join("font.json")).ok()?)?;
     font.id = id.to_string();
     font.faces.retain(|f| valid_file(&f.file) && valid_weight(&f.weight));
     Some(font)
@@ -257,7 +256,7 @@ pub async fn fonts_list(State(app): State<App>) -> Response {
     reply(StatusCode::OK, json!({ "active": choice, "theme": { "name": name, "font": font }, "fonts": fonts }))
 }
 
-pub async fn font_add(State(app): State<App>, Json(req): Json<NewFont>) -> Response {
+pub async fn font_add(State(app): State<App>, Tree(req): Tree<NewFont>) -> Response {
     match save(&app.data_dir, &req, "") {
         Ok(font) => {
             let revision = choose(&app, &format!("{OWN}{}", font.id));
@@ -273,7 +272,7 @@ pub struct ChooseReq {
     font: String,
 }
 
-pub async fn font_choose(State(app): State<App>, Json(req): Json<ChooseReq>) -> Response {
+pub async fn font_choose(State(app): State<App>, Tree(req): Tree<ChooseReq>) -> Response {
     if req.font != STANDARD && !valid(&app.data_dir, &req.font) {
         return bad("Шрифт не найден");
     }
