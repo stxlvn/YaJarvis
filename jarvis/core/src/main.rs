@@ -556,6 +556,7 @@ async fn run(f: Flags, store: settings::Store) {
         let host = host.clone();
         tokio::spawn(async move {
             let _ = tokio::signal::ctrl_c().await;
+            home::save_now();
             host.stop_all().await;
             led::release_for_exit();
             std::process::exit(0);
@@ -568,6 +569,7 @@ async fn run(f: Flags, store: settings::Store) {
             if let Ok(mut s) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
                 s.recv().await;
                 log::info!("завершаюсь: останавливаю плагины");
+                home::save_now();
                 host.stop_all().await;
                 led::release_for_exit();
                 std::process::exit(0);
