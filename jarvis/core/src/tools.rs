@@ -488,6 +488,11 @@ impl Tools {
         self.store.with(|s| s.home_connected(ch)) && self.host.provider(cap).is_ok()
     }
 
+    /// Подключён хотя бы один умный дом: команду есть кому выполнить.
+    pub(crate) fn home_ready(&self) -> bool {
+        ["homeassistant", "smartlife", "xiaomi"].into_iter().any(|ch| self.ready(ch) && self.use_ch(ch)) || self.use_ch("yandex")
+    }
+
     fn room(&self) -> String {
         self.store.with(|s| s.speaker_room.trim().to_string())
     }
@@ -549,7 +554,8 @@ impl Tools {
         if !self.ready("homeassistant") || !self.use_ch("homeassistant") {
             return None;
         }
-        let v = self.vendor("homeassistant", "fast", text.into(), Duration::from_secs(6)).await.ok()?;
+        let v = self.vendor("homeassistant", "fast", text.into(), Duration::from_secs(6)).await
+            .inspect_err(|e| log::warn!("Home Assistant: быстрая команда не выполнена: {e}")).ok()?;
         parse_fast_reply("Home Assistant", &v)
     }
 
@@ -1038,12 +1044,29 @@ impl Tools {
         if self.session_ctx.lock().unwrap().as_ref().is_some_and(|c| crate::multiroom::house::matches(&(c.user_turn)().text)){
             return "Команду для другой колонки обрабатывает Джарвис. Ничего не выполняй повторно.".into()
         }
-        if name.ends_with("telegram_send") && crate::multiroom::house::linked()
-            && self.session_ctx.lock().unwrap().as_ref().is_some_and(|c|{
-                let turn=(c.user_turn)();
-                !turn.user_finalized || !crate::multiroom::house::explicit_messenger(&turn.text)
-            }) {
-            return "Для отправки в Telegram нужно прямо назвать Telegram. Сообщение не отправлено.".into();
+        if name.ends_with("telegram_send") && crate::multiroom::house::linked() {
+            let ctx = self.session_ctx.lock().unwrap().clone();
+            if let Some(c) = ctx {
+                let mut turn = (c.user_turn)();
+                for _ in 0..32 {
+                    let settled = !turn.text.is_empty()
+                        && (turn.user_finalized
+                            || turn.turn_complete
+                            || turn.since_last_user_chunk >= Duration::from_millis(750));
+                    if settled {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    turn = (c.user_turn)();
+                }
+                let settled = turn.user_finalized
+                    || turn.turn_complete
+                    || (!turn.text.is_empty()
+                        && turn.since_last_user_chunk >= Duration::from_millis(750));
+                if !settled || !crate::multiroom::house::explicit_messenger(&turn.text) {
+                    return "Для отправки в Telegram нужно прямо назвать Telegram. Сообщение не отправлено.".into();
+                }
+            }
         }
         let a: Value = serde_json::from_str(args).unwrap_or(Value::Null);
         if name == "get_battery_status" && crate::hardware::has_battery() {
@@ -2264,6 +2287,30 @@ mod tests {
         let r9 = tools.call("end_conversation", "{}").await;
         assert!(!r9.starts_with("Отказ:"), "{r9}");
         assert!(stop_fired.load(Ordering::SeqCst));
+
+        // 10. Explicit "стоп" / "Stop. Stop." with turn_complete=true approved with 0 extra Layer-2 calls.
+        for (turn_id, phrase) in [(13, "Lisa. Stop. Stop."), (14, "случайно позвал, стоп")] {
+            stop_requested.store(false, Ordering::SeqCst);
+            stop_fired.store(false, Ordering::SeqCst);
+            let mut snap = mk_snap(turn_id, phrase);
+            snap.turn_complete = true;
+            *snap_state.lock().unwrap() = snap;
+            let res = tools.call("end_conversation", "{}").await;
+            assert!(res.contains("остановлен"), "{phrase}: {res}");
+            assert!(stop_requested.load(Ordering::SeqCst), "{phrase}");
+            assert!(stop_fired.load(Ordering::SeqCst), "{phrase}");
+            assert_eq!(verifier_calls.load(Ordering::SeqCst), 4, "{phrase}");
+        }
+
+        // Non-stop phrase with turn_complete=true stays rejected.
+        stop_requested.store(false, Ordering::SeqCst);
+        stop_fired.store(false, Ordering::SeqCst);
+        let mut non_stop = mk_snap(15, "ну ладно давай");
+        non_stop.turn_complete = true;
+        *snap_state.lock().unwrap() = non_stop;
+        let r10 = tools.call("end_conversation", "{}").await;
+        assert!(r10.starts_with("Отказ:"), "{r10}");
+        assert!(!stop_fired.load(Ordering::SeqCst));
 
         let _ = std::fs::remove_dir_all(dir);
     }

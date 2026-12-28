@@ -17,6 +17,63 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Режим экрана часов во время воспроизведения (глобальный или запрошенный плагином).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PluginDisplayMode {
+    #[default]
+    Bars,
+    Title,
+    Eyes,
+    /// Прошло от начала трека или главы (`ММ:СС`, от часа — `Ч:ММ`).
+    Elapsed,
+    /// Осталось до конца трека или главы (`ММ:СС`, от часа — `Ч:ММ`).
+    Remaining,
+    /// Прошло с начала книги (если переданы `total_pos`/`total_dur`, иначе как `Elapsed`).
+    TotalElapsed,
+    /// Осталось до конца книги (если переданы `total_pos`/`total_dur`, иначе как `Remaining`).
+    TotalRemaining,
+    /// Показать обычные часы.
+    Off,
+}
+
+impl PluginDisplayMode {
+    pub fn is_progress(self) -> bool {
+        matches!(self, Self::Elapsed | Self::Remaining | Self::TotalElapsed | Self::TotalRemaining)
+    }
+}
+
+impl From<crate::settings::MusicDisplayStyle> for PluginDisplayMode {
+    fn from(style: crate::settings::MusicDisplayStyle) -> Self {
+        match style {
+            crate::settings::MusicDisplayStyle::Bars => Self::Bars,
+            crate::settings::MusicDisplayStyle::Title => Self::Title,
+            crate::settings::MusicDisplayStyle::Eyes => Self::Eyes,
+            crate::settings::MusicDisplayStyle::Elapsed => Self::Elapsed,
+            crate::settings::MusicDisplayStyle::Remaining => Self::Remaining,
+            crate::settings::MusicDisplayStyle::Off => Self::Off,
+        }
+    }
+}
+
+/// Пожелание музыкального плагина, что показывать на экране часов во время его воспроизведения.
+/// Если не задано (`None`), используется общая настройка колонки (`led.music_display`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RemoteDisplay {
+    /// Переопределение режима экрана (`elapsed`, `remaining`, `total_elapsed`, `total_remaining`,
+    /// `bars`, `eyes`, `title`, `off`). `None` — использовать настройку колонки.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<PluginDisplayMode>,
+    /// Чередовать время с номером главы (`chapter` / `chapters`), если они переданы.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chapter: Option<bool>,
+    /// Произвольный короткий текст (напр. `"104.7"`, `"CH 5"`, `"2-16"` или бегущая строка),
+    /// который плагин хочет вывести на экран часов вместо времени/эквалайзера.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+}
+
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Remote {
@@ -43,10 +100,12 @@ pub struct Remote {
     pub chapter: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chapters: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub display: Option<RemoteDisplay>,
     pub status: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct PlaybackProgress {
     pub pos: f64,
     pub dur: f64,
@@ -54,6 +113,9 @@ pub struct PlaybackProgress {
     pub total_dur: Option<f64>,
     pub chapter: Option<u32>,
     pub chapters: Option<u32>,
+    pub style_override: Option<PluginDisplayMode>,
+    pub show_chapter: Option<bool>,
+    pub text: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -92,6 +154,8 @@ fn snapshot_cover(snapshot: &Value, id: &str) -> Option<String> {
 }
 
 const LOCAL_RESUME_WINDOW: Duration = Duration::from_secs(300);
+/// Сколько секунд верим времени трека без вестей от плагина.
+const PROGRESS_STALE: f64 = 20.0;
 const RECENT_HISTORY_FILE: &str = "music-history.json";
 const RECENT_HISTORY_MAX: usize = 60;
 const UNIFIED_HISTORY_MAX: usize = 50;
@@ -539,14 +603,23 @@ impl Music {
         }
     }
 
+    pub(crate) fn playing_display(&self) -> Option<RemoteDisplay> {
+        let state = self.state.lock().unwrap();
+        if state.playing {
+            return state.display.clone();
+        }
+        None
+    }
+
     pub(crate) fn playing_progress(&self) -> Option<PlaybackProgress> {
         let state = self.state.lock().unwrap();
         if state.playing {
-            let dt = self
-                .remote_at
-                .lock()
-                .unwrap()
-                .map_or(0.0, |at| at.elapsed().as_secs_f64().min(5.0));
+            let age = self.remote_at.lock().unwrap().map_or(0.0, |at| at.elapsed().as_secs_f64());
+            // Играющий плагин сообщает о себе каждую секунду. Замолчал — время трека на дисплее уже неправда.
+            if age > PROGRESS_STALE {
+                return None;
+            }
+            let dt = age.min(5.0);
             let cur_dur = state
                 .cur
                 .as_object()
@@ -579,6 +652,7 @@ impl Music {
                     let raw = p + dt;
                     total_dur.map_or(raw, |td| raw.min(td))
                 });
+            let display = state.display.as_ref();
             return Some(PlaybackProgress {
                 pos,
                 dur,
@@ -586,19 +660,23 @@ impl Music {
                 total_dur,
                 chapter: state.chapter.filter(|&c| c > 0),
                 chapters: state.chapters.filter(|&c| c > 0),
+                style_override: display.and_then(|d| d.mode),
+                show_chapter: display.and_then(|d| d.chapter),
+                text: display
+                    .and_then(|d| d.text.as_deref())
+                    .map(str::trim)
+                    .filter(|t| !t.is_empty())
+                    .map(str::to_owned),
             });
         }
         drop(state);
         let alice = self.alice.lock().unwrap();
         if alice.playing() {
-            let (pos, dur) = alice.progress();
+            let (pos, dur) = alice.progress()?;
             return Some(PlaybackProgress {
                 pos,
                 dur,
-                total_pos: None,
-                total_dur: None,
-                chapter: None,
-                chapters: None,
+                ..Default::default()
             });
         }
         None
@@ -1988,7 +2066,10 @@ impl Music {
         }
         let (op, args, answer) = command?;
         if op == "status" {
-            return Some(self.state().status);
+            return Some(now_playing(&self.state()));
+        }
+        if op == "upcoming" {
+            return Some(self.upcoming(host).await);
         }
         if op == "upcoming" {
             return Some(self.upcoming(host).await);
@@ -3362,6 +3443,28 @@ fn track_id(v: &Value) -> String {
     String::new()
 }
 
+/// Что сейчас играет, словами для модели: в статусе плагина обычно одно название,
+/// и на «кто поёт?» отвечать было нечем (#338).
+fn now_playing(state: &Remote) -> String {
+    let Some(cur) = state.cur.as_object() else { return state.status.clone() };
+    let title = str_field(cur, &["Title", "title"]);
+    let author = str_field(cur, &["Author", "author"]);
+    let album = str_field(cur, &["Album", "album"]);
+    if title.is_empty() || !state.status.contains(title) || author.is_empty() || state.status.contains(author) {
+        return state.status.clone();
+    }
+    with_artist(state.status.trim_end_matches('.'), author, album)
+}
+
+pub(crate) fn with_artist(playing: &str, author: &str, album: &str) -> String {
+    let album = album.trim_matches(|c| matches!(c, '«' | '»' | '"' | ' '));
+    match (author.is_empty(), album.is_empty()) {
+        (true, _) => format!("{playing}."),
+        (_, true) => format!("{playing}, исполнитель {author}."),
+        _ => format!("{playing}, исполнитель {author}, альбом «{album}»."),
+    }
+}
+
 fn track_title(v: &Value) -> String {
     v.as_object()
         .map(|obj| str_field(obj, &["Title", "title"]).to_owned())
@@ -3568,6 +3671,41 @@ fn merge_histories(
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn now_playing_names_the_artist_and_album() {
+        use super::*;
+        let dir = std::env::temp_dir().join(format!("jarvis-now-playing-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let host = Host::new(dir.clone(), crate::plugins::Hooks::default());
+        let ask = |state: Value| {
+            let m = Music::default();
+            m.event_from("yandex-music", "music.state", state);
+            let host = host.clone();
+            async move { m.control(&host, "что играет").await.unwrap() }
+        };
+        let song = |status: &str, cur: Value| json!({"active": true, "playing": true, "status": status, "cur": cur});
+        // #338: плагин пишет в статус только название, на «кто поёт?» модель отвечать нечем.
+        let queen = json!({"ID": "1", "Title": "I Want To Break Free", "Author": "Queen", "Album": "«Богемская рапсодия»"});
+        assert_eq!(
+            ask(song("Играет «I Want To Break Free»", queen.clone())).await,
+            "Играет «I Want To Break Free», исполнитель Queen, альбом «Богемская рапсодия»."
+        );
+        assert_eq!(
+            ask(song("На паузе «I Want To Break Free»", queen.clone())).await,
+            "На паузе «I Want To Break Free», исполнитель Queen, альбом «Богемская рапсодия»."
+        );
+        // Плагин уже назвал исполнителя сам, или статус не про эту песню: не повторяем и не добавляем.
+        assert_eq!(ask(song("Играет Queen: I Want To Break Free", queen.clone())).await, "Играет Queen: I Want To Break Free");
+        assert_eq!(ask(song("Загружаю", queen)).await, "Загружаю");
+        // Исполнителя или альбома нет: лишних слов нет.
+        assert_eq!(ask(song("Играет «Шум дождя»", json!({"ID": "2", "Title": "Шум дождя"}))).await, "Играет «Шум дождя»");
+        assert_eq!(
+            ask(song("Играет «Кукла»", json!({"ID": "3", "Title": "Кукла", "Author": "Кино", "Album": ""}))).await,
+            "Играет «Кукла», исполнитель Кино."
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn delayed_stop_is_not_run_at_once() {
         for phrase in [
@@ -4133,50 +4271,6 @@ mod tests {
     }
 
     #[test]
-    fn asking_about_the_queue_is_not_a_track_change() {
-        for text in ["Что в очереди?", "Джарвис, что играет дальше?", "Какой следующий трек", "покажи очередь"] {
-            assert_eq!(command(text).unwrap().0, "upcoming", "{text}");
-        }
-        assert_eq!(command("что играет").unwrap().0, "status");
-        assert_ne!(command("следующий трек").unwrap().0, "upcoming");
-        // Обычный разговор под музыку очередью не считаем.
-        assert!(command("что дальше").is_none() && command("что будет дальше в этой истории").is_none());
-    }
-
-    #[cfg(feature = "lua")]
-    #[tokio::test]
-    async fn queue_is_read_out_even_if_the_plugin_loads_it_late() {
-        let dir = std::env::temp_dir().join(format!("jarvis-queue-{}", crate::settings::rand_hex(6)));
-        let pdir = dir.join("plugins/spotify");
-        std::fs::create_dir_all(&pdir).unwrap();
-        std::fs::write(pdir.join("plugin.json"), json!({"id":"spotify","name":"Spotify","version":"0.1.0","kind":"lua",
-            "category":"media","main":"main.lua","provides":["music"]}).to_string()).unwrap();
-        std::fs::write(pdir.join("main.lua"), r#"
-            local asked, full = 0, true
-            return { music = function(req)
-                if req.op == "play" then full = req.args.query == "Кино" asked = 0 end
-                if req.op ~= "snapshot" then return {state={active=true, playing=true, cur={ID="a"}}} end
-                asked = asked + 1
-                if asked < 2 or not full then return {value={next={}}} end
-                return {value={next={{Title="Спокойная ночь", Author="Kino"}, {Title=""}, {Title="Кукушка", Author="Kino"}}}}
-            end }
-        "#).unwrap();
-        std::fs::write(dir.join("plugins.json"), r#"{"spotify":{"enabled":true}}"#).unwrap();
-        let host = Host::new(dir.clone(), crate::plugins::Hooks::default());
-        host.load().await;
-        let music = Music::default();
-        assert!(music.control(&host, "что в очереди").await.is_none(), "музыка не играет");
-        music.call(&host, "play", json!({"query": "Кино"})).await.unwrap();
-        let answer = music.control(&host, "Джарвис, что в очереди?").await.unwrap();
-        assert!(answer.starts_with("Дальше: ") && answer.contains("Спокойная ночь") && answer.contains("; ") && answer.contains("Кукушка"), "{answer}");
-        assert!(music.playing());
-        music.call(&host, "play", json!({"query": "один трек"})).await.unwrap();
-        assert_eq!(music.control(&host, "что в очереди").await.unwrap(), "Дальше ничего не стоит: очередь пуста.");
-        host.stop_all().await;
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
     fn music_gain_scales_with_user_volume_and_ducking() {
         assert!((music_gain(50, false) - 0.475).abs() < 1e-6);
         assert!((music_gain(100, false) - 0.95).abs() < 1e-6);
@@ -4292,6 +4386,50 @@ mod tests {
         assert_eq!(music.state().cur["Title"], "Моя подборка");
         music.transport(&host, "stop", Value::Null).await.unwrap();
         assert_eq!(music.start_default(&host).await.unwrap_err(), "Нет доступа");
+        host.stop_all().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn asking_about_the_queue_is_not_a_track_change() {
+        for text in ["Что в очереди?", "Джарвис, что играет дальше?", "Какой следующий трек", "покажи очередь"] {
+            assert_eq!(command(text).unwrap().0, "upcoming", "{text}");
+        }
+        assert_eq!(command("что играет").unwrap().0, "status");
+        assert_ne!(command("следующий трек").unwrap().0, "upcoming");
+        // Обычный разговор под музыку очередью не считаем.
+        assert!(command("что дальше").is_none() && command("что будет дальше в этой истории").is_none());
+    }
+
+    #[cfg(feature = "lua")]
+    #[tokio::test]
+    async fn queue_is_read_out_even_if_the_plugin_loads_it_late() {
+        let dir = std::env::temp_dir().join(format!("jarvis-queue-{}", crate::settings::rand_hex(6)));
+        let pdir = dir.join("plugins/spotify");
+        std::fs::create_dir_all(&pdir).unwrap();
+        std::fs::write(pdir.join("plugin.json"), json!({"id":"spotify","name":"Spotify","version":"0.1.0","kind":"lua",
+            "category":"media","main":"main.lua","provides":["music"]}).to_string()).unwrap();
+        std::fs::write(pdir.join("main.lua"), r#"
+            local asked, full = 0, true
+            return { music = function(req)
+                if req.op == "play" then full = req.args.query == "Кино" asked = 0 end
+                if req.op ~= "snapshot" then return {state={active=true, playing=true, cur={ID="a"}}} end
+                asked = asked + 1
+                if asked < 2 or not full then return {value={next={}}} end
+                return {value={next={{Title="Спокойная ночь", Author="Kino"}, {Title=""}, {Title="Кукушка", Author="Kino"}}}}
+            end }
+        "#).unwrap();
+        std::fs::write(dir.join("plugins.json"), r#"{"spotify":{"enabled":true}}"#).unwrap();
+        let host = Host::new(dir.clone(), crate::plugins::Hooks::default());
+        host.load().await;
+        let music = Music::default();
+        assert!(music.control(&host, "что в очереди").await.is_none(), "музыка не играет");
+        music.call(&host, "play", json!({"query": "Кино"})).await.unwrap();
+        let answer = music.control(&host, "Джарвис, что в очереди?").await.unwrap();
+        assert!(answer.starts_with("Дальше: ") && answer.contains("Спокойная ночь") && answer.contains("; ") && answer.contains("Кукушка"), "{answer}");
+        assert!(music.playing());
+        music.call(&host, "play", json!({"query": "один трек"})).await.unwrap();
+        assert_eq!(music.control(&host, "что в очереди").await.unwrap(), "Дальше ничего не стоит: очередь пуста.");
         host.stop_all().await;
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -4826,6 +4964,18 @@ mod tests {
     }
 
     #[test]
+    fn stale_player_state_does_not_freeze_track_time_on_the_display() {
+        // Плагин перестал сообщать о себе: 00:23 так и висело на часах вместо времени.
+        let m = Music::default();
+        m.set_remote(Remote { playing: true, active: true, cur: json!({"ID": "t1"}), pos: 18.0, dur: Some(200.0), ..Default::default() });
+        let age = |s: u64| *m.remote_at.lock().unwrap() = Instant::now().checked_sub(Duration::from_secs(s));
+        age(12);
+        assert!(m.playing_progress().is_some());
+        age(21);
+        assert!(m.playing_progress().is_none());
+    }
+
+    #[test]
     fn playing_progress_reads_remote_book_fields_and_falls_back_to_track_duration() {
         let m = Music::default();
         assert!(m.playing_progress().is_none());
@@ -4843,7 +4993,7 @@ mod tests {
         assert_eq!(p.dur, 210.0);
         assert!(p.total_pos.is_none() && p.total_dur.is_none() && p.chapter.is_none() && p.chapters.is_none());
 
-        // Плагин аудиокниг передаёт общий прогресс и номер главы.
+        // Плагин аудиокниг передаёт общий прогресс, номер главы и своё переопределение экрана.
         m.event_from("knigavuhe", "music.state", json!({
             "playing": true,
             "active": true,
@@ -4853,7 +5003,11 @@ mod tests {
             "total_pos": 3660.0,
             "total_dur": 36000.0,
             "chapter": 2,
-            "chapters": 16
+            "chapters": 16,
+            "display": {
+                "mode": "total_remaining",
+                "chapter": false
+            }
         }));
         let b = m.playing_progress().unwrap();
         assert_eq!(b.dur, 300.0);
@@ -4861,5 +5015,8 @@ mod tests {
         assert_eq!(b.total_dur, Some(36000.0));
         assert_eq!(b.chapter, Some(2));
         assert_eq!(b.chapters, Some(16));
+        assert_eq!(b.style_override, Some(PluginDisplayMode::TotalRemaining));
+        assert_eq!(b.show_chapter, Some(false));
+        assert_eq!(m.playing_display().and_then(|d| d.mode), Some(PluginDisplayMode::TotalRemaining));
     }
 }
