@@ -184,6 +184,29 @@ pub struct BioStore {
     prints: Mutex<Vec<Voiceprint>>,
 }
 
+/// Отдать программе запись и дождаться ответа. Зависла — останавливаем: поток разговора ждёт её здесь.
+fn finish(mut child: std::process::Child, input: &[u8]) -> Option<std::process::Output> {
+    let (done, waiting) = std::sync::mpsc::channel::<()>();
+    #[cfg(unix)]
+    {
+        let pid = child.id() as libc::pid_t;
+        std::thread::Builder::new().name("bio-limit".into()).stack_size(64 * 1024).spawn(move || {
+            if waiting.recv_timeout(std::time::Duration::from_secs(8)) == Err(std::sync::mpsc::RecvTimeoutError::Timeout) {
+                log::warn!("биометрия: распознаватель голоса завис, останавливаю");
+                unsafe { libc::kill(pid, libc::SIGKILL) };
+            }
+        }).ok()?;
+    }
+    #[cfg(not(unix))]
+    drop(waiting);
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(input);
+    }
+    let out = child.wait_with_output().ok();
+    drop(done);
+    out
+}
+
 impl BioStore {
     pub fn open(data_dir: &Path) -> Self {
         let bin = data_dir.join("jarvis-bio");
@@ -317,7 +340,7 @@ impl BioStore {
         if !self.available() || pcm.len() < 8000 {
             return None;
         }
-        let mut child = Command::new(&self.bin)
+        let child = Command::new(&self.bin)
             .arg("--bio")
             .env(
                 "LD_LIBRARY_PATH",
@@ -328,13 +351,9 @@ impl BioStore {
             .stderr(Stdio::null())
             .spawn()
             .ok()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let n = (pcm.len() as u32).to_le_bytes();
-            let _ = stdin.write_all(&n);
-            let bytes: Vec<u8> = pcm.iter().flat_map(|s| s.to_le_bytes()).collect();
-            let _ = stdin.write_all(&bytes);
-        }
-        let out = child.wait_with_output().ok()?;
+        let mut input = (pcm.len() as u32).to_le_bytes().to_vec();
+        input.extend(pcm.iter().flat_map(|s| s.to_le_bytes()));
+        let out = finish(child, &input)?;
         if !out.status.success() {
             return None;
         }
@@ -349,7 +368,7 @@ impl BioStore {
         if !self.available() || vqe.len() < 3200 || vqe.len() != raw.len() {
             return None;
         }
-        let mut child = Command::new(&self.bin)
+        let child = Command::new(&self.bin)
             .arg("--ca")
             .env(
                 "LD_LIBRARY_PATH",
@@ -360,15 +379,9 @@ impl BioStore {
             .stderr(Stdio::null())
             .spawn()
             .ok()?;
-        if let Some(mut stdin) = child.stdin.take() {
-            let n = (vqe.len() as u32).to_le_bytes();
-            let _ = stdin.write_all(&n);
-            let mut bytes = Vec::with_capacity(vqe.len() * 4);
-            bytes.extend(vqe.iter().flat_map(|s| s.to_le_bytes()));
-            bytes.extend(raw.iter().flat_map(|s| s.to_le_bytes()));
-            let _ = stdin.write_all(&bytes);
-        }
-        let out = child.wait_with_output().ok()?;
+        let mut input = (vqe.len() as u32).to_le_bytes().to_vec();
+        input.extend(vqe.iter().chain(raw).flat_map(|s| s.to_le_bytes()));
+        let out = finish(child, &input)?;
         if !out.status.success() {
             return None;
         }
