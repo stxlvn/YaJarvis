@@ -1185,10 +1185,20 @@
     .hw-body > :global(.music-panel .np .np-info) { width: 100%; max-width: 100%; justify-items: start; text-align: left; }
     .hw-body > :global(.music-panel .np .np-title) { font-size: clamp(19px, 5.5cqi, 27px) !important; }
     .hw-body > :global(.music-panel .np .np-artist) { font-size: clamp(13px, 3.8cqi, 16px) !important; }
-    .hw-body > :global(.music-panel .np[data-cover="card"] .mu-top) { flex: 1; min-height: 0; container: np-top / size; }
-    .hw-body > :global(.music-panel .np[data-cover="card"] .cover) {
-      justify-self: center; width: min(100cqw, 100cqh - 72px) !important; border-radius: clamp(14px, 5cqw, 24px) !important;
+    /* Всё содержимое — одна колонка с общими краями. Она не шире, чем позволяет высота: иначе обложка стала бы полосой. */
+    .hw-body > :global(.music-panel .np[data-cover="card"] > :not(.artwork)) {
+      width: clamp(min(100%, 260px), (100cqh - 270px) * 1.36, 100%) !important; align-self: center;
     }
+    .hw-body > :global(.music-panel .np[data-cover="card"] .mu-top) { flex: 1; min-height: 0; grid-template-rows: minmax(0, 1fr) auto; gap: 10px !important; }
+    /* Промежутки между строками одинаковые на вид: у ползунков сверху и снизу есть невидимые поля */
+    .hw-body > :global(.music-panel .np[data-cover="card"]) { gap: 14px !important; padding: 16px !important; }
+    .hw-body > :global(.music-panel .np[data-cover="card"] :is(.progress, #np-vol)) { margin-block: -7px !important; }
+    .hw-body > :global(.music-panel .np[data-cover="card"] .np-form) { margin: 0 !important; }
+    .hw-body > :global(.music-panel .np[data-cover="card"] .cover) {
+      align-self: end; width: 100% !important; max-height: 100%; border-radius: clamp(14px, 5cqw, 22px) !important;
+    }
+    /* Текст чуть отступает от края: рядом со скруглённым углом обложки он иначе кажется выступающим. */
+    .hw-body > :global(.music-panel .np[data-cover="card"] .np-info) { padding-left: 5px; }
     .hw-body > :global(.music-panel .np[data-cover="full"] .mu-top) { margin-top: auto !important; }
     /* Обложка растворяется вниз: под ней её же размытая копия */
     .hw-body > :global(.music-panel .np[data-cover="full"] .cover) {
@@ -1208,6 +1218,21 @@
     .hw-body > :global(.music-panel .np[data-cover="full"]:has(img.ok) .open-player) {
       min-width: 0; height: 32px; padding: 0 8px 0 12px; border-radius: 999px; background: rgb(12 12 16 / .38); backdrop-filter: blur(10px);
     }
+  }
+  /* Музыки нет: вместо пустой плитки — мягкое свечение в цвет темы и значок в кольцах, как у колонки */
+  @container hw ((min-height: 255px) and (aspect-ratio >= 3/2)) or (min-height: 365px) {
+    .hw-body > :global(.music-panel .np .cover:not(:has(img.ok))) {
+      color: var(--acc-ink);
+      background: radial-gradient(75% 75% at 50% 50%, color-mix(in srgb, var(--acc) 24%, var(--raise)), var(--raise) 78%);
+    }
+    .hw-body > :global(.music-panel .np .cover:not(:has(img.ok)))::before {
+      content: ""; position: absolute; inset: 0; margin: auto; width: 88px; height: 88px; border-radius: 50%;
+      background: color-mix(in srgb, var(--acc) 20%, transparent);
+      box-shadow: 0 0 0 20px color-mix(in srgb, var(--acc) 9%, transparent), 0 0 0 44px color-mix(in srgb, var(--acc) 5%, transparent);
+    }
+    .hw-body > :global(.music-panel .np .cover:not(:has(img.ok)) .ic) { position: relative; width: 38px !important; height: 38px !important; stroke-width: 1.5; }
+    /* «Открыть плеер» уже есть кнопкой ниже */
+    .hw-body > :global(.music-panel .np[data-state="idle"] .open-player) { display: none !important; }
   }
   /* Широкий плеер: обложка слева на всю высоту, остальное справа */
   @container hw (min-height: 255px) and (aspect-ratio >= 3/2) {
