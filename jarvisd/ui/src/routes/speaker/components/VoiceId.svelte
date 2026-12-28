@@ -11,6 +11,7 @@
   let assistant = $state("");
   let busy = $state("");
   let result = $state(null);
+  let problem = $state("");
 
   let checkId = $derived(assistants.some((a) => a.id === assistant) ? assistant : active);
   let threshold = $derived(settings.bio_thresholds?.[checkId] ?? 81.5);
@@ -20,6 +21,7 @@
     const data = await api("GET", "/api/bio");
     people = data.voiceprints || [];
     max = data.max_samples || max;
+    problem = data.error || "";
   }
   onMount(() => { load().catch((error) => toast(error.message, true)); });
 
@@ -28,7 +30,10 @@
     busy = key;
     result = null;
     try { await action(); }
-    catch (error) { toast(error.message, true); }
+    catch (error) {
+      toast(error.message, true);
+      load().catch(() => {}); // почему голос не узнать, показываем и после того, как подсказка исчезнет
+    }
     finally { busy = ""; }
   }
 
@@ -65,6 +70,9 @@
   }
 </script>
 
+{#if problem}
+  <div class="f"><span>Голос не узнать</span><small class="err">{problem}</small></div>
+{/if}
 {#each people as person (person.id)}
   {@const linked = assistants.some((a) => a.id === person.profile_id)}
   <div class="f">
