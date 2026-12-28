@@ -2813,7 +2813,11 @@ impl Engine {
         let active_talk = talking || self.player.playing() || self.saying.load(Ordering::Relaxed);
         let timer_ringing = self.timers.is_ringing();
         let music_playing = self.music_playing();
-        if !spot_stop_accepted(phrase, conf, active_talk, timer_ringing, music_playing) {
+        // Микрофон для модели закрыт до конца ответа: кроме распознавателя, «стоп» никто не услышит.
+        let only_ear = talking && self.st.lock().unwrap().live.as_ref().is_some_and(|live| live.dialog().followups_blocked());
+        if !(only_ear && phrase == "стоп" && conf.is_some_and(|c| c >= STOP_ONLY_EAR))
+            && !spot_stop_accepted(phrase, conf, active_talk, timer_ringing, music_playing)
+        {
             if let Some(c) = conf {
                 log::info!(
                     "команды: пропустил «{phrase}» с низкой уверенностью ({c:.2}; разговор={active_talk}, таймер={timer_ringing}, музыка={music_playing})"
@@ -7042,6 +7046,9 @@ fn cmd_spot_input<'a>(
     std::borrow::Cow::Borrowed(raw)
 }
 
+/// «Стоп» через комнату распознаватель слышит с уверенностью 0,32–0,36 (Мини 2, 28.12).
+const STOP_ONLY_EAR: f32 = 0.30;
+
 fn spot_stop_accepted(
     phrase: &str,
     conf: Option<f32>,
@@ -9373,6 +9380,31 @@ end}"#).unwrap();
         assert_eq!(alice.as_ref(), expected.as_slice());
         // Timers / saying / idle use raw unchanged even on standalone VQE.
         assert_eq!(super::cmd_spot_input(&raw, &clean, false, 12, false, true).as_ref(), &raw);
+    }
+
+    /// Модель слышит «стоп» сама, пока микрофон для неё открыт. Закрыт — верим и тихому «стоп» распознавателя.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn quiet_stop_ends_the_answer_when_the_model_cannot_hear() {
+        let dir = std::env::temp_dir().join(format!("jarvis-stop-{}", crate::settings::rand_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        use crate::session::Session;
+        let engine = test_engine_with_player(&dir, &dir);
+        let spy = SpySession::new(std::time::Instant::now());
+        {
+            let mut st = engine.st.lock().unwrap();
+            st.live = Some(spy.clone());
+            st.busy = true;
+        }
+        let stopped = || { let st = engine.st.lock().unwrap(); st.aborted || st.live.is_none() || spy.dialog().stop_requested() };
+        assert!(engine.talking());
+        engine.on_command("стоп", Some(0.32));
+        assert!(!stopped());
+        spy.dialog().block_followups();
+        engine.on_command("стоп", Some(0.2));
+        assert!(!stopped());
+        engine.on_command("стоп", Some(0.32));
+        assert!(stopped());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
