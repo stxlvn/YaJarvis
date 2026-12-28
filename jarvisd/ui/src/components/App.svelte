@@ -149,18 +149,32 @@
     return polling ??= pollOnce().finally(() => { polling = null; });
   }
 
+  // Колонка пропала посреди ответа: без предела браузер ждал бы его минутами, и опрос стоял бы.
+  async function within(ms, signal, work) {
+    const limit = new AbortController();
+    const stop = () => limit.abort(signal.reason);
+    const timer = setTimeout(() => limit.abort(new DOMException("Колонка не отвечает", "TimeoutError")), ms);
+    signal.addEventListener("abort", stop);
+    try {
+      return await work(limit.signal);
+    } finally {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", stop);
+    }
+  }
+
   async function pollOnce() {
     if (!session) return;
     const { signal } = session;
     const view = navigation;
     try {
-      await readJournal(signal);
+      await within(8000, signal, readJournal);
       if (signal.aborted) return;
     } catch (error) {
       if (signal.aborted) return;
       lost = true;
       // Один сорвавшийся опрос — ещё не повод пугать: показываем после двух подряд.
-      if (error.offline && ++misses >= 2) offline = true;
+      if ((error.offline || error.name === "TimeoutError") && ++misses >= 2) offline = true;
       return;
     }
     misses = 0;
@@ -177,7 +191,7 @@
     if (view === navigation) void pageRefresh?.();
     void musicData();
     clearTimeout(fastPoll);
-    if (S.speaker.talking && navigation.nav === "home") fastPoll = setTimeout(poll, 500);
+    if (S.speaker.talking && navigation.nav === "home" && !document.hidden) fastPoll = setTimeout(poll, 500);
   }
 </script>
 
