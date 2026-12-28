@@ -1963,6 +1963,9 @@ mod tests {
         for n in ["get_battery_status", "home_assistant", "xiaomi_home", "smart_life", "alice_command", "smart_home", "recall_conversation", "edit_memory", "review_current_wake", "not_for_me", "end_conversation", "schedule", "bluetooth", "show_mood", "set_lamp", "delayed_action"] {
             assert_eq!(super::def(n)["name"], n, "{n}");
         }
+        // Вопрос о громкости не должен её менять (#417): у чтения нет параметров, у установки уровень обязателен.
+        assert_eq!(super::def("get_speaker_volume")["parameters"]["properties"], json!({}));
+        assert_eq!(super::def("set_speaker_volume")["parameters"]["required"], json!(["level"]));
     }
 
     #[test]

@@ -1414,7 +1414,7 @@ impl Music {
         if bump_seq {
             self.bump_transport_seq();
         }
-        if op != "stop" {
+        if switch_active || matches!(op, "resume" | "next" | "prev" | "related" | "queue_play") {
             self.left.lock().unwrap().take_if(|(id, _)| *id == target.id);
         }
         if op == "resume" {
