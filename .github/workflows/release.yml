@@ -48,14 +48,11 @@ jobs:
           - runner: ubuntu-24.04-arm
             asset: linux-arm64
             bin: jarvis-setup
+          # Свободных Mac у GitHub мало, поэтому оба установщика собирает одна машина: Xcode умеет и под Intel, и под Apple Silicon.
           - runner: macos-15-intel
-            asset: darwin-amd64
+            asset: darwin
             bin: jarvis-setup
-          # Mac на Apple Silicon у GitHub часто заняты, а Xcode на Mac с Intel собирает и под них.
-          - runner: macos-15-intel
-            asset: darwin-arm64
-            bin: jarvis-setup
-            target: aarch64-apple-darwin
+            targets: amd64=x86_64-apple-darwin arm64=aarch64-apple-darwin
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -66,8 +63,8 @@ jobs:
       - run: npm ci
       - run: npm run build:installer
       - run: rustup update stable
-      - if: matrix.target
-        run: rustup target add ${{ matrix.target }}
+      - if: matrix.targets
+        run: rustup target add x86_64-apple-darwin aarch64-apple-darwin
       - if: matrix.runner == 'ubuntu-latest'
         run: cargo test --locked -p jarvis-setup
         working-directory: jarvis
@@ -75,10 +72,14 @@ jobs:
         run: |
           export JARVIS_VERSION="${GITHUB_REF_NAME#v}" JARVIS_REPO="$GITHUB_REPOSITORY"
           cd jarvis
-          target="${{ matrix.target }}"
-          cargo build --locked --release -p jarvis-setup ${target:+--target "$target"}
           mkdir -p ../build/setup
-          cp "target/${target:+$target/}release/${{ matrix.bin }}" "../build/setup/JarvisSetup-${{ matrix.asset }}"
+          build() {
+            cargo build --locked --release -p jarvis-setup ${2:+--target "$2"}
+            cp "target/${2:+$2/}release/${{ matrix.bin }}" "../build/setup/JarvisSetup-$1"
+          }
+          targets="${{ matrix.targets }}"
+          if [ -z "$targets" ]; then build "${{ matrix.asset }}"; fi
+          for target in $targets; do build "${{ matrix.asset }}-${target%%=*}" "${target#*=}"; done
       - uses: actions/upload-artifact@v4
         with:
           name: setup-${{ matrix.asset }}
@@ -86,6 +87,8 @@ jobs:
           if-no-files-found: error
   publish:
     needs: [station, setup]
+    # Свободный Mac так и не нашёлся — выпускаем без его установщиков. Остальные обязательны, это проверяет шаг ниже.
+    if: ${{ always() && needs.station.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -96,6 +99,8 @@ jobs:
         with:
           path: build/release
           merge-multiple: true
+      - name: Require installers
+        run: for name in windows-amd64.exe linux-amd64 linux-arm64; do test -s "build/release/JarvisSetup-$name"; done
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
@@ -104,5 +109,8 @@ jobs:
           if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release create "$GITHUB_REF_NAME" build/release/* --verify-tag --title "YaJarvis ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/${GITHUB_REF_NAME#v}.md"
           fi
-          sh scripts/counter-assets.sh "${GITHUB_REF_NAME#v}"
-          gh workflow run stats.yml --ref main || true
+          # Счётчик установок ведёт автор, в форках он не нужен.
+          if [ "$GITHUB_REPOSITORY" = newfpv/YaJarvis ]; then
+            sh scripts/counter-assets.sh "${GITHUB_REF_NAME#v}"
+            gh workflow run stats.yml --ref main || true
+          fi
