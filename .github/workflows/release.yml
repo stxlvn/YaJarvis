@@ -36,6 +36,8 @@ jobs:
           path: build/release/
           if-no-files-found: error
   setup:
+    # Форк выпускает только файлы для обновления через панель. Установщики собирает автор.
+    if: github.repository == 'newfpv/YaJarvis'
     strategy:
       matrix:
         include:
@@ -87,7 +89,7 @@ jobs:
           if-no-files-found: error
   publish:
     needs: [station, setup]
-    # Свободный Mac так и не нашёлся — выпускаем без его установщиков. Остальные обязательны, это проверяет шаг ниже.
+    # Свободный Mac так и не нашёлся — выпускаем без его установщиков. Остальные автору обязательны, это проверяет шаг ниже.
     if: ${{ always() && needs.station.result == 'success' }}
     runs-on: ubuntu-latest
     permissions:
@@ -100,12 +102,19 @@ jobs:
           path: build/release
           merge-multiple: true
       - name: Require installers
+        if: github.repository == 'newfpv/YaJarvis'
         run: for name in windows-amd64.exe linux-amd64 linux-arm64; do test -s "build/release/JarvisSetup-$name"; done
       - name: Publish
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          (cd build/release && sha256sum JarvisSetup-* >> SHA256SUMS)
+          if [ "$GITHUB_REPOSITORY" = newfpv/YaJarvis ]; then
+            (cd build/release && sha256sum JarvisSetup-* >> SHA256SUMS)
+          else
+            # install.sh и install.ps1 скачивают установщик, которого здесь нет.
+            rm -f build/release/install.sh build/release/install.ps1
+            sed -i '/ install\.\(sh\|ps1\)$/d' build/release/SHA256SUMS
+          fi
           if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release create "$GITHUB_REF_NAME" build/release/* --verify-tag --title "YaJarvis ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/${GITHUB_REF_NAME#v}.md"
           fi
