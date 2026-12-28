@@ -1020,32 +1020,39 @@
     cursor: grab;
     user-select: none;
   }
-  .hw-slot.is-mob-dragging { opacity: .48; outline: 2px solid var(--acc); }
+  .hw-slot.is-mob-dragging { opacity: .48; }
   .hw-slot.is-mob-dragging .hw-mob-handle { cursor: grabbing; }
-  .hw-slot.is-drop-before { box-shadow: 0 -4px 0 0 var(--acc); }
-  .hw-slot.is-drop-after { box-shadow: 0 4px 0 0 var(--acc); }
-  .hw-slot.is-mob-resizing { outline: 2px solid var(--acc); }
+  .hw-slot.is-drop-before::before,
+  .hw-slot.is-drop-after::before {
+    content: ""; position: absolute; inset-inline: 18px; height: 4px; border-radius: 999px; background: var(--acc);
+  }
+  .hw-slot.is-drop-before::before { top: -10px; }
+  .hw-slot.is-drop-after::before { bottom: -10px; }
 
-  /* Наглядная нижняя полоса-ручка высоты на телефоне */
+  /* На телефоне название, виджет и ручка высоты лежат на одной подложке с общим скруглением */
+  .is-mobile-grid .hw-slot.is-editing {
+    margin-inline: -6px; padding: 6px;
+    border-radius: calc(var(--radius, 16px) + 6px);
+    background: color-mix(in srgb, var(--fg) 6%, var(--bg0));
+    cursor: default; touch-action: auto;
+  }
+  .is-mobile-grid .hw-bar { min-height: 36px; padding: 0 2px 0 8px; }
   .hw-mob-resize {
-    display: flex; align-items: center; justify-content: center; gap: 8px;
-    height: 28px; border-radius: 10px; background: var(--raise);
-    border: 1px dashed color-mix(in srgb, var(--acc) 45%, var(--line2));
+    display: flex; align-items: center; justify-content: center; gap: 8px; height: 24px;
     color: var(--fg2); font-size: 11.5px; font-weight: 650;
     cursor: ns-resize; touch-action: none; user-select: none; flex: none;
-    transition: background .14s, border-color .14s, color .14s;
   }
-  .hw-mob-resize i { width: 34px; height: 4px; border-radius: 999px; background: var(--acc); opacity: .75; }
-  .hw-mob-resize:hover, .hw-slot.is-mob-resizing .hw-mob-resize {
-    background: var(--acc-soft); border-color: var(--acc); color: var(--acc-ink);
+  .hw-mob-resize i {
+    width: 40px; height: 4px; border-radius: 999px; background: color-mix(in srgb, var(--fg) 32%, transparent);
+    transition: width .15s, background .15s;
   }
-  .hw-slot.is-mob-resizing .hw-mob-resize i { opacity: 1; width: 48px; }
+  .hw-mob-resize:hover i, .hw-slot.is-mob-resizing .hw-mob-resize i { width: 60px; background: var(--acc); }
+  .hw-slot.is-mob-resizing .hw-mob-resize { color: var(--acc-ink); }
 
   /* Ячейки фоновой сетки-подсказки */
   .hw-cell {
-    border: 1px dashed color-mix(in srgb, var(--fg) 10%, transparent);
     border-radius: 10px;
-    background: color-mix(in srgb, var(--fg) 1.5%, transparent);
+    background: color-mix(in srgb, var(--fg) 3%, transparent);
     pointer-events: none;
     z-index: 0;
   }
@@ -1054,9 +1061,8 @@
   .hw-ghost {
     z-index: 8;
     border-radius: var(--radius, 16px);
-    border: 2px solid var(--acc);
-    background: color-mix(in srgb, var(--acc) 16%, transparent);
-    box-shadow: 0 0 0 4px color-mix(in srgb, var(--acc) 14%, transparent);
+    border: 1.5px solid var(--acc);
+    background: color-mix(in srgb, var(--acc) 14%, transparent);
     display: grid;
     place-items: center;
     pointer-events: none;
@@ -1274,26 +1280,28 @@
     .hw-body > :global(.home-logs .ll) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   }
 
+  /* Карточка в редакторе такая же, как после сохранения: контур идёт ровно по её краю и загорается под курсором */
   .hw-slot.is-editing {
-    outline: 1px solid color-mix(in srgb, var(--acc) 55%, var(--line2));
-    outline-offset: 2px;
     border-radius: var(--radius, 16px);
     cursor: grab;
     user-select: none;
     touch-action: none;
   }
-  .hw-slot.is-editing:hover { outline-color: var(--acc); }
+  .custom-grid:not(.is-mobile-grid) .hw-slot.is-editing::after {
+    content: ""; position: absolute; inset: 0; z-index: 5; pointer-events: none; border-radius: inherit;
+    border: 1px solid color-mix(in srgb, var(--fg) 14%, transparent); transition: border-color .15s;
+  }
+  .custom-grid:not(.is-mobile-grid, .is-interacting) .hw-slot.is-editing:hover { z-index: 4; }
+  .custom-grid:not(.is-mobile-grid, .is-interacting) .hw-slot.is-editing:hover::after { border-color: var(--acc); }
   .hw-slot.is-editing .hw-body { pointer-events: none; user-select: none; }
   .hw-slot.is-active-op { opacity: .35; cursor: grabbing; z-index: 5; }
 
-  .hw-bar {
-    display: flex; align-items: center; justify-content: space-between; gap: 8px;
-    padding: 4px 8px; border-radius: 10px; background: var(--raise); font-size: 12.5px; flex: none;
-  }
+  .hw-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; flex: none; }
   .custom-grid:not(.is-mobile-grid) .hw-bar {
-    position: absolute; inset: 0 0 auto; z-index: 5; min-height: 34px;
-    border-radius: var(--radius, 16px) var(--radius, 16px) 0 0;
-    background: color-mix(in srgb, var(--raise) 92%, transparent); backdrop-filter: blur(6px);
+    position: absolute; inset: 7px 7px auto; z-index: 5; min-height: 32px; padding: 0 3px 0 9px;
+    border-radius: max(8px, calc(var(--radius, 16px) - 7px));
+    background: color-mix(in srgb, var(--raise) 86%, transparent); backdrop-filter: blur(10px);
+    box-shadow: 0 0 0 1px var(--soft-line), 0 4px 14px rgb(0 0 0 / .16);
   }
   .custom-grid:not(.is-mobile-grid) .hw-slot.is-editing .hw-body > :global(:is(.hw-w, .home-logs) > .card-head),
   .custom-grid:not(.is-mobile-grid) .hw-slot.is-editing .hw-body > :global(.agenda > .agenda-top),
@@ -1308,27 +1316,31 @@
 
   /* Ручки изменения размера по правому краю, низу и правому нижнему углу */
   .hw-rs { position: absolute; z-index: 6; touch-action: none; }
-  .hw-rs-e { top: 10px; right: -7px; bottom: 18px; width: 14px; cursor: ew-resize; }
+  .hw-rs-e { top: 10px; right: -7px; bottom: 22px; width: 14px; cursor: ew-resize; }
   .hw-rs-e::after {
     content: ""; position: absolute; top: 50%; left: 50%; width: 4px; height: 32px;
     transform: translate(-50%, -50%); border-radius: 999px; background: var(--acc);
     opacity: 0; transition: opacity .15s, height .15s;
   }
-  .hw-rs-e:hover::after { opacity: .95; height: 48px; }
-  .hw-rs-s { left: 10px; right: 18px; bottom: -7px; height: 14px; cursor: ns-resize; }
+  .hw-slot:hover .hw-rs-e::after { opacity: .55; }
+  .hw-rs-e:hover::after { opacity: 1 !important; height: 48px; }
+  .hw-rs-s { left: 10px; right: 22px; bottom: -7px; height: 14px; cursor: ns-resize; }
   .hw-rs-s::after {
     content: ""; position: absolute; left: 50%; top: 50%; width: 34px; height: 4px;
     transform: translate(-50%, -50%); border-radius: 999px; background: var(--acc);
     opacity: 0; transition: opacity .15s, width .15s;
   }
-  .hw-rs-s:hover::after { opacity: .95; width: 52px; }
-  .hw-rs-se { right: -6px; bottom: -6px; width: 20px; height: 20px; cursor: nwse-resize; }
+  .hw-slot:hover .hw-rs-s::after { opacity: .55; }
+  .hw-rs-s:hover::after { opacity: 1 !important; width: 52px; }
+  /* Угловая ручка повторяет скругление карточки */
+  .hw-rs-se { right: -5px; bottom: -5px; width: 26px; height: 26px; cursor: nwse-resize; }
   .hw-rs-se::after {
-    content: ""; position: absolute; right: 3px; bottom: 3px; width: 10px; height: 10px;
-    border-right: 2.5px solid var(--acc); border-bottom: 2.5px solid var(--acc);
-    border-bottom-right-radius: 4px; opacity: .7; transition: opacity .15s, transform .15s;
+    content: ""; position: absolute; right: 4px; bottom: 4px;
+    width: max(12px, var(--radius, 16px)); height: max(12px, var(--radius, 16px)); box-sizing: border-box;
+    border: solid color-mix(in srgb, var(--fg) 42%, transparent); border-width: 0 3px 3px 0;
+    border-bottom-right-radius: var(--radius, 16px); transition: border-color .15s;
   }
-  .hw-rs-se:hover::after { opacity: 1; transform: scale(1.18); }
+  .hw-slot:hover .hw-rs-se::after { border-color: var(--acc); }
 
   /* Координаты 12-колоночной сетки (без inline-стилей ради строгого CSP) */
   .gc-1 { grid-column-start: 1; } .gc-2 { grid-column-start: 2; } .gc-3 { grid-column-start: 3; }
