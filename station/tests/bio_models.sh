@@ -7,13 +7,13 @@ mkdir -p "$t/own" "$t/stock" "$t/custom"
 gcc -O2 -Wall -Wextra -Werror -shared -fPIC -o "$t/libtflite.so" "$here/tests/bio_models.c"
 gcc -O2 -Wall -Wextra -Werror -DDEFAULT_BIO_DIR="\"$t/stock\"" -DCUSTOM_BIO_DIR="\"$t/custom\"" -o "$t/own/jarvis-bio" "$here/jarvis_bio.c" -ldl -lm
 
-# model <папка> <body> <head> <метка> [сдвиг кадра]
+# model <папка> <body> <head> <метка> [сдвиг кадра] [длина кадра]
 model() {
     mkdir -p "$1/tflite-online-ecapa-tdnn-frontend"
     echo "$2" > "$1/tflite-online-ecapa-tdnn-frontend/body.tflite"
     echo "$3" > "$1/tflite-online-ecapa-tdnn-frontend/head.tflite"
     printf '{ "compatibility-tag": "%s", "embedding-dim": 1 }' "$4" > "$1/tflite-online-ecapa-tdnn-frontend/config.json"
-    printf '{ "frame-length": 40.0, "frame-shift": %s }' "${5:-24.0}" > "$1/features_config.json"
+    printf '{ "frame-length": %s, "frame-shift": %s }' "${6:-40.0}" "${5:-24.0}" > "$1/features_config.json"
 }
 clean() { rm -rf "$t/stock" "$t/custom" "$t/own/bio_lingware"; mkdir -p "$t/stock" "$t/custom"; }
 code=0
@@ -34,6 +34,11 @@ bio --bio; [ $code = 0 ] || fail "модель Алисы"; has '"model":"next_v
 [ "$(wc -l < "$t/answer")" = 1 ] || fail "ответ из одной строки"
 bio --selftest; [ $code = 0 ] || fail "самопроверка без контрактивации"; has '"ca":{"rc":-1}' answer; has '"ok":true' answer; has '"emb_dim":192' answer
 
+# Алиса обновила модель, прежняя папка осталась: нужна новая.
+clean; model "$t/custom/b" body "head 192" new; model "$t/custom/a" body "head 192" old; touch -d @1000 "$t/custom/a"
+bio --bio; has '"model":"new"' answer
+touch -d @1000 "$t/custom/b"; touch "$t/custom/a"; bio --bio; has '"model":"old"' answer
+
 # Рабочую модель прошивки не меняем, папка владельца главнее.
 model "$t/stock" body "head 512" stock-v1 10.0
 bio --bio; has '"model":"stock-v1"' answer
@@ -43,6 +48,8 @@ bio --bio; has '"model":"mine","stock":false' answer
 # Другие кадры и другой звук вернули бы бессмыслицу.
 clean; model "$t/custom/a" body "head 192" a 10.0
 bio --bio; [ $code = 3 ] || fail "чужие кадры"; has '"rc":-2' answer; has "рассчитана на другие кадры" errors
+clean; model "$t/custom/a" body "head 192" a 24.0 25.0
+bio --bio; [ $code = 3 ] || fail "чужая длина кадра"; has "рассчитана на другие кадры" errors
 clean; model "$t/custom/a" body64 "head 192" a
 bio --bio; [ $code = 3 ] || fail "чужой звук"; has "ждёт другой звук" errors
 clean; bio --bio; [ $code = 3 ] || fail "моделей нет"; has "на колонке её нет" errors

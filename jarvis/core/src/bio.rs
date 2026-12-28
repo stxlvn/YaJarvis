@@ -104,8 +104,11 @@ impl Voiceprint {
     /// Слепки разных моделей сравнивать нельзя: числа значат разное.
     fn fits(&self, voice: &BioAnalysis) -> bool {
         // До меток программа знала только модель прошивки.
-        let same = voice.model.is_empty() || if self.model.is_empty() { voice.stock } else { self.model == voice.model };
-        same && self.embeddings.iter().any(|e| e.len() == voice.emb.len())
+        self.same_model(voice) && self.embeddings.iter().any(|e| e.len() == voice.emb.len())
+    }
+
+    fn same_model(&self, voice: &BioAnalysis) -> bool {
+        voice.model.is_empty() || if self.model.is_empty() { voice.stock } else { self.model == voice.model }
     }
 }
 
@@ -150,7 +153,10 @@ fn read_answer(code: Option<i32>, stdout: &[u8], stderr: &[u8]) -> Result<(Value
         lasting: library || rc == Some(-2),
         text: match code {
             None => "Распознаватель голоса завис".into(),
-            _ if !notes.is_empty() => notes,
+            _ if !notes.is_empty() => {
+                let mut letters = notes.chars();
+                letters.next().map(|c| c.to_uppercase().chain(letters).collect()).unwrap_or_default()
+            }
             _ => format!("Не удалось разобрать голос, попробуйте ещё раз (код {}, {})", code.unwrap_or(-1), rc.unwrap_or(0)),
         },
     })
@@ -237,6 +243,8 @@ pub struct BioStore {
     prints: Mutex<Vec<Voiceprint>>,
     /// Последняя неустранимая беда и когда она случилась.
     failure: Mutex<Option<(Failed, Instant)>>,
+    /// Последняя запись без звука и слепка: какой моделью колонка слушает сейчас.
+    current: Mutex<Option<BioAnalysis>>,
 }
 
 /// Столько после такой беды не запускаем программу на каждое слово активации.
@@ -278,7 +286,7 @@ impl BioStore {
         for p in &mut prints {
             p.sample_ids.resize_with(p.embeddings.len(), || rand_hex(6));
         }
-        Self { bin, path, prints: Mutex::new(prints), failure: Mutex::default() }
+        Self { bin, path, prints: Mutex::new(prints), failure: Mutex::default(), current: Mutex::default() }
     }
 
     pub fn available(&self) -> bool {
@@ -304,10 +312,15 @@ impl BioStore {
         let prints = self.prints.lock().unwrap();
         let list: Vec<Value> = prints
             .iter()
-            .map(|p| json!({"id": p.id, "name": p.name, "profile_id": p.profile_id, "samples": p.embeddings.len(), "sample_ids": p.sample_ids}))
+            .map(|p| json!({"id": p.id, "name": p.name, "profile_id": p.profile_id, "samples": p.embeddings.len(), "sample_ids": p.sample_ids, "other_model": self.outdated(p)}))
             .collect();
         let error = self.failure.lock().unwrap().as_ref().map(|(f, _)| f.text.clone());
         json!({"available": self.available(), "max_samples": MAX_SAMPLES, "voiceprints": list, "error": error})
+    }
+
+    /// Образцы записаны не той моделью, которой колонка слушает сейчас.
+    fn outdated(&self, person: &Voiceprint) -> bool {
+        self.current.lock().unwrap().as_ref().is_some_and(|voice| !person.same_model(voice))
     }
 
     /// Можно ли записать образец: проверка до записи звука.
@@ -320,7 +333,7 @@ impl BioStore {
         match (person, replace) {
             (Some(p), Some(id)) if p.sample_ids.iter().any(|s| s == id) => Ok(()),
             (_, Some(_)) => Err("Образец уже изменился, обновите страницу".into()),
-            (Some(p), None) if p.embeddings.len() >= MAX_SAMPLES => {
+            (Some(p), None) if p.embeddings.len() >= MAX_SAMPLES && !self.outdated(p) => {
                 Err(format!("Уже {MAX_SAMPLES} образцов. Перезапишите или удалите один из них"))
             }
             _ => Ok(()),
@@ -420,7 +433,11 @@ impl BioStore {
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| odd(format!("Распознаватель голоса не запустился: {e}")))?;
+        let started = Instant::now();
         let out = finish(child, input, limit).ok_or_else(|| odd("Распознаватель голоса не ответил".into()))?;
+        if out.status.code().is_none() && started.elapsed() < limit {
+            return Err(odd(format!("Распознаватель голоса аварийно завершился ({}), возможно, не хватило памяти", out.status)));
+        }
         read_answer(out.status.code(), &out.stdout, &out.stderr)
     }
 
@@ -456,6 +473,11 @@ impl BioStore {
         let voice: BioAnalysis = serde_json::from_value(answer).map_err(|e| format!("Распознаватель голоса ответил непонятно: {e}"))?;
         *self.failure.lock().unwrap() = None;
         self.adopt(&voice);
+        let now = BioAnalysis { emb: vec![], ..voice.clone() };
+        let before = self.current.lock().unwrap().replace(now);
+        if before.is_none_or(|b| b.model != voice.model) && self.has_prints() && self.comparable(&voice).is_empty() {
+            log::warn!("биометрия: {OTHER_MODEL}");
+        }
         Ok(voice)
     }
 
@@ -632,10 +654,10 @@ mod tests {
     #[test]
     fn the_reason_reaches_the_owner() {
         let lib = read_answer(Some(2), b"", "jarvis-bio: в прошивке этой колонки нет libtflite.so\n".as_bytes()).unwrap_err();
-        assert_eq!((lib.text.as_str(), lib.lasting, lib.library), ("в прошивке этой колонки нет libtflite.so", true, true));
+        assert_eq!((lib.text.as_str(), lib.lasting, lib.library), ("В прошивке этой колонки нет libtflite.so", true, true));
         let noise = "ERROR: Didn't find op for builtin opcode 'SPLIT_V'\n\nERROR: Registration failed.\njarvis-bio: модель голоса не открылась: /system не подходит\n";
         let model = read_answer(Some(3), b"{\"ok\":false,\"rc\":-2}\n", noise.as_bytes()).unwrap_err();
-        assert_eq!((model.text.as_str(), model.lasting, model.library), ("модель голоса не открылась: /system не подходит", true, false));
+        assert_eq!((model.text.as_str(), model.lasting, model.library), ("Модель голоса не открылась: /system не подходит", true, false));
         // Короткая запись, нехватка памяти или зависание — не навсегда.
         for (code, rc) in [(Some(3), -1), (Some(3), -7), (None, 0)] {
             let failed = read_answer(code, format!("{{\"ok\":false,\"rc\":{rc}}}").as_bytes(), b"").unwrap_err();
@@ -680,19 +702,23 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let (dir, st) = store();
         std::fs::create_dir_all(&dir).unwrap();
-        let script = |text: &str| {
-            std::fs::write(&st.bin, format!("#!/bin/sh\ncat >/dev/null\necho run >> {}\n{text}\n", dir.join("runs").display())).unwrap();
-            std::fs::set_permissions(&st.bin, std::fs::Permissions::from_mode(0o700)).unwrap();
-        };
+        // Программу пишем один раз: запуск только что записанного файла в соседнем потоке может не удаться.
+        std::fs::write(&st.bin, format!("#!/bin/sh\ncat >/dev/null\necho run >> {0}/runs\n. {0}/answer\n", dir.display())).unwrap();
+        std::fs::set_permissions(&st.bin, std::fs::Permissions::from_mode(0o700)).unwrap();
+        while Command::new(&st.bin).stdin(Stdio::null()).stderr(Stdio::null()).status().is_err_and(|e| e.raw_os_error() == Some(libc::ETXTBSY)) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::fs::remove_file(dir.join("runs")).unwrap();
+        let script = |text: &str| std::fs::write(dir.join("answer"), text).unwrap();
         let runs = || std::fs::read_to_string(dir.join("runs")).unwrap_or_default().lines().count();
         let pcm = vec![1i16; 16000];
         script("echo 'jarvis-bio: нет libtflite.so' >&2; exit 2");
         assert!(!st.resting());
-        assert_eq!(st.analyze(&pcm).unwrap_err(), "нет libtflite.so");
+        assert_eq!(st.analyze(&pcm).unwrap_err(), "Нет libtflite.so");
         assert!(st.resting());
-        assert_eq!(st.list_view()["error"], "нет libtflite.so");
+        assert_eq!(st.list_view()["error"], "Нет libtflite.so");
         assert_eq!((st.counteractivation_score(&pcm, &pcm), runs()), (None, 1), "без библиотеки не запускаем и это");
-        assert!(st.report().contains("не работает: нет libtflite.so"));
+        assert!(st.report().contains("не работает: Нет libtflite.so"));
         // Не хватает только модели голоса: контрактивации это не мешает.
         script("echo 'jarvis-bio: модель голоса не открылась' >&2; echo '{\"ok\":false,\"rc\":-2}'; exit 3");
         assert!(st.analyze(&pcm).is_err() && st.resting());
@@ -705,6 +731,17 @@ mod tests {
         // Сбой на один раз не отключает узнавание.
         script("echo '{\"ok\":false,\"rc\":-7}'; exit 3");
         assert!(st.analyze(&pcm).is_err() && !st.resting());
+        script("kill -SEGV $$");
+        assert!(st.analyze(&pcm).unwrap_err().contains("аварийно"), "падение — не зависание");
+        // Модель сменилась, а мест для образцов нет: записать заново всё равно можно.
+        script("echo '{\"ok\":true,\"emb\":[1.0,0.0],\"age\":0.1,\"gender\":0.2,\"model\":\"m\",\"stock\":false}'");
+        for _ in 0..MAX_SAMPLES { st.enroll("Анна", "", heard_by("old", true, &[1.0, 0.0]), None).unwrap(); }
+        assert_eq!(st.list_view()["voiceprints"][0]["other_model"], true, "сейчас слушает «m»");
+        assert!(st.can_enroll("Анна", None).is_ok());
+        let fresh = st.analyze(&pcm).unwrap();
+        st.enroll("Анна", "", fresh, None).unwrap();
+        let person = st.list_view()["voiceprints"][0].clone();
+        assert_eq!((&person["other_model"], &person["samples"]), (&json!(false), &json!(1)));
         let _ = std::fs::remove_dir_all(dir);
     }
 

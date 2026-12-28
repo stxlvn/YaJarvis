@@ -2040,14 +2040,9 @@ impl Engine {
                                 multi.is_some() && standalone,
                             );
                             if !spot_pcm.is_empty() {
-                                let ear = if live.is_some() || e.saying.load(Ordering::Relaxed) || e.timers.is_ringing() {
-                                    Ear::Keen
-                                } else if e.music_playing() {
-                                    Ear::Music
-                                } else {
-                                    Ear::Factory
-                                };
-                                c.feed(&spot_pcm, ear);
+                                // С имени, а не с открытия разговора: иначе модель запускалась бы дважды подряд.
+                                let talking = busy || live.is_some() || e.saying.load(Ordering::Relaxed);
+                                c.feed(&spot_pcm, Ear::now(talking, e.timers.is_ringing(), || e.music_playing()));
                             }
                         } else {
                             c.idle();
@@ -2832,7 +2827,9 @@ impl Engine {
         let timer_ringing = self.timers.is_ringing();
         let music_playing = self.music_playing();
         // Микрофон для модели закрыт до конца ответа: кроме распознавателя, «стоп» никто не услышит.
-        let only_ear = talking && self.st.lock().unwrap().live.as_ref().is_some_and(|live| live.dialog().followups_blocked());
+        // То же, когда звенит таймер: разговора нет, и второго шанса у тихого «стоп» не будет.
+        let only_ear = timer_ringing && !talking
+            || talking && self.st.lock().unwrap().live.as_ref().is_some_and(|live| live.dialog().followups_blocked());
         if !(only_ear && phrase == "стоп" && conf.is_some_and(|c| c >= STOP_ONLY_EAR))
             && !spot_stop_accepted(phrase, conf, ear, active_talk || timer_ringing, music_playing)
         {
@@ -9643,6 +9640,27 @@ end}"#).unwrap();
         assert_eq!(ask("выключи свет").as_deref(), Some("Лампа погасла."));
         assert_eq!(ask("включи свет"), None, "плагин промолчал — команда идёт дальше");
         engine.host.stop_all().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Звенит таймер: модель сообщает о «стоп» с 0,30, и отбрасывать 0,31 нельзя. Без звонка то же «стоп» не в счёт.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn quiet_stop_silences_a_ringing_timer() {
+        let dir = std::env::temp_dir().join(format!("jarvis-ring-{}", crate::settings::rand_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = new_test_engine(&dir);
+        let now = engine.store.with(|st| st.now());
+        engine.timers.add(crate::timers::Kind::Timer, now.timestamp().as_second() - 1, 5, "".into(), vec![]);
+        assert!(engine.timers.check_due(now.timestamp().as_second(), &now).is_some());
+        assert!(engine.timers.is_ringing());
+        let e = engine.clone();
+        tokio::task::spawn_blocking(move || {
+            e.on_command("стоп", Some(0.2), super::Ear::Keen);
+            assert!(e.timers.is_ringing());
+            e.on_command("стоп", Some(0.31), super::Ear::Keen);
+            assert!(!e.timers.is_ringing());
+        }).await.unwrap();
+        assert!(!super::spot_stop_accepted("стоп", Some(0.31), super::Ear::Keen, false, true));
         let _ = std::fs::remove_dir_all(dir);
     }
 

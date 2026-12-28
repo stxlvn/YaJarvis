@@ -34,6 +34,10 @@ pub enum Ear {
 }
 
 impl Ear {
+    pub fn now(talking: bool, ringing: bool, music: impl FnOnce() -> bool) -> Self {
+        if talking || ringing { Ear::Keen } else if music() { Ear::Music } else { Ear::Factory }
+    }
+
     fn thresholds(self) -> Option<(&'static str, &'static str)> {
         match self {
             Ear::Keen => Some(("0.30", "0.45")),
@@ -388,6 +392,14 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn talk_and_alarm_come_before_music() {
+        assert_eq!(Ear::now(true, false, || true), Ear::Keen);
+        assert_eq!(Ear::now(false, true, || true), Ear::Keen);
+        assert_eq!(Ear::now(false, false, || true), Ear::Music);
+        assert_eq!(Ear::now(false, false, || false), Ear::Factory);
+    }
+
     /// Программа получает пороги при запуске. Чуткие нужны сразу, строгие подождут: вдруг разговор продолжится.
     #[cfg(unix)]
     #[test]
@@ -412,6 +424,8 @@ mod tests {
         assert_eq!(started(), ("0.30/0.45".into(), Ear::Keen));
         for _ in 0..3 { spot.feed(&[0; 320], Ear::Factory); }
         spot.feed(&[0; 320], Ear::Keen);
+        // Разговор продолжился: прежняя пауза уже не считается.
+        std::thread::sleep(STRICTER_AFTER);
         spot.feed(&[0; 320], Ear::Factory);
         assert!(rx.recv_timeout(Duration::from_millis(300)).is_err(), "на короткую паузу модель не перезапускаем");
         std::thread::sleep(STRICTER_AFTER);

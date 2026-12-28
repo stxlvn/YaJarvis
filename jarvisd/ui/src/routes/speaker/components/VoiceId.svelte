@@ -77,10 +77,10 @@
   {@const linked = assistants.some((a) => a.id === person.profile_id)}
   <div class="f">
     <label for={"voice-" + person.id}>{person.name}</label>
-    <button id={"voice-" + person.id} type="button" class="btn" disabled={!!busy || person.samples >= max} onclick={() => record(person.name)}>
+    <button id={"voice-" + person.id} type="button" class="btn" disabled={!!busy || (person.samples >= max && !person.other_model)} onclick={() => record(person.name)}>
       {busy === "record:" + person.name ? "Говорите…" : "Добавить образец"}
     </button>
-    <small>Образцов: {person.samples} из {max}</small>
+    <small>{#if person.other_model}Записан другой моделью голоса, колонка его не узнаёт. Запишите заново.{:else}Образцов: {person.samples} из {max}{/if}</small>
   </div>
   <div class="f">
     <label for={"voice-profile-" + person.id}>Ассистент для «{person.name}»</label>
