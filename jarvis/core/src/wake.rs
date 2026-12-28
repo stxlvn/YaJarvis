@@ -551,6 +551,76 @@ impl WakeTrace {
     }
 }
 
+/// Имя почти узнали, но ни один канал не дотянул: наибольшая уверенность за попытку по каналам
+/// (основной, с подавлением фона, усиленный). Без этого в журнале не видно, что человека не услышали.
+#[derive(Default)]
+pub struct Misses {
+    best: Option<(Instant, [f32; 3])>,
+    ignore_until: Option<Instant>,
+}
+
+impl Misses {
+    /// Ниже этого похожи и посторонние слова. В усиленном канале уверенность выше у всех слов.
+    const WORTH: [f32; 3] = [0.25, 0.25, 0.5];
+
+    pub fn observe(&mut self, now: Instant, probs: [f32; 3], woke: bool) -> Option<[f32; 3]> {
+        if woke {
+            self.best = None;
+            self.ignore_until = Some(now + Duration::from_secs(1));
+        }
+        if self.ignore_until.is_some_and(|until| now < until) {
+            return None;
+        }
+        let worth = probs.iter().zip(Self::WORTH).any(|(prob, worth)| *prob >= worth);
+        if worth || self.best.is_some() {
+            let (_, best) = self.best.get_or_insert((now, [0.0; 3]));
+            best.iter_mut().zip(probs).for_each(|(best, prob)| *best = best.max(prob));
+        }
+        // Слово кончилось, и другим каналам хватило времени сработать.
+        let (_, best) = self.best.filter(|(since, _)| !worth && now.duration_since(*since) >= Duration::from_millis(600))?;
+        self.best = None;
+        self.ignore_until = Some(now + Duration::from_secs(2));
+        Some(best)
+    }
+}
+
+/// Вторая ступень, как у Алисы: она засчитывает имя с 0,44, а сомнительное проверяет на сервере.
+/// Наш порог вдвое выше, и далёкий голос до него не дотягивает. Здесь проверяет модель: слышит всю
+/// фразу и молча заканчивает разговор, если звали не её.
+#[derive(Default)]
+pub struct Doubt {
+    until: Option<Instant>,
+    /// Сколько проверок подряд оказались зря.
+    strikes: u32,
+    asked: bool,
+}
+
+impl Doubt {
+    /// Чужой разговор в комнате поднимает уверенность не выше 0,22, другие слова шёпотом — до 0,17.
+    const ENOUGH: [f32; 3] = [0.45, 0.45, 0.8];
+
+    /// Стоит ли спросить модель. До ответа считаем, что зря: следующая проверка через 30 с, дальше реже.
+    pub fn ask(&mut self, now: Instant, best: [f32; 3]) -> bool {
+        if self.until.is_some_and(|until| now < until) || !best.iter().zip(Self::ENOUGH).any(|(prob, enough)| *prob >= enough) {
+            return false;
+        }
+        self.until = Some(now + Duration::from_secs((30 << self.strikes.min(5)).min(600)));
+        self.strikes += 1;
+        self.asked = true;
+        true
+    }
+
+    /// Начинающийся разговор — проверка?
+    pub fn take(&mut self) -> bool {
+        std::mem::take(&mut self.asked)
+    }
+
+    /// Звали действительно нас.
+    pub fn confirmed(&mut self) {
+        *self = Self::default();
+    }
+}
+
 /// Состояние слова для панели; сам детектор крутится в цикле движка разговора.
 pub struct Listener {
     pub ready: AtomicBool,
@@ -643,6 +713,41 @@ impl Listener {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_doubtful_name_is_checked_less_often_after_false_ones() {
+        let now = Instant::now();
+        let at = |s| now + Duration::from_secs(s);
+        let mut d = Doubt::default();
+        assert!(!d.ask(at(0), [0.3, 0.44, 0.79]), "ни один канал не дотянул");
+        assert!(d.ask(at(0), [0.5, 0.1, 0.0]));
+        assert!(d.take() && !d.take(), "проверка — только этот разговор");
+        assert!(!d.ask(at(20), [0.6; 3]));
+        assert!(d.ask(at(31), [0.1, 0.1, 0.85]));
+        assert!(!d.ask(at(80), [0.6; 3]), "две зря подряд: пауза минута");
+        assert!(d.ask(at(92), [0.6; 3]));
+        d.confirmed();
+        assert!(d.ask(at(93), [0.6; 3]), "нас звали: снова слушаем внимательно");
+        for _ in 0..40 { d.until = None; assert!(d.ask(at(100), [0.6; 3])); }
+        assert_eq!(d.until, Some(at(700)), "реже раза в 10 минут не бывает");
+    }
+
+    #[test]
+    fn a_missed_name_is_reported_once_with_every_channel() {
+        let now = Instant::now();
+        let at = |ms| now + Duration::from_millis(ms);
+        let mut m = Misses::default();
+        assert_eq!(m.observe(at(0), [0.1, 0.1, 0.4], false), None, "посторонний звук");
+        assert_eq!(m.observe(at(100), [0.3, 0.1, 0.2], false), None);
+        assert_eq!(m.observe(at(300), [0.2, 0.4, 0.7], false), None, "слово ещё звучит");
+        assert_eq!(m.observe(at(800), [0.0; 3], false), Some([0.3, 0.4, 0.7]));
+        assert_eq!(m.observe(at(900), [0.4; 3], false), None, "пауза, чтобы не засорять журнал");
+        // Имя сработало: о нём не пишем.
+        let mut m = Misses::default();
+        m.observe(at(0), [0.4; 3], false);
+        assert_eq!(m.observe(at(200), [0.9; 3], true), None);
+        assert_eq!(m.observe(at(1000), [0.0; 3], false), None);
+    }
 
     #[test]
     fn near_wake_waits_for_both_channels_and_reports_one_peak() {

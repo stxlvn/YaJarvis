@@ -130,6 +130,11 @@ impl Ear {
         name(self.recent.make_contiguous()).whispering(false) == Some(true)
     }
 
+    /// Последним сказали что-то в голос: не шорох, не стук и не шёпот.
+    pub fn voiced(&mut self) -> bool {
+        name(self.recent.make_contiguous()).whispering(false) == Some(false)
+    }
+
     /// Начинается разговор. Вернёт, как сказали имя; `by_word` — его действительно сказали.
     pub fn wake(&mut self, by_word: bool) -> Option<Meter> {
         self.held.clear();

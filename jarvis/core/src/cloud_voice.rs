@@ -127,13 +127,25 @@ fn grok_session(instructions: &str, voice: &str, defs: &[Value]) -> Value {
 }
 
 /// Имя сказали тихо или издалека: на сколько дБ поднять остальное. Слышимое хорошо не трогаем.
-/// Выше 18 дБ вместе с голосом поднимается и комната.
+/// Имя уже узнано, поэтому голос в записи есть, даже если он едва громче комнаты. Выше 18 дБ не
+/// поднимаем, а шумную комнату — только до `ROOM`.
 pub(crate) fn far_boost_db(name: &[i16]) -> i64 {
-    quiet_mic_gain(name).map_or(0, |gain| (20.0 * gain.min(8.0).log10()).round() as i64)
+    const ROOM: f32 = 150.0;
+    mic_levels(name).map_or(0, |(room, loudest)| {
+        let gain = (VOICE / mean(&loudest)).min(ROOM / room.max(1.0)).clamp(1.0, 8.0);
+        (20.0 * gain.log10()).round() as i64
+    })
 }
 
-/// None — голоса ещё не было, усиливать пока нечего: поднялся бы только шум комнаты.
-fn quiet_mic_gain(pcm: &[i16]) -> Option<f32> {
+/// До такой громкости поднимаем голос.
+const VOICE: f32 = 2500.0;
+
+fn mean(levels: &[f32]) -> f32 {
+    levels.iter().sum::<f32>() / levels.len().max(1) as f32
+}
+
+/// Громкость комнаты и десяти самых громких кадров записи, от тихих к громким.
+fn mic_levels(pcm: &[i16]) -> Option<(f32, Vec<f32>)> {
     const FRAME: usize = crate::audio::MIC_RATE as usize / 50;
     const VOICED: usize = 10;
     let mut levels: Vec<f32> = pcm
@@ -144,12 +156,13 @@ fn quiet_mic_gain(pcm: &[i16]) -> Option<f32> {
         return None;
     }
     levels.sort_by(f32::total_cmp);
-    let room = levels[levels.len() / 10];
-    let loudest = &levels[levels.len() - VOICED..];
-    if loudest[0] < (room * 4.0).max(40.0) {
-        return None;
-    }
-    Some((2500.0 * VOICED as f32 / loudest.iter().sum::<f32>()).clamp(1.0, 20.0))
+    Some((levels[levels.len() / 10], levels.split_off(levels.len() - VOICED)))
+}
+
+/// None — голоса ещё не было, усиливать пока нечего: поднялся бы только шум комнаты.
+fn quiet_mic_gain(pcm: &[i16]) -> Option<f32> {
+    let (room, loudest) = mic_levels(pcm)?;
+    (loudest[0] >= (room * 4.0).max(40.0)).then(|| (VOICE / mean(&loudest)).clamp(1.0, 20.0))
 }
 
 impl Voice {
@@ -1570,7 +1583,9 @@ mod tests {
         assert_eq!(far_boost_db(&record(80.0, 4000.0)), 0);
         assert_eq!(far_boost_db(&record(2.0, 1250.0)), 6);
         assert_eq!(far_boost_db(&record(2.0, 60.0)), 18);
-        assert_eq!(far_boost_db(&record(60.0, 90.0)), 0, "шумная комната");
+        assert_eq!(far_boost_db(&record(3.0, 25.0)), 18, "имя узнали, а голос едва слышен");
+        assert_eq!(far_boost_db(&record(60.0, 90.0)), 8, "шум комнаты поднимаем только до предела");
+        assert_eq!(far_boost_db(&record(200.0, 300.0)), 0);
         // Без начала записи (играл отклик) мерка — первая фраза; найденное усиление больше не меняется.
         let mut level = MicLevel::default();
         let quiet = record(2.0, 250.0);
