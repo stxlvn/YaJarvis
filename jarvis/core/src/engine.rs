@@ -116,6 +116,8 @@ struct St {
     whispered: bool,
     /// Имя узнали только по порогу для шёпота: оно могло и послышаться.
     misheard: bool,
+    /// Имя сказали голосом, но тихо или издалека: на столько поднимаем речь для модели.
+    far_boost_db: i64,
     hold_echo: usize, // столько отсчётов с начала hold мог звучать отклик («Да?»)
     phrase_claimed: bool,
     local_turn: LocalTurn,
@@ -830,6 +832,11 @@ pub fn loud(pcm: &[i16]) -> bool {
 }
 
 const PLAYBACK_TAIL_GRACE: Duration = Duration::from_millis(250);
+
+/// Эхо своего ответа стихает в комнате и в Bluetooth-колонке до 0,7 с.
+fn far_boost_after(own_sound: Option<Duration>, boost_db: i64) -> i64 {
+    if own_sound.is_some_and(|ago| ago < Duration::from_millis(700)) { 0 } else { boost_db }
+}
 
 fn feed_voice(session: &dyn Session, pcm: &[i16], boost_db: i64) {
     if pcm.is_empty() {
@@ -1857,6 +1864,7 @@ impl Engine {
                 // Шёпот издалека слышно только в усиленном микрофоне, и только в тихой комнате.
                 let mut far: Option<(crate::wake::Detector, crate::faint::Lift)> = None;
                 let mut far_paused = false;
+                let mut own_sound_at: Option<Instant> = None;
                 let mut reported_input = false;
                 if e.mic.is_muted() {
                     log::info!("слово активации: при запуске микрофон выключен");
@@ -1871,14 +1879,14 @@ impl Engine {
                         far = None;
                         wake_trace = crate::wake::WakeTrace::default();
                     }
-                    // три канала Яндекса для этого же кадра (только в режиме без Алисы, от jarvis-vqe)
+                    // три канала Яндекса для этого же кадра: от jarvis-vqe, а рядом с Алисой — от vqe_tap
                     let mic_muted = e.mic.is_muted();
                     let (multi, raw_alsa) = if mic_muted || e.mic.is_external_override() {
                         None
                     } else {
                         crate::audio::multi().take(raw.len())
                     }.unzip();
-                    let (live, busy, muted_input, holding, before_wake) = {
+                    let (live, busy, muted_input, holding, before_wake, far_boost_db) = {
                         let mut st = e.st.lock().unwrap();
                         let holding = st.holding && st.live.is_none();
                         // Первый кадр после активации: в кольце пока только звук до неё.
@@ -1905,9 +1913,8 @@ impl Engine {
                         }
                         let now = Instant::now();
                         let playback = st.echo.muted(now);
-                        (st.live.clone(), st.busy, playback, holding, before_wake)
+                        (st.live.clone(), st.busy, playback, holding, before_wake, st.far_boost_db)
                     };
-                    let boost_db = e.store.mic_boost_db();
                     let input_locked = live.as_ref().is_some_and(|session| session.dialog().followups_blocked());
                     let mut playing_voice = false;
                     let mut proc_stats = CaptureStats::default();
@@ -1957,6 +1964,13 @@ impl Engine {
                             );
                         }
                     }
+                    // Плеер открыт весь разговор и в паузах молчит, а до разговора открыт, только пока звучит отклик.
+                    let own = mic_muted || muted_input || playing_voice && (holding || peak(&render_chunk) > 60.0);
+                    if own {
+                        own_sound_at = Some(Instant::now());
+                    }
+                    // Поверх своего ответа тихий голос не поднимаем: вместе с ним поднялся бы остаток эха.
+                    let mut boost_db = e.store.mic_boost_db().max(far_boost_after(own_sound_at.map(|t| t.elapsed()), far_boost_db));
                     let activity_pcm: &[i16] = if (live.is_some() || holding) && !mic_muted {
                         &clean
                     } else {
@@ -1965,8 +1979,6 @@ impl Engine {
                     // Под музыку колонки необработанный микрофон слышит в основном её.
                     let music = e.music_playing();
                     let bare: Option<Vec<i16>> = multi.as_deref().filter(|_| !music).map(|m| m.iter().map(|f| f[2]).collect());
-                    // Плеер открыт весь разговор и в паузах молчит, а до разговора открыт, только пока звучит отклик.
-                    let own = mic_muted || muted_input || playing_voice && (holding || peak(&render_chunk) > 60.0);
                     let faint = e.ear.lock().unwrap().hear(bare.as_deref().unwrap_or(&raw), own, music, holding, live.is_some());
                     let heard = !muted_input && !input_locked && !activity_pcm.is_empty()
                         && (activity.observe(activity_pcm, busy, boost_db) || faint.speaking);
@@ -2005,7 +2017,7 @@ impl Engine {
                                 in_dialog,
                                 e.store.mic_gain_db(),
                                 quiet_music,
-                                multi.is_some(),
+                                multi.is_some() && crate::vqe_ctl::is_standalone_vqe(),
                             );
                             if !spot_pcm.is_empty() {
                                 c.feed(&spot_pcm);
@@ -2110,7 +2122,12 @@ impl Engine {
                                 if std::mem::take(&mut far_paused) {
                                     det.reset();
                                 }
-                                det.feed_secondary(&lift.feed(m.iter().map(|f| f[2])), None, true);
+                                // Обычный голос из дальней комнаты прошивка глушит так же, как шёпот.
+                                let lifted = det.feed_secondary(&lift.feed(m.iter().map(|f| f[2])), None, true);
+                                if let Some(h) = lifted.filter(|_| hit.is_none()) {
+                                    log::info!("Джарвис: слово «{}» услышано в усиленном микрофоне (уверенность {:.2})", h.phrase, h.prob);
+                                    hit = Some(h);
+                                }
                                 crate::whisper::Name::sure(prob, det.default_prob())
                             }
                             None => {
@@ -2222,7 +2239,8 @@ impl Engine {
                     }
                     if let Some(live) = live {
                         if let Some(whisper) = faint.whisper {
-                            clean = whisper;
+                            clean = whisper; // уже усилен
+                            boost_db = e.store.mic_boost_db();
                         }
                         if !mic_muted && let Some(replay) = e.st.lock().unwrap().replay.as_mut() {
                             replay.push(&clean);
@@ -3137,6 +3155,7 @@ impl Engine {
             st.in_phrase = None;
             st.whispered = false;
             st.misheard = false;
+            st.far_boost_db = 0;
             st.hold_echo = 0;
             st.holding = true;
             // Reserve the epoch with the turn so mute can cancel it before the worker starts.
@@ -3166,6 +3185,13 @@ impl Engine {
             let mut st = self.st.lock().unwrap();
             st.whispered = whispered;
             st.misheard = whispered && source == "слово" && prob < crate::whisper::Name::SURE;
+            drop(st);
+            let gemini = || self.store.with(|s| s.profiles.iter().any(|p| p.id == resolved_profile_id && p.engine == "gemini"));
+            if !whispered && !self.music_playing() && gemini() {
+                let far = crate::cloud_voice::far_boost_db(&clip);
+                if far > 0 { log::info!("Джарвис: имя слышно тихо, поднимаю голос на {far} дБ"); }
+                self.st.lock().unwrap().far_boost_db = far;
+            }
         }
         // хвост перед срабатыванием: фразу часто начинают говорить сразу за «Джарвис»
         if by_word && source == "слово" && !self.store.with(|s| s.standalone_no_alice) {
@@ -4528,13 +4554,14 @@ impl Engine {
             let (_, init_stats) = {
                 let first_whisper = self.ear.lock().unwrap().first(preroll.len());
                 let mut st = self.st.lock().unwrap();
+                let far = if first_whisper.is_some() { 0 } else { st.far_boost_db };
                 st.first_whisper = first_whisper;
                 handoff_initial_audio(
                     &mut st,
                     if p.is_classic() { "classic" } else { &p.engine },
                     &preroll,
                     opening_at,
-                    s.mic_boost_db,
+                    s.mic_boost_db.max(far),
                     reply_played,
                     &x,
                 )
@@ -9271,6 +9298,13 @@ end}"#).unwrap();
         // Разговор, нет музыки или нет усиления — звук не трогаем.
         assert!(super::spot_feed_input(&raw, 15, false).is_none());
         assert!(super::spot_feed_input(&raw, 0, true).is_none());
+    }
+
+    #[test]
+    fn a_far_voice_is_not_raised_over_our_own_answer() {
+        assert_eq!(super::far_boost_after(None, 12), 12);
+        assert_eq!(super::far_boost_after(Some(super::Duration::from_millis(100)), 12), 0);
+        assert_eq!(super::far_boost_after(Some(super::Duration::from_secs(1)), 12), 12);
     }
 
     #[test]
