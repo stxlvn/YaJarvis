@@ -999,6 +999,7 @@ impl Music {
         op: &str,
         args: Value,
     ) -> Result<(), String> {
+        let removed_like = op == "like" && args["liked"] == false;
         if source.is_none()
             && self.use_alice()
             && matches!(op, "pause" | "resume" | "next" | "prev" | "stop" | "seek" | "related" | "like" | "dislike")
@@ -1009,7 +1010,7 @@ impl Music {
             if !matches!(op, "like" | "dislike") {
                 self.bump_transport_seq();
             }
-            crate::led::transport_event(op);
+            if !removed_like { crate::led::transport_event(op); }
             self.alice_control(op, &args).await?;
             tokio::time::sleep(Duration::from_millis(300)).await;
             return Ok(());

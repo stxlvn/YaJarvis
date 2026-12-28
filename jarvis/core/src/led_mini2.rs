@@ -43,6 +43,8 @@ pub enum Picture {
 pub struct Show {
     pub clock: Option<Picture>,
     pub ring: Option<Arc<LedPattern>>,
+    /// Когда показ начался, время вела Алиса: яркость берём у её цифр, а сами цифры потом возвращаем.
+    pub over_alice: bool,
     start: Instant,
     lasts: Duration,
 }
@@ -50,7 +52,7 @@ pub struct Show {
 impl Show {
     pub fn new(clock: Option<Arc<ClockAnim>>, ring: Option<Arc<LedPattern>>) -> Option<Self> {
         let lasts = clock.as_ref().map(|c| c.lasts()).max(ring.as_ref().map(|r| Duration::from_millis(r.total_ms)))?;
-        Some(Self { clock: clock.map(Picture::Anim), ring, start: Instant::now(), lasts: lasts.min(LONGEST) })
+        Some(Self { clock: clock.map(Picture::Anim), ring, over_alice: false, start: Instant::now(), lasts: lasts.min(LONGEST) })
     }
 
     /// Событие с таким же именем, как у анимации Алисы.
@@ -59,7 +61,7 @@ impl Show {
     }
 
     pub fn temperature(t: i32) -> Self {
-        Self { clock: Some(Picture::Still(temperature_frame(t))), ring: None, start: Instant::now(), lasts: TEMPERATURE }
+        Self { clock: Some(Picture::Still(temperature_frame(t))), ring: None, over_alice: false, start: Instant::now(), lasts: TEMPERATURE }
     }
 
     /// Сколько уже идёт; `None` — закончился.

@@ -2188,7 +2188,10 @@ impl St {
     /// Старая анимация состояний на часах — когда глазки выключены.
     fn draw_clock_mode(&mut self, t: f64, minute_edge: bool) {
         if self.mini2_display() && let Some(anim) = crate::led_mini2::mode_clock(self.mode) {
-            self.draw_alice_frame(&anim.frame_at(t), minute_edge);
+            // Будильник виден, даже если подсветка почти погашена.
+            let bright = if self.mode == Mode::Alarm { self.bright_k.max(0.6) } else { self.bright_k };
+            let level = self.talk_level(bright);
+            self.draw_alice_frame(&anim.frame_at(t), level, minute_edge);
             return;
         }
         let pal = self.palette.get(self.mode);
@@ -2214,24 +2217,41 @@ impl St {
         }
     }
 
-    /// Кадр анимации Алисы на часах Мини 2 с яркостью из настроек.
-    fn draw_alice_frame(&mut self, frame: &crate::led_midi::Frame, rewrite: bool) {
+    fn talk_level(&mut self, bright: f64) -> f64 {
+        clock_brightness((bright * 1.6).min(1.0), 255, self.active_clock_dim()) as f64 / 255.0
+    }
+
+    /// Разовая анимация вне разговора не ярче самих часов: ночью они тусклые или погашены.
+    fn show_level(&mut self, over_alice: bool) -> f64 {
+        if self.mode != Mode::Off {
+            return self.talk_level(self.bright_k);
+        }
+        if over_alice {
+            return self.clock.iter()
+                .filter_map(|c| Some(*self.saved.get(&c.path)? as f64 / c.max as f64))
+                .fold(0.0, f64::max);
+        }
+        self.read_clock().map_or(0.0, |time| gamma_brightness(f64::from(time.brightness) / 100.0, 100) as f64 / 100.0 * self.dim)
+    }
+
+    /// Кадр анимации Алисы на часах Мини 2.
+    fn draw_alice_frame(&mut self, frame: &crate::led_midi::Frame, level: f64, rewrite: bool) {
         self.frames += 1;
-        let full = clock_brightness((self.bright_k * 1.6).min(1.0), 255, self.active_clock_dim()) as f64 / 255.0;
         for c in &mut self.clock {
             let v = match mini2_index(&c.color).map_or(0, |i| frame[i]) {
-                0 => 0,
-                pct => ((f64::from(pct) / 100.0 * full * c.max as f64).round() as i64).clamp(1, c.max),
+                pct if pct == 0 || level <= 0.0 => 0,
+                pct => ((f64::from(pct) / 100.0 * level * c.max as f64).round() as i64).clamp(1, c.max),
             };
             c.write_segment(v, rewrite || self.frames % 12 == 0);
         }
     }
 
     /// Разовая анимация Алисы на Мини 2. Время на часах она закрывает ненадолго.
-    fn start_show(&mut self, show: crate::led_mini2::Show) {
+    fn start_show(&mut self, mut show: crate::led_mini2::Show) {
         self.end_show();
-        if self.mode == Mode::Off && show.clock.is_some() && self.read_clock().is_none() {
-            // Время ведёт прошивка: запоминаем её цифры, чтобы потом вернуть.
+        show.over_alice = show.clock.is_some() && self.read_clock().is_none();
+        if self.mode == Mode::Off && show.over_alice {
+            // В разговоре её цифры уже запомнены.
             for c in &self.clock {
                 self.saved.insert(c.path.clone(), read_int(&c.path));
             }
@@ -2249,7 +2269,7 @@ impl St {
         if show.ring.is_some() {
             self.finish_idle_overlay();
         }
-        if show.clock.is_some() && self.read_clock().is_none() {
+        if show.over_alice {
             self.advance_firmware_minute();
             for c in &self.clock {
                 if let Some(&v) = self.saved.get(&c.path).filter(|v| **v >= 0) {
@@ -2268,7 +2288,8 @@ impl St {
         };
         let frame = show.frame(at);
         if let Some(frame) = &frame {
-            self.draw_alice_frame(frame, false);
+            let level = self.show_level(show.over_alice);
+            self.draw_alice_frame(frame, level, false);
         }
         if self.mode == Mode::Off && !self.muted
             && let Some(px) = show.ring.as_ref().and_then(|ring| ring.sample(at.as_millis() as u64, crate::led_midi::RING))
@@ -5130,7 +5151,7 @@ mod tests {
         let show = crate::led_mini2::Show::temperature(-1);
         st.start_show(show.clone());
         st.frame();
-        assert!(value("minus") > 0 && value("degree") > 0 && value("b4") > 0);
+        assert_eq!((value("minus"), value("degree"), value("b4")), (111, 111, 111), "не ярче цифр Алисы");
         assert_eq!((value("b1"), value("plus1")), (0, 0), "время закрыто");
         assert!(st.draw_show(Instant::now() + Duration::from_secs(7)).is_none());
         assert!(alice(), "цифры Алисы вернулись");
@@ -5148,6 +5169,16 @@ mod tests {
         assert!(value("minus") > 0 && value("b1") == 0);
         inner.st.lock().unwrap().end_show();
         assert!(alice());
+
+        // Ночью часы погашены — анимация их не зажигает.
+        for seg in &names {
+            std::fs::write(dir.join(format!("mini2:white:clock-{seg}/brightness")), "0").unwrap();
+        }
+        let mut st = inner.st.lock().unwrap();
+        st.start_show(crate::led_mini2::Show::temperature(-1));
+        st.frame();
+        assert!(names.iter().all(|seg| value(seg) == 0));
+        drop(st);
         let _ = std::fs::remove_dir_all(dir);
     }
 
