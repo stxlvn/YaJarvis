@@ -10,7 +10,7 @@
   import { setPanel } from "#state/panelContext.js";
   import { applyIconPack } from "#state/iconPack.js";
   import { applyThemeCss } from "#state/panelTheme.js";
-  import { S, access, readJournal, readOrb, readSidebar, reload, routeRequests, showGate, speaker } from "#state/panelState.js";
+  import { S, access, coreUpdated, readJournal, readOrb, readSidebar, reload, routeRequests, showGate, speaker } from "#state/panelState.js";
   import { musicData, refreshVolume } from "#state/player.js";
   import { closeWizard, wizardRequest, wizOpen } from "#state/wizard.js";
 
@@ -59,7 +59,7 @@
       session = new AbortController();
       orb = readOrb();
       if (!S.settings.onboarded) wizOpen(0);
-      interval = setInterval(poll, 2000);
+      interval = setInterval(() => { if (!document.hidden) void poll(); }, 2000);
       void poll();
     });
 
@@ -126,7 +126,7 @@
   // Колонку обновили, а вкладка открыта со старой панелью (номер версии мог не измениться): перечитываем
   // страницу. Несохранённые правки не теряем: ждём, пока их сохранят или бросят.
   function reloadOutdated() {
-    if (!updated.current || dirty || hasDrafts()) return;
+    if (!(updated.current || coreUpdated) || dirty || hasDrafts()) return;
     const key = "yajarvis.reloaded";
     try {
       if (Date.now() - Number(sessionStorage.getItem(key)) < 60_000) return;
@@ -142,12 +142,20 @@
     };
   }
 
-  async function poll() {
+  // Колонка бывает занята дольше двух секунд. Новый опрос не начинаем, пока не ответили на прошлый:
+  // запросы копились бы, а опоздавший ответ вернул бы на экран старое.
+  let polling = null;
+  function poll() {
+    return polling ??= pollOnce().finally(() => { polling = null; });
+  }
+
+  async function pollOnce() {
     if (!session) return;
     const { signal } = session;
     const view = navigation;
     try {
-      if (!await readJournal(signal) || signal.aborted) return;
+      await readJournal(signal);
+      if (signal.aborted) return;
     } catch (error) {
       if (signal.aborted) return;
       lost = true;
@@ -173,6 +181,7 @@
   }
 </script>
 
+<svelte:document onvisibilitychange={() => { if (!document.hidden) void poll(); }} />
 <svelte:window onbeforeunload={(event) => { if (dirty || hasDrafts()) event.preventDefault(); }} />
 
 <SelectMenu />
