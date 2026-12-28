@@ -731,7 +731,7 @@ mod tests {
         // Сбой на один раз не отключает узнавание.
         script("echo '{\"ok\":false,\"rc\":-7}'; exit 3");
         assert!(st.analyze(&pcm).is_err() && !st.resting());
-        script("kill -SEGV $$");
+        script("kill -KILL $$");
         assert!(st.analyze(&pcm).unwrap_err().contains("аварийно"), "падение — не зависание");
         // Модель сменилась, а мест для образцов нет: записать заново всё равно можно.
         script("echo '{\"ok\":true,\"emb\":[1.0,0.0],\"age\":0.1,\"gender\":0.2,\"model\":\"m\",\"stock\":false}'");
