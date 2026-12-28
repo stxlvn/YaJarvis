@@ -1986,7 +1986,9 @@ impl Engine {
                     // Под музыку колонки необработанный микрофон слышит в основном её.
                     let music = e.music_playing();
                     let bare: Option<Vec<i16>> = multi.as_deref().filter(|_| !music).map(|m| m.iter().map(|f| f[2]).collect());
-                    let faint = e.ear.lock().unwrap().hear(bare.as_deref().unwrap_or(&raw), own, music, holding, live.is_some());
+                    // Пока работает инструмент, человек ждёт: шорох в это время за шёпот не принимаем.
+                    let searching = live.as_ref().is_some_and(|session| session.dialog().awaiting_tool_reply());
+                    let faint = e.ear.lock().unwrap().hear(bare.as_deref().unwrap_or(&raw), own, music || searching, holding, live.is_some());
                     let heard = !muted_input && !input_locked && !activity_pcm.is_empty()
                         && (activity.observe(activity_pcm, busy, boost_db) || faint.speaking);
                     e.input_bg_bits.store(activity.background().to_bits(), Ordering::Relaxed);
@@ -4431,6 +4433,7 @@ impl Engine {
             (st.in_phrase.is_some(), st.whispered, st.misheard)
         };
         let mut hushed = whispered; // последнюю реплику сказали шёпотом
+        let mut question_voice = crate::faint::Question::default();
         let mut asked = usize::MAX; // после скольких реплик человека решали, шептать ли
         let mut whisper: Option<crate::hushed::Reply> = None; // ответ, который шепчет синтез
         let mut said_before = (0i64, 0usize); // сколько текста этой реплики уже прозвучало
@@ -4754,9 +4757,12 @@ impl Engine {
                             // Начинаем шептать только в ответ на новую реплику: шорох, пока работал
                             // инструмент, — не шёпот. В голос возвращаемся сразу.
                             let new = std::mem::replace(&mut asked, x.dialog().user_turns()) != asked;
-                            hushed = ear.level().is_some() && (hushed || new);
-                            let loud = crate::faint::loudness(ear.level());
-                            log::info!("Джарвис: отвечаю {} (вопрос: {}{})", if hushed { "шёпотом" } else { "голосом" }, ear.meter.describe(),
+                            let (id, text, _) = x.dialog().utterance();
+                            question_voice.hear((id, text.len()), &ear, hushed);
+                            let (level, how) = question_voice.whisper(id, &ear);
+                            hushed = level.is_some() && (hushed || new);
+                            let loud = crate::faint::loudness(level);
+                            log::info!("Джарвис: отвечаю {} (вопрос: {}{})", if hushed { "шёпотом" } else { "голосом" }, how,
                                 if hushed { format!(", громче обычного шёпота на {:.0} дБ", 20.0 * loud.log10()) } else { String::new() });
                             loud
                         };
@@ -5031,6 +5037,7 @@ impl Engine {
                 return None;
             }
             let (id, text, since) = x.dialog().utterance();
+            question_voice.hear((id, text.len()), &self.ear.lock().unwrap(), hushed);
             if by_word && !answered && !text.is_empty() {
                 let turn = x.dialog().user_turn_snapshot();
                 let began = *first_heard.get_or_insert_with(Instant::now);
@@ -5134,6 +5141,7 @@ impl Engine {
                         pre_muted = false;
                         x.dialog().annotate("уточнение", question);
                         x.dialog().finish_for_readback();
+                        x.dialog().ask();
                         x.dialog().unmute();
                         if let Err(error) = x.say(question) {
                             log::info!("уточнение команды: {error}");
@@ -5162,6 +5170,7 @@ impl Engine {
                             HandleResult::Clarify(question) => {
                                 // Keep listening for the missing time or subject.
                                 pre_muted = false;
+                                x.dialog().ask();
                                 x.dialog().unmute();
                                 if let Err(error) = x.say(&question) {
                                     log::info!("уточнение расписания: {error}");
@@ -5256,12 +5265,21 @@ impl Engine {
                 }
             }
             let reply_complete = x.dialog().is_turn_complete() && x.dialog().user_turns() > 0;
-            if p.single_reply && (reply_complete || x.dialog().responding_to_user()) {
-                x.dialog().block_followups();
-            }
             // Gemini and Classic signal turn completion. Some other engines only supply audio.
             let reply_finished = reply_complete || (p.engine != "gemini" && !p.is_classic());
-            let single_reply_finished = p.single_reply && reply_finished && waiting_for_audio && !speaking && !whispering && !working
+            if p.single_reply && p.listen_if_asked && reply_finished && x.dialog().asked() {
+                if x.dialog().allow_followups() {
+                    log::info!("разговор: задал вопрос — слушаю ответ без имени");
+                    if !speaking && !whispering {
+                        self.leds.set(Mode::Listening);
+                        events.listening("after_reply", None);
+                    }
+                }
+            } else if p.single_reply && (reply_complete || x.dialog().responding_to_user()) {
+                x.dialog().block_followups();
+            }
+            let single_reply_finished = p.single_reply && x.dialog().followups_blocked()
+                && reply_finished && waiting_for_audio && !speaking && !whispering && !working
                 && !x.dialog().awaiting_tool_reply()
                 && single_reply_drained(reply_complete, last_voice.map(|at| at.elapsed()));
             if single_reply_finished || (!speaking && !whispering && x.dialog().idle(idle)) {
