@@ -12,9 +12,11 @@ use hmac::{Hmac, Mac};
 use serde::Deserialize;
 use serde_json::json;
 use sha2::Sha256;
+use tokio::sync::Semaphore;
 use std::{
     collections::HashMap,
     net::{IpAddr, SocketAddr},
+    sync::{Arc, LazyLock},
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -45,7 +47,15 @@ fn take_attempt(fails: &mut HashMap<IpAddr, Fail>, ip: IpAddr, now: Instant) -> 
 }
 
 /// bcrypt занимает поток на доли секунды, а потоков у колонки восемь, и ими же играет звук.
-static HASHING: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+/// Место занято, пока bcrypt не досчитает, даже если браузер уже оборвал запрос.
+async fn hashing<T: Send + 'static>(job: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    static TURNS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(2)));
+    let turn = TURNS.clone().acquire_owned().await;
+    tokio::task::spawn_blocking(move || {
+        let _turn = turn;
+        job()
+    }).await.ok()
+}
 
 /// Панель открыта по адресу самой колонки. Чужой сайт может указать своим именем на адрес в домашней
 /// сети (DNS rebinding) и задать первый пароль вместо хозяина.
@@ -181,15 +191,11 @@ pub struct PasswordReq {
 }
 
 pub(crate) async fn verify(password: String, hash: String) -> bool {
-    let _turn = HASHING.acquire().await;
-    tokio::task::spawn_blocking(move || !hash.is_empty() && bcrypt::verify(password, &hash).unwrap_or(false))
-        .await
-        .unwrap_or(false)
+    hashing(move || !hash.is_empty() && bcrypt::verify(password, &hash).unwrap_or(false)).await.unwrap_or(false)
 }
 
 async fn hash(password: String) -> String {
-    let _turn = HASHING.acquire().await;
-    tokio::task::spawn_blocking(move || bcrypt::hash(password, 10).unwrap_or_default()).await.unwrap_or_default()
+    hashing(move || bcrypt::hash(password, 10).unwrap_or_default()).await.unwrap_or_default()
 }
 
 pub async fn login(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAddr>, body: axum::body::Bytes) -> Response {
