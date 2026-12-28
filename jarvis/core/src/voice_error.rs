@@ -523,6 +523,8 @@ fn contains_http(lower: &str, code: &str) -> bool {
         || lower.ends_with(&format!(" {code}"))
 }
 
+pub const GOOGLE_SUSPENDED: &str = "Google заблокировал проект этого ключа. Создайте ключ в другом проекте AI Studio или обжалуйте блокировку.";
+
 /// Классифицировать текстовую/протокольную ошибку провайдера в структурированный `VoiceFailure`.
 pub fn classify(
     provider: &str,
@@ -596,7 +598,7 @@ pub fn classify(
             || lower.contains("service account is deleted or disabled")
             || lower.contains("has been suspended"))
     {
-        return mk(Stage::Auth, FailureKind::AuthInvalid, None, "Google заблокировал проект этого ключа. Создайте ключ в другом проекте AI Studio или обжалуйте блокировку.", false);
+        return mk(Stage::Auth, FailureKind::AuthInvalid, None, GOOGLE_SUSPENDED, false);
     }
 
     // 401 / невалидный ключ / истёкший токен

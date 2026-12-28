@@ -693,10 +693,10 @@ fn network_section(app: &App, s: &crate::settings::Settings) -> String {
 /// Статус плагина без личного: там бывают имя, логин или название аккаунта (#396). Сбой и просьбу
 /// что-то настроить оставляем целиком.
 fn plugin_status(text: &str) -> String {
-    const TROUBLE: [&str; 9] = ["нужен", "нужна", "нужно", "нет ", "не ", "ошибка", "сбой", "error", "http"];
-    const STATE: [&str; 9] = ["подключ", "отключ", "включ", "выключ", "готов", "работа", "запуск", "загру", "ожида"];
+    const TROUBLE: [&str; 13] = ["нужен", "нужна", "нужно", "нет ", "не ", "неверн", "укажи", "введи", "конфликт", "ошибка", "сбой", "error", "http"];
+    const STATE: [&str; 10] = ["на связи", "подключ", "отключ", "включ", "выключ", "готов", "работа", "запуск", "загру", "ожида"];
     let (text, low) = (text.trim(), text.trim().to_lowercase());
-    if text.is_empty() || TROUBLE.iter().any(|w| low.starts_with(w)) {
+    if text.is_empty() || TROUBLE.iter().any(|w| low.starts_with(w)) || low.contains("ограничил") {
         return text.into();
     }
     if !STATE.iter().any(|w| low.starts_with(w)) {
@@ -1611,6 +1611,8 @@ mod tests {
             ("Иван Петров · Плюс", "[скрыт, символов: 18]"), ("ivan.petrov · 2 акк.", "[скрыт, символов: 20]"),
             ("Подключено: ivan", "Подключено: […]"), ("Готов: вася", "Готов: […]"), ("Подключён как Иван Петров", "Подключён как […]"),
             ("Подключено 3 устройства", "Подключено 3 устройства"), ("Нужен OAuth-токен", "Нужен OAuth-токен"), ("", ""),
+            ("Неверный Bot Token (401 Unauthorized)", "Неверный Bot Token (401 Unauthorized)"), ("На связи", "На связи"),
+            ("Telegram ограничил частоту запросов (429)", "Telegram ограничил частоту запросов (429)"),
         ] {
             assert_eq!(plugin_status(status), kept, "{status}");
         }
