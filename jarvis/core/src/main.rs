@@ -1067,11 +1067,20 @@ async fn run(f: Flags, store: settings::Store) {
         let device = app.clone();
         let _ = std::thread::Builder::new().name("mic-switch".into()).spawn(move || {
             let mut latch = buttons::CaptureLatch::default();
+            let mut back = buttons::SoundBack::default();
             let cut = device.data_dir.join("mic-adc-cut");
             let mut prev = 0;
             loop {
                 std::thread::sleep(std::time::Duration::from_millis(120));
-                if !vqe_ctl::is_standalone_vqe() || device.engine.mic.is_external_override() { continue; }
+                if device.engine.mic.is_external_override() { continue; }
+                if !vqe_ctl::is_standalone_vqe() {
+                    if back.observe(device.engine.mic.live()) && device.engine.mic.is_muted() {
+                        device.engine.set_mic_muted(false);
+                        buttons::persist_mic_muted(&device.data_dir, None, false);
+                        log::info!("Микрофон включён: Алиса снова слышит звук");
+                    }
+                    continue;
+                }
                 let Some(status) = vqe_ctl::status() else { continue };
                 if status.frames == prev { continue; }
                 if status.frames < prev { latch = buttons::CaptureLatch::default(); }
