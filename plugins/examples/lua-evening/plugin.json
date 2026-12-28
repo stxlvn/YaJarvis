@@ -1,0 +1,15 @@
+{
+  "id": "lua-evening",
+  "name": "Вечерний разговор",
+  "version": "1.0.0",
+  "description": "Раз в день сам спрашивает, как прошёл день, и предлагает продолжить разговор",
+  "kind": "lua",
+  "main": "main.lua",
+  "category": "fun",
+  "types": ["tools"],
+  "icon": "moon",
+  "permissions": ["dialog.start", "timers", "storage", "commands"],
+  "settings": [
+    { "key": "hour", "type": "number", "label": "Час", "default": 20, "min": 0, "max": 23 }
+  ]
+}

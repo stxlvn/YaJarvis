@@ -113,9 +113,10 @@
 - `icon`: одно из 20 встроенных имён:
   - `puzzle`, `shield`, `cloud`, `wifi`, `home`, `bolt`, `music`, `radio`, `mic`, `speaker`, `voice`, `moon`, `heart`, `search`, `tune`, `link`, `list`, `refresh`, `play`, `done`.
   - **Своя иконка (`0.11.2+`):** `"icon": "icon.svg"` — файл в корне ZIP, имя `[a-z0-9_-]{1,32}.svg`, до **16 КБ**. Панель рисует её одним цветом (цвет текста карточки) через CSS-маску, поэтому важна только форма: `viewBox="0 0 24 24"`, контур без заливки, `stroke="#000"`, `stroke-width="1.5"`, `stroke-linecap="round"`, `stroke-linejoin="round"`, поля ~2 px, как у встроенных иконок. Запрещены `<script>`, атрибуты `on*=`, `javascript:`, `<foreignObject>`, `<iframe>`, `<!ENTITY>`/`<!DOCTYPE>` и внешние ссылки (`href="http…"`, `url(http…)`): такой пакет не установится. В каталоге до установки показывается `puzzle`.
+- `live_page` (`true`): плагин сам дополняет страницу своих настроек. Нужна функция `page_render`, подробности ниже, в разделе «Живая страница плагина».
 - `widgets`: виджеты для главной страницы панели, до восьми. Объявление, функции `widget_render` и `widget_action` и готовый пример — в [WIDGETS.md](WIDGETS.md).
 - `provides`: массив из `tools`, `commands`, `events`, `llm`, `stt`, `local_stt`, `tts`, `music`, `realtime` (`realtime` — только Rust с `api: 2`, `0.11.2+`). (`local_stt` — только для локального/LAN STT-распознавателя; НЕ указывай `vpn`, `youtube`, `homeassistant`, `xiaomi`, `smartlife`, `yandexhome`.)
-- `permissions` (для Lua): массив из `tools`, `commands`, `events`, `say`, `network`, `storage`, `timers`, `ask`, `transcribe`, а с `0.11.2+` ещё `plugins`, `spectrum`, `udp`, с `0.11.6+` ещё `dialog`. Для Rust `api: 2` в `permissions` указывают `plugins`, `spectrum`, `say`, `dialog`, `network` — права обратных вызовов (`network` возвращает маршрут `«Плагины»`: `{}` напрямую, `{socks,user,pass}` через VPN или `{error}`).
+- `permissions` (для Lua): массив из `tools`, `commands`, `events`, `say`, `network`, `storage`, `timers`, `ask`, `transcribe`, а с `0.11.2+` ещё `plugins`, `spectrum`, `udp`, с `0.11.6+` ещё `dialog`, в новых сборках `dialog.start`. Для Rust `api: 2` в `permissions` указывают `plugins`, `spectrum`, `say`, `dialog`, `dialog.start`, `network` — права обратных вызовов (`network` возвращает маршрут `«Плагины»`: `{}` напрямую, `{socks,user,pass}` через VPN или `{error}`).
 - `network_allow` (для Lua с `network`): массив правил, допустимы 4 формы:
   - точный хост: `api.example.com`, `[::1]` (регистр не важен);
   - origin: `https://api.example.com:8443` (схема + хост + порт, без пути);
@@ -177,12 +178,22 @@
 - **Чистые ошибки (`0.11.0+`):** `error("Понятное сообщение")` автоматически очищается ядром от `[string "main.lua"]:<line>:` и `stack traceback:` (`user_error()`).
 
 ### Доступный API `jarvis.*`
+Пометка **(новое)** — функция есть в сборке `stxlvn/YaJarvis` после 0.11.8.3. На остальных ядрах её нет, поэтому перед вызовом проверяй: `if jarvis.fetch_async then ... end`.
+
 - Всегда доступны:
   - `jarvis.settings` - таблица текущих настроек с подставленными `default` (коллекции `table`/`repeater`/`sequence` приходят как массивы таблиц).
   - `jarvis.info` - `{ city, timezone, room, language, model, assistant }`.
   - `jarvis.log(text)` - запись в журнал колонки (до 600 символов).
   - `jarvis.status(text)` - короткий статус в карточке панели (до 200 символов).
   - `jarvis.json.encode(val)` / `jarvis.json.decode(str)` - JSON (при ошибке бросают Lua-ошибку -> оборачивай `decode` в `pcall`!). **Важно про пустые массивы:** пустая таблица Lua `{}` в `jarvis.json.encode` и в возвратах из Lua сериализуется в JSON-объект `{}`, а не `[]`; для гарантированно пустых массивов (`next`, `items`, `playlists`, `tracks`, `sections`, `liked_ids`) используй `jarvis.json.decode("[]")`.
+    - `jarvis.json.read("data/cities.json")` **(новое)** - прочитать JSON из папки плагина (до 1 МБ). Файла нет — `nil`, в файле ошибка — Lua-ошибка с её местом. Читается при каждом вызове, поэтому изменения видны без перезапуска.
+  - `jarvis.file(name)` **(новое)** - любой файл из папки плагина строкой, в том числе двоичный (до 1 МБ), или `nil`. Папки через `/`, выйти за пределы плагина нельзя. Записать файл нельзя: данные храни в `jarvis.store`.
+  - `require("lib.util")` **(новое)** - подключить `lib/util.lua` из плагина. Модуль выполняется один раз. Весь код плагина вместе с модулями — до **512 КБ**.
+  - `jarvis.version` **(новое)** - версия ядра строкой.
+  - `jarvis.date(ms?)` **(новое)** - местное время колонки: `{ year, month, day, hour, min, sec, wday, yday, offset, iso }`. `wday`: 1 — понедельник, 7 — воскресенье; `offset` — минуты от UTC; без `ms` — сейчас.
+  - `jarvis.time({ year, month, day, hour, min, sec })` **(новое)** - обратно, в миллисекунды. Обязателен только `year`. Значения можно выводить за границы: `day = d.day + 1` — это завтра даже 31 декабря. Перевод часов учтён.
+  - `jarvis.base64.encode(data)` / `jarvis.base64.decode(text)` **(новое)** - работают и с двоичными строками; `decode` понимает и вариант для адресов (`-`, `_`).
+  - `jarvis.sha256(data, enc?)` / `jarvis.hmac_sha256(key, data, enc?)` **(новое)** - `enc`: `"hex"` (по умолчанию), `"base64"` или `"raw"`.
   - `jarvis.now()` - Unix timestamp в **миллисекундах** (integer).
   - `jarvis.md5(str)` - строчный 32-символьный hex MD5 (RFC 1321, `min_core: "0.10.35"`).
   - `jarvis.normalize(text)` - нижний регистр, `ё -> е`, без пунктуации, без ведущего `джарвис` / `jarvis` / `алиса`.
@@ -192,12 +203,22 @@
 - По правам в `permissions`:
   - `"station_diagnostics"`: `jarvis.station_diagnostics(section, source?, limit?)` возвращает `{ observed_at, data }` или `{ error }`. Разделы `status`, `settings`, `logs`. Для `logs` источники `jarvis` (по умолчанию), `alice`, `media`, лимит 1–25. Доступны состояние, выбранные настройки и коды событий, без исходных строк журнала. Проверяй наличие функции на сборках без этого API.
   - `"events"`: подписка на события жизненного цикла диалога через экспорт `on_event(ev)` (лимит 500 мс CPU / 3 с wall). Таблица `ev`: `{ type, ts, profile, engine, ... }`:
-    - `"dialog.listening"` (`source`: `"слово"|"кнопка в настройках"|"ready"|"after_reply"|"interrupt"|"resume"`, опц. `prob`)
+    - `"dialog.listening"` (`source`: `"слово"|"кнопка в настройках"|"плагин"|"ready"|"after_reply"|"interrupt"|"resume"`, опц. `prob`)
     - `"dialog.thinking"` (опц. `text`)
     - `"dialog.speaking_start"`
     - `"dialog.speaking_end"` (`interrupted`: boolean)
     - `"dialog.ended"` (`reason`: `"stop"|"idle"|"alice"|"false_wake"|"command"|"error"`)
   - `"say"`: `jarvis.say(text)` (до 600 символов).
+    - `jarvis.sound("gong.mp3")` **(новое)** -> `true` или `false, reason`: сыграть звук из папки плагина. MP3, WAV или Ogg Opus, файл до 1 МБ, звучит не дольше 30 с. `reason`: `"busy"` — идёт разговор, звонок или будильник; `"quiet"` — ночной режим.
+  - `"dialog.start"` **(новое)**: колонка сама начинает разговор. Открывает и `jarvis.dialog.close()` / `active()`.
+    - `jarvis.dialog.start(text, { context = "...", assistant = "...", join = false })` -> `true` или `false, reason`.
+    - Колонка произносит `text` (до 600 символов) голосом ассистента и слушает ответ без имени. Ассистент помнит свой вопрос. Человек промолчал — разговор закроется сам.
+    - `context` (до 4000 символов) — что ассистенту знать, чтобы продолжить. Вслух не звучит.
+    - `assistant` — имя или id ассистента, по умолчанию текущий.
+    - `join = true` — если разговор уже идёт и в нём пауза, сказать фразу в нём. Так удобно отдавать результат долгой задачи. `context` при этом не передаётся.
+    - `reason`: `"not_allowed"` — хозяин не включил «Может начинать разговор» на странице плагина (по умолчанию выключено), `"busy"` — разговор, звонок или будильник, `"quiet"` — ночь или «Не беспокоить», `"mic_off"` — микрофон выключен, `"often"` — прошло меньше минуты с прошлого раза, `"no_assistant"` — нет такого ассистента. На `"busy"` повтори по таймеру, на остальные не настаивай.
+    - Rust с `api: 2`: `host.call("dialog.start", { text, context, assistant, join })` -> `{ ok, reason }`.
+    - Готовый пример с расписанием: [`plugins/examples/lua-evening`](../plugins/examples/lua-evening).
   - Уборка перед удалением (`0.11.6+`): если в возвращённой таблице есть `on_uninstall = function() ... end`, ядро вызовет её, когда пользователь удаляет плагин (до 5 с). Здесь можно отозвать токен на сервере. Всё, что лежит в `jarvis.store`, и папку плагина ядро сотрёт само. Обновление, переустановка из файла и выключение плагина эту функцию не вызывают, данные остаются. Rust-плагин с `api: 2` получает запрос `uninstall`.
   - `"dialog"` (`0.11.6+`): закончить разговор с ассистентом, например когда плагин включил книгу или радио и микрофон больше не нужен.
     - `jarvis.dialog.close()` -> `true|false`: ассистент договорит текущий ответ, и разговор закроется. `false` — разговора сейчас нет.
@@ -205,7 +226,7 @@
     - `jarvis.dialog.active()` -> `true|false`: идёт ли разговор.
   - `"ask"`: `jarvis.ask(text, { speak = false })` -> `{ ok = true, answer = "..." }` или `{ ok = false, error = "..." }` (таймаут 95 с, продлевает wall-clock плагина; также открывает `transcribe`).
   - `"transcribe"`: `jarvis.transcribe(audio_b64, { format = "ogg", language = "ru" })` -> `{ ok = true, text = "..." }` или `{ ok = false, error = "..." }` (таймаут 90 с).
-  - `"storage"`: `jarvis.store.get(key)` / `jarvis.store.set(key, val)` (`nil` удаляет; ключ 1..256 байт; всего <= 256 КБ; файл `plugins-data/<id>.json` переживает обновление).
+  - `"storage"`: `jarvis.store.get(key)` / `jarvis.store.set(key, val)` (`nil` удаляет; ключ 1..256 байт; всего <= 256 КБ; файл `plugins-data/<id>.json` переживает обновление). `jarvis.store.keys()` **(новое)** — список ключей.
   - `"timers"`: `jarvis.timers.after(ms, fn)`, `jarvis.timers.every(ms, fn)` (от 100 мс до 7 суток, до 64 таймеров; с правом `"spectrum"` повтор от **33 мс** для подсветки ~30 кадров/с), `jarvis.timers.cancel(id)`.
   - `"plugins"` (`0.11.2+`, Plugin-to-Plugin API): вызов инструментов других плагинов через ядро.
     - `jarvis.plugins.list()` -> `{ { id, name, version, tools = { { name, description, parameters } } }, ... }` — запущенные плагины с инструментами, кроме себя.
@@ -219,6 +240,8 @@
   - `"network"` + `network_allow` (точный хост, origin, `*.suffix` или CIDR `192.168.0.0/16`): `jarvis.fetch(url, opts)`:
     - `opts`: `{ method = "GET"|"POST"|..., headers = { ["K"] = "V" }, timeout_ms = 1000..25000, body = "..." (<=1 МБ) | body_base64 = "..." (<=3 МБ) | multipart = { { name="...", value="..." } | { name="...", filename="...", content_type="...", data_base64="..." } } (<=4 МБ), response_encoding = "utf8"|"base64" }`.
     - Возвращает `{ status = number, ok = boolean, body = string }` (или `body_base64` при `response_encoding = "base64"`).
+    - `headers` в ответе **(новое)** — заголовки, имена строчными буквами: `res.headers["retry-after"]`. Повторы через запятую, у `set-cookie` — с новой строки.
+    - `jarvis.fetch_async(url, opts_or_nil, function(res) ... end)` **(новое)** — то же, но плагин не ждёт и отвечает на другие вызовы. Неверный адрес или параметры бросают ошибку сразу. Ошибка сети приходит в функцию: `{ ok = false, status = 0, error = "..." }`. До 16 ожидающих ответов вместе с `call_async`, на ответ до 60 с.
     - **Важно:** HTTP 4xx/5xx НЕ бросают исключение (`res.ok == false`), а ошибки сети/VPN/таймаута/редиректа/allowlist БРОСАЮТ Lua-ошибку -> всегда оборачивай `jarvis.fetch` и `jarvis.json.decode` в `pcall`!
     - Редиректы: до 5 для `GET`/`HEAD`, запрещён переход `https -> http`, запрещён редирект с пользовательскими `headers` на другой origin, запрещены URL с `user:pass@`.
     - **Старт после включения (`0.11.5+`):** плагины с правом `"network"` ядро запускает, когда у колонки есть сеть и верное время, но ждёт не дольше 60 с. `jarvis.online()` -> `true|false` говорит, есть ли сеть и время сейчас. Если при старте вернулось `false`, не считай вход сброшенным и не проси пользователя подключиться заново: повтори запрос по таймеру.
@@ -260,6 +283,7 @@ return {
     -- text уже нормализован: нижний регистр, ё -> е, без пунктуации, без «джарвис»
     -- ctx.speaker = { id, name, profile_id, score, confident }, если голос записан в панели и узнан.
     -- Не узнан: ctx == nil, поэтому проверяйте `ctx and ctx.speaker`. Привязывайте данные к id, имя может смениться.
+    -- (новое) То же приходит вторым аргументом в handler инструмента: handler = function(args, ctx) ... end
     if text == "проверь мой сервис" or text == "статус моего сервиса" then
       return "Сервис работает штатно."
     end
@@ -288,6 +312,36 @@ return {
   },
 }
 ```
+
+### Живая страница плагина (новое)
+
+Страница настроек строится по `settings` из `plugin.json`. С `"live_page": true` плагин дополняет её на ходу: подставляет варианты в списки, меняет подсказки, прячет лишние поля и показывает данные под настройками. Источник любой: JSON из папки плагина, ответ сервера, `jarvis.store`.
+
+```lua
+page_render = function(req)
+  local cities = jarvis.json.read("cities.json") or {}   -- { { "id": "msk", "name": "Москва" }, ... }
+  local options = {}
+  for _, c in ipairs(cities) do options[#options + 1] = { value = c.id, label = c.name } end
+  return {
+    title = "Города",
+    fields = { city = { options = options, hint = "Всего: " .. #cities } },
+    blocks = { { type = "stat", value = #cities, label = "городов в файле" } },
+  }
+end
+```
+
+- Панель вызывает `page_render(req)` при открытии страницы и после каждой правки поля. `req.values` — что сейчас стоит в полях, даже если не нажали «Сохранить»; `req.changed` — какое поле поменяли. Паролей в `req.values` нет, бери их из `jarvis.settings`. На ответ есть **15 с**.
+- `fields[ключ]` меняет только поля, объявленные в `settings`:
+  - `options` — варианты для `select`: строки, числа или `{ value, label }`, до 500. В `plugin.json` у такого поля **не указывай** `options`, иначе ядро примет только их;
+  - `label`, `hint`, `unit`, `min`, `max`, `step`, `hidden = true`;
+  - `value` — подставить значение в поле. Сохранит его человек кнопкой. Для `password` не действует;
+  - `fields` — то же для полей внутри `table`, `repeater` и `sequence`.
+- `min` и `max` меняют только ползунок на странице. При сохранении ядро проверяет границы из `plugin.json`.
+- `title`, `subtitle` и `blocks` рисуются под настройками. Блоки те же, что у [виджетов](WIDGETS.md#из-чего-состоит-виджет), HTML не поддерживается.
+- Кнопки и переключатели в блоках вызывают `page_action({ action, payload, values })`. Ответ: `{ message = "..." }` и, если нужно обновить страницу сразу, ещё `fields` и `blocks`. Без них панель вызовет `page_render` снова.
+- Не ходи в сеть на каждый вызов: запомни ответ и обновляй по таймеру.
+- Rust: те же запросы `"panel.page.render"` и `"panel.page.action"`.
+- Готовый пример, где списки зависят друг от друга: [`plugins/examples/lua-recipes`](../plugins/examples/lua-recipes).
 
 ### Контракты провайдеров (если указаны в `provides`)
 - `"llm"` -> `chat(req)`: `req = { messages, model, tools }`; вернуть строку или `{ text = "", tool_calls = { { id = "call_1", name = "...", arguments = "{...}" } } }`.

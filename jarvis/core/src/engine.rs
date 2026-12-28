@@ -99,6 +99,9 @@ impl ConversationProfile {
     }
 }
 
+/// Источник активации: разговор начал плагин, а не человек.
+const BY_PLUGIN: &str = "плагин";
+
 #[derive(Default)]
 struct St {
     live: Option<Arc<dyn Session>>,
@@ -116,6 +119,8 @@ struct St {
     whispered: bool,
     /// Имя узнали только по порогу для шёпота: оно могло и послышаться.
     misheard: bool,
+    /// Разговор начинает плагин: первая фраза и приняли ли её.
+    opening: Option<(crate::plugins::talk::Opening, bool)>,
     /// Имя сказали голосом, но тихо или издалека: на столько поднимаем речь для модели.
     far_boost_db: i64,
     hold_echo: usize, // столько отсчётов с начала hold мог звучать отклик («Да?»)
@@ -3032,6 +3037,54 @@ impl Engine {
         true
     }
 
+    /// Плагин просит начать разговор. Ошибка — почему сейчас нельзя.
+    pub fn start_dialog_by_plugin(self: &Arc<Self>, plugin: &str, opening: crate::plugins::talk::Opening) -> Result<(), &'static str> {
+        if self.mic.is_muted() {
+            return Err("mic_off");
+        }
+        if self.store.is_night() || self.store.with(|s| s.dnd()) {
+            return Err("quiet");
+        }
+        let (live, sounding) = {
+            let st = self.st.lock().unwrap();
+            (st.live.clone(), st.playback_ends_at.is_some_and(|end| Instant::now() < end + PLAYBACK_TAIL_GRACE))
+        };
+        if let Some(live) = live.filter(|_| opening.join) {
+            let d = live.dialog();
+            let turn = d.user_turn_snapshot();
+            let silent = d.is_turn_complete() && d.delegations() == 0 && !sounding
+                && turn.user_turns > 0 && turn.since_last_user_chunk > Duration::from_secs(1);
+            if !silent || d.close_requested() || d.close_after_reply_requested() {
+                return Err("busy");
+            }
+            log::info!("плагин {plugin}: говорит в разговоре «{}»", crate::plugins::clip(&opening.text, 120));
+            // Провайдер может ждать ответа сети, а плагин ждать не должен.
+            std::thread::Builder::new().name("plugin-say".into()).stack_size(256 * 1024).spawn(move || {
+                live.dialog().ask();
+                if let Err(error) = live.say(&opening.text) {
+                    log::info!("плагин: фраза не прозвучит: {error}");
+                }
+            }).map_err(|_| "busy")?;
+            return Ok(());
+        }
+        let alice = self.alice_interaction.lock().unwrap().active(Instant::now());
+        if self.note_busy() || alice || self.recording_word.load(Ordering::Acquire) {
+            return Err("busy");
+        }
+        let profile = if opening.assistant.is_empty() { None } else {
+            Some(self.store.with(|s| s.find_profile(&opening.assistant)).ok_or("no_assistant")?.id)
+        };
+        log::info!("плагин {plugin}: начинает разговор «{}»", crate::plugins::clip(&opening.text, 120));
+        self.st.lock().unwrap().opening = Some((opening, false));
+        self.begin_wake_profile(BY_PLUGIN, "", 1.0, None, profile, None);
+        let mut st = self.st.lock().unwrap();
+        if st.opening.as_ref().is_some_and(|(_, accepted)| *accepted) {
+            return Ok(());
+        }
+        st.opening = None;
+        Err("busy")
+    }
+
     pub fn talking(&self) -> bool {
         let st = self.st.lock().unwrap();
         st.busy || st.live.is_some() || self.saying.load(Ordering::Relaxed)
@@ -3208,6 +3261,10 @@ impl Engine {
             st.in_phrase = None;
             st.whispered = false;
             st.misheard = false;
+            match st.opening.as_mut().filter(|_| source == BY_PLUGIN) {
+                Some((_, accepted)) => *accepted = true,
+                None => st.opening = None,
+            }
             st.far_boost_db = 0;
             st.hold_echo = 0;
             st.holding = true;
@@ -3412,7 +3469,11 @@ impl Engine {
                     e.leds.set(Mode::Off);
                 }
                 if let Some(failure) = failure && queued.is_none() && !e.mic.is_muted() {
-                    e.announce_voice_failure(failure);
+                    if source_label == BY_PLUGIN {
+                        log::info!("плагин не смог начать разговор: {}", failure.detail);
+                    } else {
+                        e.announce_voice_failure(failure);
+                    }
                 }
                 if let Some(pw) = queued {
                     e.begin_wake_profile(&pw.source, &pw.phrase, pw.prob, None, pw.profile_id, None);
@@ -3599,6 +3660,7 @@ impl Engine {
             rules::addressing(phrase)
                 + if st.misheard { rules::MISHEARD } else if st.in_phrase.is_some() { rules::MENTIONED } else { "" }
                 + rules::WHISPER_RULES + if st.whispered { rules::WHISPER_NOW } else { "" }
+                + &st.opening.as_ref().map(|(o, _)| rules::opened_by_plugin(o)).unwrap_or_default()
         };
         if p.is_classic() {
             return crate::classic_voice::Classic::open_with(
@@ -3720,7 +3782,30 @@ impl Engine {
             self.play_timer_chime(None);
             return;
         }
-        let s = crate::sounds::load(kind, crate::sounds::NATIVE_RATE);
+        self.play_decoded(&crate::sounds::load(kind, crate::sounds::NATIVE_RATE));
+    }
+
+    /// Короткий звук из файла плагина: MP3, WAV или Ogg Opus, не длиннее 30 секунд.
+    pub fn sound_by_plugin(self: &Arc<Self>, plugin: &str, bytes: Vec<u8>) -> Result<(), &'static str> {
+        if self.store.is_night() {
+            return Err("quiet");
+        }
+        if self.note_busy() {
+            return Err("busy");
+        }
+        let (e, plugin) = (self.clone(), plugin.to_owned());
+        std::thread::Builder::new().name("plugin-sound".into()).stack_size(512 * 1024).spawn(move || {
+            match crate::sounds::decode_audio(&bytes, crate::sounds::NATIVE_RATE) {
+                Ok(mut s) => {
+                    s.pcm.truncate(s.rate * 30);
+                    if !e.note_busy() { e.play_decoded(&s); }
+                }
+                Err(error) => log::info!("плагин {plugin}: звук не прочитан: {error}"),
+            }
+        }).map(|_| ()).map_err(|_| "busy")
+    }
+
+    fn play_decoded(&self, s: &crate::sounds::DecodedSound) {
         if self.player.start_with_role(s.rate, crate::bluetooth::AudioRole::SystemSound).is_ok() {
             self.player.set_direct(s.native);
             let _ = self.player.write(&vec![0; s.rate / 10]);
@@ -4628,6 +4713,11 @@ impl Engine {
             let (_, init_stats) = {
                 let first_whisper = self.ear.lock().unwrap().first(preroll.len());
                 let mut st = self.st.lock().unwrap();
+                if st.opening.is_some() {
+                    // Человек ещё ничего не говорил: шум комнаты модели не нужен.
+                    st.hold.clear();
+                    st.hold_clean.clear();
+                }
                 let far = if first_whisper.is_some() { 0 } else { st.far_boost_db };
                 st.first_whisper = first_whisper;
                 handoff_initial_audio(
@@ -4720,6 +4810,14 @@ impl Engine {
         }
         let x = sess.clone().unwrap();
         let out = out.unwrap();
+        let opening = self.st.lock().unwrap().opening.as_ref().map(|(o, _)| o.text.clone());
+        let opened = opening.is_some();
+        if let Some(text) = opening {
+            x.dialog().ask();
+            if let Err(error) = x.say(&text) {
+                log::info!("плагин: первая фраза не прозвучит: {error}");
+            }
+        }
         let mut tick = Instant::now();
         let mut output_error = false;
         loop {
@@ -4870,7 +4968,8 @@ impl Engine {
                             if misheard {
                                 self.doubt.lock().unwrap().confirmed();
                             }
-                            if p.single_reply {
+                            // Первая фраза плагина — ещё не ответ: на неё человек только собирается ответить.
+                            if p.single_reply && !(opened && x.dialog().user_turns() == 0) {
                                 x.dialog().block_followups();
                             }
                             if p.engine == "gemini" && last_voice.is_none() {
@@ -8640,6 +8739,86 @@ end}"#).unwrap();
             bio,
             raw_mic,
         )
+    }
+
+    fn opening(text: &str) -> crate::plugins::talk::Opening {
+        crate::plugins::talk::Opening::parse(text, &serde_json::json!({"context": "Вчера был дождь"})).unwrap()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_plugin_does_not_start_talking_at_a_bad_moment() {
+        let dir = std::env::temp_dir().join(format!("jarvis-opening-{}", crate::settings::rand_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = new_test_engine(&dir);
+        let start = |o| engine.start_dialog_by_plugin("demo", o);
+        assert_eq!(start(crate::plugins::talk::Opening { assistant: "Никто".into(), ..opening("Привет") }), Err("no_assistant"));
+        engine.mic.set_muted(true);
+        assert_eq!(start(opening("Привет")), Err("mic_off"));
+        engine.mic.set_muted(false);
+        engine.store.update(|s| { s.modes.dnd = true; Ok::<_, std::io::Error>(()) }).unwrap();
+        if engine.store.with(|s| s.dnd()) { assert_eq!(start(opening("Привет")), Err("quiet")); }
+        engine.store.update(|s| { s.modes.dnd = false; Ok::<_, std::io::Error>(()) }).unwrap();
+        engine.st.lock().unwrap().busy = true;
+        assert_eq!(start(opening("Привет")), Err("busy"));
+        assert_eq!(engine.sound_by_plugin("demo", vec![]), Err("busy"));
+        // Обычная активация чужую первую фразу не подхватит.
+        engine.st.lock().unwrap().busy = false;
+        engine.st.lock().unwrap().opening = Some((opening("Привет"), false));
+        engine.trigger("кнопка", 1.0);
+        assert!(engine.st.lock().unwrap().opening.is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Весь путь: плагин начинает, колонка произносит его фразу и дальше слушает ответ без имени.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_plugin_opens_a_dialog_and_the_speaker_listens() {
+        use std::{os::unix::fs::PermissionsExt, time::Duration};
+        let dir = std::env::temp_dir().join(format!("jarvis-opened-{}", crate::settings::rand_hex(6)));
+        std::fs::create_dir_all(dir.join("plugins/voice")).unwrap();
+        let helper = dir.join("mini1-pcm");
+        std::fs::write(&helper, "#!/bin/sh\nexec cat >/dev/null\n").unwrap();
+        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(dir.join("plugins/voice/plugin.json"), serde_json::json!({"id":"voice","name":"voice","version":"1","kind":"lua",
+            "category":"assistant","main":"main.lua","provides":["stt","llm","tts"]}).to_string()).unwrap();
+        std::fs::write(dir.join("plugins/voice/main.lua"), r#"
+            local said = {}
+            return {
+                transcribe = function() return {text = ''} end,
+                chat = function() return 'ответ' end,
+                speak = function(req)
+                    said[#said + 1] = req.text
+                    jarvis.status(table.concat(said, '|'))
+                    return {audio = jarvis.base64.encode(string.rep('\0\32\0\224', 6000)), rate = 24000}
+                end,
+            }"#).unwrap();
+        let engine = test_engine_with_player(&dir, &dir);
+        engine.host.load().await;
+        engine.store.update(|s| {
+            s.profiles[0] = super::Profile { mode: "classic".into(), engine: "classic".into(), stt_engine: "voice".into(),
+                llm_engine: "voice".into(), tts_engine: "voice".into(), single_reply: true, ..s.profiles[0].clone() };
+            Ok::<_, std::io::Error>(())
+        }).unwrap();
+        engine.start_dialog_by_plugin("demo", opening("Как прошёл день?")).unwrap();
+        assert_eq!(engine.start_dialog_by_plugin("demo", opening("Ещё раз?")), Err("busy"));
+        let said = || engine.host.list()[0]["status"].as_str().unwrap_or("").to_string();
+        for _ in 0..200 {
+            if !said().is_empty() { break; }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(said(), "Как прошёл день?", "{:?}", engine.journal.page(None).0.iter().map(|t| serde_json::json!(t)).collect::<Vec<_>>());
+        // Даже в режиме одного ответа первую фразу за ответ не считаем: микрофон остаётся открытым.
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        {
+            let st = engine.st.lock().unwrap();
+            let live = st.live.clone();
+            drop(st);
+            let live = live.expect("разговор продолжается");
+            assert!(!live.dialog().followups_blocked() && !live.dialog().close_requested());
+        }
+        assert!(engine.dialog_active());
+        engine.stop("тест");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// Плеер открыт весь разговор: раньше из-за этого вопрос на шёпот не проверяли ни разу, и ответ

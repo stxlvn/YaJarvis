@@ -4,7 +4,7 @@
   import ServiceEditor from "#components/ServiceEditor/ServiceEditor.svelte";
   import VpnPage from "#components/ServiceEditor/VpnPage.svelte";
   import { reload } from "#state/panelState.js";
-  import { removeConnectionPlugin, setConnectionPluginEnabled, updateConnectionPlugin, uploadConnectionPlugin } from "#state/connections.js";
+  import { allowPluginDialog, removeConnectionPlugin, setConnectionPluginEnabled, updateConnectionPlugin, uploadConnectionPlugin } from "#state/connections.js";
   import { PL_KIND, plCatItem, plHasUpdate, plInstalled, plSize, plSourceUrl } from "#state/plugins.js";
   import PluginSettings from "../../connections/[...openKey]/components/ConnectionDialog/PluginSettings.svelte";
   import PluginName from "./PluginName.svelte";
@@ -30,6 +30,12 @@
   async function toggle(next) {
     toggling = true;
     try { await setConnectionPluginEnabled(installed.id, next); }
+    finally { toggling = false; }
+  }
+
+  async function allowDialog(next) {
+    toggling = true;
+    try { await allowPluginDialog(installed.id, next); }
     finally { toggling = false; }
   }
 
@@ -73,6 +79,13 @@
         {:else}{item.about || "Без описания"}{/if}
       </small>
     </div>
+    {#if installed.dialog_start !== undefined}
+      <div class="f">
+        <label for="plugin-dialog">Может начинать разговор</label>
+        <SettingSelect id="plugin-dialog" label="Плагин может начинать разговор" value={installed.dialog_start} disabled={toggling} onchange={allowDialog} />
+        <small>Колонка заговорит сама и будет слушать ответ без имени. Ночью, в режиме «Не беспокоить» и с выключенным микрофоном плагин этого не сделает.</small>
+      </div>
+    {/if}
     <div class="f">
       <label for="plugin-update">Версия</label>
       {#if plHasUpdate(installed, update)}

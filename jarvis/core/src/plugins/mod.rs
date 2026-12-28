@@ -7,6 +7,8 @@ pub mod card;
 pub mod types;
 pub mod widget;
 pub mod wake_access;
+pub mod talk;
+pub mod page;
 pub mod coresvc;
 pub mod install;
 mod builtin;
@@ -396,6 +398,9 @@ pub struct Manifest {
     pub reboot_on_update: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub pages: Vec<Page>,
+    /// Плагин сам дополняет страницу своих настроек: варианты, подсказки, данные.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub live_page: bool,
     /// Права Lua-плагина (что ему можно): network, say, tools, commands…
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<String>,
@@ -687,6 +692,9 @@ pub struct PluginState {
     pub wake_access: Option<wake_access::Grant>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub approved_prefixes: Vec<String>,
+    /// Хозяин разрешил плагину самому начинать разговор.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub starts_dialog: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
     pub enabled: bool,
@@ -699,7 +707,7 @@ pub struct PluginState {
 
 impl Default for PluginState {
     fn default() -> Self {
-        PluginState { approved_prefixes: Vec::new(), wake_access: None, removed: false, enabled: true, source: "file".into(), official: false, installed_at: now_rfc3339(), settings: Map::new() }
+        PluginState { approved_prefixes: Vec::new(), wake_access: None, starts_dialog: false, removed: false, enabled: true, source: "file".into(), official: false, installed_at: now_rfc3339(), settings: Map::new() }
     }
 }
 
@@ -751,6 +759,10 @@ pub struct Hooks {
     pub say: Box<dyn Fn(String) + Send + Sync>,
     /// Закончить текущий разговор с ассистентом (`true`: сразу). false, если разговора нет.
     pub dialog_close: Box<dyn Fn(&str, bool) -> bool + Send + Sync>,
+    /// Сыграть звук из плагина. Ошибка — почему сейчас нельзя.
+    pub sound: Box<dyn Fn(&str, Vec<u8>) -> Result<(), &'static str> + Send + Sync>,
+    /// Начать разговор по просьбе плагина: (плагин, с чего начать).
+    pub dialog_start: Box<dyn Fn(&str, talk::Opening) -> Result<(), &'static str> + Send + Sync>,
     /// Идёт ли сейчас разговор с ассистентом.
     pub dialog_active: Box<dyn Fn() -> bool + Send + Sync>,
     pub alice: Box<dyn Fn(String, bool) -> BoxFut<bool> + Send + Sync>,
@@ -769,6 +781,8 @@ impl Default for Hooks {
             event: Box::new(|_, _, _| {}),
             say: Box::new(|_| {}),
             dialog_close: Box::new(|_, _| false),
+            sound: Box::new(|_, _| Err("busy")),
+            dialog_start: Box::new(|_, _| Err("busy")),
             dialog_active: Box::new(|| false),
             alice: Box::new(|_, _| Box::pin(async { false })),
             info: Box::new(|| json!({})),
@@ -800,14 +814,14 @@ impl Runtime {
             Runtime::Lua(n) => n.tools(),
         }
     }
-    pub async fn call_tool(&self, name: &str, args: &str) -> Option<String> {
+    pub async fn call_tool(&self, name: &str, args: &str, speaker: Option<&crate::bio::SpeakerMatch>) -> Option<String> {
         match self {
             Runtime::Builtin(_) | Runtime::Official(_) => None,
-            Runtime::Process(n) => n.call_tool(name, args).await,
+            Runtime::Process(n) => n.call_tool(name, args, speaker).await,
             #[cfg(feature = "native-plugins")]
             Runtime::Native(n) => n.call_tool(name, args).await,
             #[cfg(feature = "lua")]
-            Runtime::Lua(n) => n.call_tool(name, args).await,
+            Runtime::Lua(n) => n.call_tool(name, args, speaker).await,
         }
     }
     /// Инструмент со структурным ответом для другого плагина. `ctx`: `{caller, request_id}`.
@@ -1882,8 +1896,13 @@ impl Host {
     }
 
     pub async fn call_tool(&self, name: &str, args: &str) -> Option<String> {
+        self.call_tool_by(name, args, None).await
+    }
+
+    /// `speaker` — кто попросил, если голос узнан.
+    pub async fn call_tool_by(&self, name: &str, args: &str, speaker: Option<&crate::bio::SpeakerMatch>) -> Option<String> {
         for rt in self.running() {
-            if let Some(r) = rt.call_tool(name, args).await {
+            if let Some(r) = rt.call_tool(name, args, speaker).await {
                 return Some(r);
             }
         }
@@ -2236,6 +2255,9 @@ impl Host {
                 o.insert("running".into(), rt.as_ref().is_some_and(Runtime::running).into());
                 o.insert("official".into(), st.official.into());
                 o.insert("source".into(), st.source.into());
+                if m.permissions.iter().any(|p| p == talk::PERMISSION) {
+                    o.insert("dialog_start".into(), st.starts_dialog.into());
+                }
                 if !err.is_empty() {
                     o.insert("error".into(), err.into());
                 }

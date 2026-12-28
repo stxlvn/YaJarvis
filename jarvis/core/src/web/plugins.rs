@@ -228,6 +228,15 @@ pub async fn wake_access(State(app): State<App>, Path(id): Path<String>,
     }
 }
 
+/// Разрешить плагину самому начинать разговор.
+pub async fn dialog_start(State(app): State<App>, Path(id): Path<String>, Json(allowed): Json<bool>) -> Response {
+    let Ok(_operation) = PACKAGE_CHANGE.try_lock() else { return package_busy(); };
+    match app.plugins.allow_dialog_start(&id, allowed) {
+        Ok(()) => ok(),
+        Err(reason) => bad(reason),
+    }
+}
+
 pub async fn enable(State(app): State<App>, Path(id): Path<String>, body: Bytes) -> Response {
     let Ok(_operation) = PACKAGE_CHANGE.try_lock() else { return package_busy(); };
     let req: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
@@ -247,6 +256,14 @@ pub async fn card_action(
 ) -> Response {
     match app.plugins.card_action(&id, &action, input).await {
         Ok(result) => reply(StatusCode::OK, result),
+        Err(error) => bad(error),
+    }
+}
+
+/// Живая страница плагина: что подставить в поля и что показать под ними.
+pub async fn page(State(app): State<App>, Path(id): Path<String>, Json(request): Json<crate::plugins::page::Request>) -> Response {
+    match app.plugins.plugin_page(&id, request).await {
+        Ok(page) => reply(StatusCode::OK, page),
         Err(error) => bad(error),
     }
 }

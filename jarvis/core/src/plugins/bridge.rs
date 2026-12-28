@@ -285,10 +285,17 @@ impl Host {
                 (self.hooks.say)(clip(params["text"].as_str().unwrap_or(""), 600));
                 Ok(Value::Null)
             }
-            "dialog.close" if has("dialog") => {
+            "dialog.close" if has("dialog") || has(super::talk::PERMISSION) => {
                 Ok(json!((self.hooks.dialog_close)(&m.id, params["now"].as_bool().unwrap_or(false))))
             }
-            "dialog.active" if has("dialog") => Ok(json!((self.hooks.dialog_active)())),
+            "dialog.start" if has(super::talk::PERMISSION) => {
+                let opening = super::talk::Opening::parse(params["text"].as_str().unwrap_or(""), &params)?;
+                Ok(match self.start_dialog(&m.id, opening) {
+                    Ok(()) => json!({"ok": true}),
+                    Err(reason) => json!({"ok": false, "reason": reason}),
+                })
+            }
+            "dialog.active" if has("dialog") || has(super::talk::PERMISSION) => Ok(json!((self.hooks.dialog_active)())),
             "network" if has("network") => Ok((self.hooks.network)(&m.id)),
             "realtime.event" if m.provides("realtime") => {
                 crate::plugin_voice::on_event(&m.id, params);

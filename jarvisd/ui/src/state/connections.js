@@ -416,6 +416,16 @@ export function setConnectionPluginEnabled(id, enabled) {
   return plEnable(id, enabled, () => refreshConnectionState(view));
 }
 
+/** Разрешить плагину самому начинать разговор. */
+export async function allowPluginDialog(id, allowed) {
+  const view = connectionView;
+  try {
+    await api("POST", `/api/plugins/${encodeURIComponent(id)}/dialog-start`, allowed);
+    await plLoad();
+    await refreshConnectionState(view);
+  } catch (error) { toast(error.message, true); }
+}
+
 export function removeConnectionPlugin(id, button = null) {
   const view = connectionView;
   return plRemove(button, id, async () => {
