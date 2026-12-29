@@ -271,6 +271,16 @@ pub fn unpack(raw: &[u8]) -> Result<(BTreeMap<String, Vec<u8>>, Manifest), Strin
     Ok((files, plan.manifest))
 }
 
+/// Запас, который остаётся колонке после установки плагина, МБ.
+const SPARE_MB: u64 = 3;
+
+fn no_room(free: u64, size: u64) -> Option<String> {
+    let need = (size >> 20) + SPARE_MB;
+    (free > 0 && free < need).then(|| format!(
+        "Мало места: на колонке свободно {free} МБ, а нужно {need} МБ, чтобы после установки остался запас. Удалите ненужный плагин, тему или свои звуки"
+    ))
+}
+
 pub fn free_mb(dir: &Path) -> u64 {
     #[cfg(unix)]
     {
@@ -284,17 +294,6 @@ pub fn free_mb(dir: &Path) -> u64 {
     }
     let _ = dir;
     0
-}
-
-/// После установки на колонке должно остаться место для настроек и журнала.
-const SPARE_MB: u64 = 2;
-
-/// Не хватает места под плагин: что сказать владельцу. `free` 0 — измерить не удалось, ставим.
-fn no_room(free: u64, bytes: u64) -> Option<String> {
-    let size = (bytes >> 20) + 1;
-    let needed = size + SPARE_MB;
-    (free > 0 && free < needed).then(|| format!(
-        "не хватает места в хранилище колонки: свободно {free} МБ, а нужно {needed} МБ ({size} МБ займёт плагин, {SPARE_MB} МБ остаётся про запас). Удалите ненужный плагин или свои звуки"))
 }
 
 struct TempFile(std::path::PathBuf);
@@ -555,8 +554,9 @@ impl Host {
         } else {
             None
         };
-        if let Some(why) = no_room(free_mb(&self.data_dir), plan.total_hint) {
-            return Err(why);
+        let free = free_mb(&self.data_dir);
+        if let Some(error) = no_room(free, plan.total_hint) {
+            return Err(error);
         }
         let dst = self.dir().join(&m.id);
         let tmp = self.dir().join(format!("{}.tmp", m.id));
@@ -1016,6 +1016,15 @@ pub(super) mod tests {
     use super::*;
     use std::io::Write;
 
+    /// #457: «свободно 4 МБ, плагину нужно 3 МБ».
+    #[test]
+    fn refusal_names_the_space_that_is_really_needed() {
+        let error = no_room(4, 2 * 1024 * 1024 + 7).unwrap();
+        assert!(error.contains("свободно 4 МБ") && error.contains("нужно 5 МБ"), "{error}");
+        assert_eq!(no_room(5, 2 * 1024 * 1024 + 7), None);
+        assert_eq!(no_room(0, 1 << 30), None, "место узнать не удалось");
+    }
+
     pub fn make_zip(files: &[(&str, &str)]) -> Vec<u8> {
         let mut w = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         for (n, b) in files {
@@ -1036,16 +1045,6 @@ pub(super) mod tests {
         // Незнакомую версию без GitHub не проверить: говорим об этом прямо и называем ту, что поставится.
         let error = is_original(&vpn("0.5.0"), "jarvis-plugin-arm64.zip", &ours, &known, nowhere).await.unwrap_err();
         assert!(error.contains("GitHub") && error.contains("0.4.0"), "{error}");
-    }
-
-    /// #457: «свободно 4 МБ, плагину нужно 3 МБ» — и отказ. Теперь названо всё, что нужно на самом деле.
-    #[test]
-    fn low_space_message_counts_the_reserve() {
-        let mb = |n: u64| n << 20;
-        let why = no_room(4, mb(2) + 5).unwrap();
-        assert!(why.contains("свободно 4 МБ, а нужно 5 МБ (3 МБ займёт плагин, 2 МБ остаётся про запас)"), "{why}");
-        assert_eq!(no_room(5, mb(2) + 5), None);
-        assert_eq!(no_room(0, mb(50)), None, "измерить не удалось");
     }
 
     #[test]
