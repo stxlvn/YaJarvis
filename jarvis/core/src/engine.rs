@@ -6774,6 +6774,12 @@ impl Engine {
         {
             return HandleResult::Pass;
         }
+        // Раньше плеера: у давно остановленного плагина «дальше» включило бы трек посреди рассказа.
+        if !self.music.state().proposal
+            && bare_next_stays_in_talk(&cmd, x.dialog().user_turns(), self.music_playing(), self.music.paused_recently())
+        {
+            return HandleResult::Pass;
+        }
         let rt = &self.rt;
         if !(self.alarm_blocks_voice() && self.is_alarm_streaming())
             && let Some(answer) = rt.block_on(self.music.control(&self.host, &cmd))
@@ -6781,9 +6787,6 @@ impl Engine {
             quiet();
             note("музыка", &answer);
             return HandleResult::DoneSay(answer);
-        }
-        if bare_next_stays_in_talk(&cmd, x.dialog().user_turns(), self.music_playing(), self.music.paused_recently()) {
-            return HandleResult::Pass;
         }
         let speaker = rt.block_on(speaker_slot.wait(Duration::from_millis(600)));
         let (outcome, by) = rt.block_on(async {

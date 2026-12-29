@@ -231,7 +231,7 @@
   {/if}
   {#if ownLamps.length}
     <div class="f">
-      <label for="led-lamp-plan">Включать по расписанию</label>
+      <label for="led-lamp-plan">Лампа по расписанию</label>
       <SettingSelect id="led-lamp-plan" label="Лампа по расписанию" value={lampPlan.enabled} disabled={!!saving} onchange={enablePlan} />
       <small>Загорается вечером и гаснет утром, в течение минуты после заданного времени. Если ночью выключить лампу или сменить её, до утра расписание её не трогает.</small>
     </div>

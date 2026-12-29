@@ -602,7 +602,8 @@ impl Music {
     /// «Громче» и «тише» относятся не к динамику Станции: музыка идёт с телефона или звучит в наушниках.
     /// Наушники подключены, а играет сама Станция (Алиса, плагин со своим выходом) — громкость её.
     pub(crate) fn remote_volume(&self) -> bool {
-        self.phone.playing() || crate::bluetooth::media::headphones() && (crate::bluetooth::mix::music() || !self.playing())
+        self.phone.playing() || crate::bluetooth::media::headphones()
+            && (crate::bluetooth::mix::music() || !self.playing() && crate::bluetooth::current_routes().voice)
     }
 
     /// Шаг громкости телефона или наушников. None — менять громкость Станции.

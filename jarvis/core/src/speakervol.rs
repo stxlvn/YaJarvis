@@ -2149,7 +2149,10 @@ pub fn watch_night(store: Store, leds: std::sync::Arc<Leds>) {
             }
             let now = store.now();
             let (wanted, inside) = store.with(|s| (crate::led_scene::Lamp::parse(&s.lamp_schedule.lamp), s.lamp_schedule.inside(&now)));
-            if let Some(wanted) = wanted {
+            // Лампы из расписания на этой колонке может не быть (настройки с другой модели): берём свою.
+            let wanted = wanted.filter(|lamp| leds.lamps().contains(lamp)).or_else(|| leds.lamps().first().copied());
+            // Сразу после включения часы без сети стоят на прошлом времени.
+            if let Some(wanted) = wanted && uptime_s() > 300.0 {
                 lamp.step(inside, wanted, leds.lamp(), |lamp| leds.set_lamp(lamp));
             }
             let s = store.clone();
@@ -2157,6 +2160,11 @@ pub fn watch_night(store: Store, leds: std::sync::Arc<Leds>) {
             tokio::time::sleep(Duration::from_secs(60)).await;
         }
     });
+}
+
+fn uptime_s() -> f64 {
+    std::fs::read_to_string("/proc/uptime").ok()
+        .and_then(|raw| raw.split_whitespace().next()?.parse().ok()).unwrap_or(f64::MAX)
 }
 
 use crate::led_scene::Lamp;
@@ -2176,10 +2184,10 @@ impl LampWatch {
     fn step(&mut self, inside: Option<bool>, wanted: Lamp, current: Option<Lamp>, mut set: impl FnMut(Option<Lamp>) -> bool) {
         let ours = self.lit.is_some() && current == self.lit;
         let done = match (self.inside == Some(true), inside) {
+            // Уже горит та же лампа — утром гасим и её, другую не трогаем.
             (false, Some(true)) => {
-                let light = current.is_none();
-                self.lit = light.then_some(wanted);
-                !light || set(Some(wanted))
+                self.lit = (current.is_none() || current == Some(wanted)).then_some(wanted);
+                current.is_some() || set(Some(wanted))
             }
             // В расписании выбрали другую лампу.
             (true, Some(true)) if ours && current != Some(wanted) => {
@@ -2216,6 +2224,8 @@ mod tests {
         assert_eq!(run(&mut w, Some(true), Night, None), Some(Night));
         assert_eq!(run(&mut w, Some(true), Lava, Some(Night)), Some(Lava), "в расписании выбрали другую");
         assert_eq!(run(&mut w, Some(false), Lava, Some(Lava)), None, "утро");
+        assert_eq!(run(&mut w, Some(true), Night, Some(Night)), Some(Night), "ночник уже горит");
+        assert_eq!(run(&mut w, Some(false), Night, Some(Night)), None, "утром гаснет и он");
         // Вечером уже горела другая лампа: не подменяем и утром не гасим.
         assert_eq!(run(&mut w, Some(true), Night, Some(Lava)), Some(Lava));
         assert_eq!(run(&mut w, Some(false), Night, Some(Lava)), Some(Lava));

@@ -276,6 +276,8 @@ impl Phone {
     pub(crate) async fn volume_step(&self, delta: i64) -> Option<PhoneStep> {
         #[cfg(unix)]
         if delta != 0 && headphones() {
+            // Два быстрых нажатия — два шага: иначе оба прочитали бы одну и ту же громкость.
+            let _guard = self.1.lock().await;
             return headphones_step(delta).await;
         }
         #[cfg(unix)]
@@ -376,7 +378,12 @@ async fn headphones_step(delta: i64) -> Option<PhoneStep> {
     let mac = super::RUNTIME.read().unwrap().connected_mac.clone()?;
     let reply = query(&["/", "org.freedesktop.DBus.ObjectManager.GetManagedObjects"]).await?;
     if !reply.status.success() { return None; }
-    let (path, old) = source_volume(&String::from_utf8_lossy(&reply.stdout), &mac)?;
+    let (path, read) = source_volume(&String::from_utf8_lossy(&reply.stdout), &mac)?;
+    // BlueZ покажет новую громкость, только когда ответят наушники, а нажимают быстрее.
+    static LAST: Mutex<Option<(String, u8, Instant)>> = Mutex::new(None);
+    let old = LAST.lock().unwrap().as_ref()
+        .filter(|(p, _, at)| *p == path && at.elapsed() < Duration::from_secs(2))
+        .map_or(read, |(_, level, _)| *level);
     let next = next_phone_volume(old, delta);
     if next != old {
         let value = format!("variant:uint16:{next}");
@@ -386,6 +393,7 @@ async fn headphones_step(delta: i64) -> Option<PhoneStep> {
             log::info!("Bluetooth: наушники не приняли громкость: {}", String::from_utf8_lossy(&result.stderr).trim());
             return None;
         }
+        *LAST.lock().unwrap() = Some((path, next, Instant::now()));
     }
     Some(PhoneStep::Headphones(phone_level(next)))
 }
