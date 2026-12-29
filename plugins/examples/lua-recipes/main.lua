@@ -15,7 +15,7 @@ return {
   page_render = function(req)
     local all = recipes()
     local group = find(all, "kind", req.values.kind)
-    if not group then return { blocks = { { type = "text", text = "В recipes.json пока пусто" } } } end
+    if not group then return { fields = { kind = { hint = "В recipes.json пока пусто" } } } end
     local dish = find(group.dishes, "id", req.values.dish)
     local people = req.values.people or 1
 
@@ -23,16 +23,15 @@ return {
     for _, g in ipairs(all) do kinds[#kinds + 1] = g.kind end
     for _, d in ipairs(group.dishes) do dishes[#dishes + 1] = { value = d.id, label = d.name } end
     for _, item in ipairs(dish.items) do
-      items[#items + 1] = { label = item.name, value = item.amount * people .. " " .. item.unit }
+      items[#items + 1] = item.name .. " " .. item.amount * people .. " " .. item.unit
     end
 
     return {
-      title = dish.name,
       fields = {
         kind = { options = kinds, value = group.kind },
         dish = { options = dishes, value = dish.id, hint = "Готовится " .. dish.minutes .. " мин" },
+        people = { hint = "Понадобится: " .. table.concat(items, ", ") },
       },
-      blocks = { { type = "list", items = items } },
     }
   end,
 

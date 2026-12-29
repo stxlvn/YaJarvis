@@ -41,6 +41,7 @@ pub struct Script {
     events: bool,
     status: Arc<Mutex<String>>,
     stopped: Arc<AtomicBool>,
+    ring: Arc<super::ring::Session>,
     audio: Option<Arc<crate::mp3_stream::Mp3StreamPlayer>>,
     /// Закрывается, когда поток плагина завершился: после stop() таймеры уже ничего не пишут.
     exited: Mutex<Option<oneshot::Receiver<()>>>,
@@ -68,6 +69,7 @@ struct Vm {
     wall: Arc<Mutex<Instant>>,
     timers: api::Timers,
     callbacks: api::Callbacks,
+    ring: Arc<super::ring::Session>,
     audio: Option<Arc<crate::mp3_stream::Mp3StreamPlayer>>,
 }
 
@@ -81,6 +83,7 @@ impl Vm {
         stopped: Arc<AtomicBool>,
         runtime: tokio::runtime::Handle,
         mailbox: mpsc::WeakSender<Request>,
+        ring: Arc<super::ring::Session>,
     ) -> mlua::Result<(Self, Capabilities)> {
         let root = dir.canonicalize().map_err(mlua::Error::external)?;
         let main = dir
@@ -136,6 +139,7 @@ impl Vm {
             wall.clone(),
             mailbox,
             callbacks.clone(),
+            ring.clone(),
         )?;
         extra::install(&lua, &api, &host, root.clone(), source.len())?;
         api.set("settings", lua.to_value(&settings)?)?;
@@ -242,11 +246,11 @@ impl Vm {
         if !m.actions.is_empty() && exports.get::<Option<Function>>("panel_action")?.is_none() {
             return Err(mlua::Error::external("Для actions нужна функция panel_action"));
         }
-        if !m.widgets.is_empty() && exports.get::<Option<Function>>("widget_render")?.is_none() {
-            return Err(mlua::Error::external("Для widgets нужна функция widget_render"));
-        }
         if m.live_page && exports.get::<Option<Function>>("page_render")?.is_none() {
             return Err(mlua::Error::external("Для live_page нужна функция page_render"));
+        }
+        if !m.widgets.is_empty() && exports.get::<Option<Function>>("widget_render")?.is_none() {
+            return Err(mlua::Error::external("Для widgets нужна функция widget_render"));
         }
         let commands = exports.get::<Option<Function>>("command")?.is_some();
         let voice_command = exports.get::<Option<Function>>("voice_command")?.is_some();
@@ -294,6 +298,7 @@ impl Vm {
             wall,
             timers,
             callbacks,
+            ring,
             audio: audio.clone(),
         };
         vm.lifecycle("init")?;
@@ -325,6 +330,7 @@ impl Vm {
         for (id, function) in api::due(&self.timers) {
             self.budget();
             if let Err(e) = function.call::<()>(()) {
+                self.ring.release();
                 self.timers.lock().unwrap().remove(&id);
                 log::info!("таймер Lua: {}", super::clip(&e.to_string(), 200));
             }
@@ -344,9 +350,13 @@ impl Vm {
         self.budget();
         let arg = match self.lua.to_value(&value) {
             Ok(v) => v,
-            Err(e) => return log::info!("колбэк Lua: {}", super::clip(&e.to_string(), 200)),
+            Err(e) => {
+                self.ring.release();
+                return log::info!("колбэк Lua: {}", super::clip(&e.to_string(), 200));
+            },
         };
         if let Err(e) = f.call::<()>(arg) {
+            self.ring.release();
             log::info!("колбэк Lua: {}", super::clip(&e.to_string(), 200));
         }
     }
@@ -356,6 +366,10 @@ impl Vm {
                 self.budget_for(20);
                 self.exports.get::<Function>("panel_action")?
             }
+            "panel.page.render" => {
+                self.budget_for(15);
+                self.exports.get::<Function>("page_render")?
+            }
             "panel.widget.render" => {
                 self.budget_for(10);
                 self.exports.get::<Function>("widget_render")?
@@ -363,14 +377,6 @@ impl Vm {
             "panel.widget.action" => {
                 self.budget_for(15);
                 self.exports.get::<Function>("widget_action")?
-            }
-            "panel.page.render" => {
-                self.budget_for(15);
-                self.exports.get::<Function>("page_render")?
-            }
-            "panel.page.action" => {
-                self.budget_for(15);
-                self.exports.get::<Function>("page_action")?
             }
             "voice.command" => {
                 self.budget();
@@ -460,6 +466,8 @@ impl Script {
         let (exit_tx, exited) = oneshot::channel::<()>();
         let status = Arc::new(Mutex::new(String::new()));
         let stopped = Arc::new(AtomicBool::new(false));
+        let lifetime = super::ring::Lifetime::new(m.permissions.iter().any(|p| p == super::ring::PERMISSION));
+        let ring = lifetime.0.clone();
         let (st, stop) = (status.clone(), stopped.clone());
         let host = Arc::downgrade(&host);
         let runtime = tokio::runtime::Handle::current();
@@ -467,7 +475,8 @@ impl Script {
             .name(format!("lua-{}", m.id))
             .stack_size(512 * 1024)
             .spawn(move || {
-                let _exit = exit_tx; // уходит последним, после vm: тогда stop() знает, что поток закончил
+                let _exit = exit_tx; // уходит последним, после vm и аренды кольца
+                let lifetime = lifetime;
                 let (vm, caps) = match Vm::open(
                     host,
                     &m,
@@ -477,6 +486,7 @@ impl Script {
                     stop.clone(),
                     runtime.clone(),
                     mailbox,
+                    lifetime.0.clone(),
                 ) {
                     Ok(v) => v,
                     Err(e) => {
@@ -509,11 +519,13 @@ impl Script {
                         }
                         Request::Configure(s) => {
                             if let Err(e) = vm.configure(s) {
+                                vm.ring.release();
                                 *st.lock().unwrap() = super::clip(&user_error(&e.to_string()), 200);
                             }
                         }
                         Request::Event(ev) => {
                             if let Err(e) = vm.event(ev) {
+                                vm.ring.release();
                                 log::debug!("on_event Lua: {}", super::clip(&e.to_string(), 200));
                             }
                         }
@@ -521,6 +533,7 @@ impl Script {
                         Request::Call(name, args, ctx, reply) => {
                             if !reply.is_closed() {
                                 let _ = reply.send(vm.call(&name, args, ctx).map_err(|e| {
+                                    vm.ring.release();
                                     let full = e.to_string();
                                     log::debug!("Lua {name}: {}", super::clip(&full, 600));
                                     user_error(&full)
@@ -548,6 +561,7 @@ impl Script {
             events: caps.events,
             status,
             stopped,
+            ring,
             audio: caps.audio,
             exited: Mutex::new(Some(exited)),
         }))
@@ -578,14 +592,14 @@ impl Script {
     pub(super) async fn panel_action(&self, args: Value) -> Result<Value, String> {
         self.request("panel.action", args).await
     }
+    pub(super) async fn page(&self, args: Value) -> Result<Value, String> {
+        self.request_timeout("panel.page.render", args, Duration::from_secs(15)).await
+    }
     pub(super) async fn widget_render(&self, args: Value) -> Result<Value, String> {
         self.request_timeout("panel.widget.render", args, Duration::from_secs(10)).await
     }
     pub(super) async fn widget_action(&self, args: Value) -> Result<Value, String> {
         self.request_timeout("panel.widget.action", args, Duration::from_secs(15)).await
-    }
-    pub(super) async fn page(&self, method: &str, args: Value) -> Result<Value, String> {
-        self.request_timeout(method, args, Duration::from_secs(15)).await
     }
     async fn request(&self, name: &str, args: Value) -> Result<Value, String> {
         self.request_timeout(name, args, Duration::from_secs(21)).await
@@ -765,6 +779,7 @@ impl Script {
         }
     }
     pub async fn stop(&self) {
+        self.ring.close();
         self.stopped.store(true, Ordering::Relaxed);
         if let Some(audio) = &self.audio {
             audio.stop();
@@ -1017,6 +1032,128 @@ mod tests {
             assert_eq!(serde_json::from_str::<Value>(&response).unwrap(), expected);
             host.stop_all().await;
             std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rgb_ring_lua_actual_runtime_writes_and_restores_fake_sysfs() {
+        // GLOBAL is a production OnceLock. Exercise the actual runtime in a
+        // fresh test process, never replacing GLOBAL in concurrently run tests.
+        let child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "plugins::lua::tests::rgb_ring_lua_fake_sysfs_child", "--ignored", "--nocapture"])
+            .env("JARVIS_RGB_TEST_CHILD", "1")
+            .output().unwrap();
+        let out = String::from_utf8_lossy(&child.stdout);
+        let err = String::from_utf8_lossy(&child.stderr);
+        assert!(child.status.success() && out.contains("1 passed"), "{out}\n{err}");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    #[ignore = "Runs only in the isolated child of the fake-sysfs integration test"]
+    async fn rgb_ring_lua_fake_sysfs_child() {
+        if std::env::var("JARVIS_RGB_TEST_CHILD").as_deref() != Ok("1") { return; }
+        let (led_dir, leds) = crate::led::plum_fixture();
+        leds.make_global();
+
+        let source = r#"local frame={{255,0,0},{0,255,0},{0,0,255}}
+            return {tools={
+                {name='rgb_start', description='x', parameters={type='object'},handler=function()
+                    assert(jarvis.led.capabilities().supported)
+                    return jarvis.led.set_rgb(frame,2000)
+                end},
+                {name='rgb_end', description='x', parameters={type='object'},handler=function()
+                    return jarvis.led.release()
+                end},
+                {name='rgb_error', description='x', parameters={type='object'},handler=function()
+                    assert(jarvis.led.set_rgb(frame,2000))
+                    error('fixture error')
+                end},
+            }}"#;
+        let (host, dir) = fixture(source, vec!["tools","led.rgb"]).await;
+        let read = |name: &str, attribute: &str| {
+            std::fs::read_to_string(led_dir.join(name).join(attribute)).unwrap()
+        };
+        let assert_active = || {
+            for (g, active) in ["red","green","blue"].iter().enumerate() {
+                for color in ["red","green","blue"] {
+                    let name = format!("plum:{color}:ring{}", g+1);
+                    assert_eq!(read(&name,"brightness").parse::<u32>().unwrap() > 0, color == *active);
+                }
+            }
+        };
+        let assert_restored = || {
+            for group in 1..=3 {
+                for color in ["red","green","blue"] {
+                    let name = format!("plum:{color}:ring{group}");
+                    assert_eq!(read(&name,"brightness").parse::<u32>().unwrap(), if color=="red" {23} else {0});
+                    assert_eq!(read(&name,"trigger"), if color=="red" {"[none] led_ring_fb"} else {"led_ring_fb"});
+                }
+            }
+            for name in ["plum:red:mute","plum:white:clock-a1","plum:sync:clock-0"] {
+                assert_eq!(read(name,"brightness"),"77");
+            }
+        };
+        let reset_fake_triggers = || {
+            // Sysfs reports the active trigger in brackets. Plain fixture files
+            // don't, so restore kernel-style text before another acquisition.
+            for group in 1..=3 {
+                for color in ["green","blue"] {
+                    std::fs::write(led_dir.join(format!("plum:{color}:ring{group}/trigger")), "none [led_ring_fb]").unwrap();
+                }
+            }
+        };
+        assert_eq!(host.call_tool("rgb_start","{}").await.as_deref(), Some("true"));
+        assert_active();
+        assert_eq!(host.call_tool("rgb_end","{}").await.as_deref(), Some("true"));
+        assert_restored();
+        reset_fake_triggers();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        let err = host.call_tool("rgb_error","{}").await.unwrap();
+        assert!(err.contains("fixture error"), "{err}");
+        assert_restored();
+        reset_fake_triggers();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert_eq!(host.call_tool("rgb_start","{}").await.as_deref(), Some("true"));
+        assert_active();
+        host.stop_all().await;
+        assert_restored();
+        crate::led::cleanup_plum_fixture(led_dir, leds);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn rgb_ring_lua_requires_permission_and_validates_frames() {
+        let source = r#"return {tools={{name='probe',description='x',parameters={type='object'},handler=function()
+            if not jarvis.led then return {permitted=false} end
+            local caps = jarvis.led.capabilities()
+            local invalid = {
+                {{0,0,0},{0,0,0}},
+                {{0,0,0},{0,0,0},{0,0,256}},
+                {{0,0,0},{0,0,0},{0,0,'2'}},
+                {{0,0,0},{0,0,0},{0,0,0.5}},
+                {{0,0,0},{0,0,0},{0,0,0,secret=1}},
+                {{0,0,0},{0,0,0},{0,0,0},[5]={0,0,0}},
+            }
+            for _,frame in ipairs(invalid) do
+                local ok, err=pcall(jarvis.led.set_rgb,frame,100)
+                assert(not ok and tostring(err):find('invalid_rgb_frame'))
+            end
+            local ok, err=pcall(jarvis.led.set_rgb,{{0,0,0},{0,0,0},{0,0,0}},2001)
+            assert(not ok and tostring(err):find('invalid_rgb_ttl'))
+            assert(type(caps.supported)=='boolean')
+            assert(jarvis.led.release()==false)
+            return {permitted=true, validated=true}
+        end}}}"#;
+        for allowed in [false,true] {
+            let permissions = if allowed {vec!["tools","led.rgb"]} else {vec!["tools","spectrum"]};
+            let (host, dir) = fixture(source, permissions).await;
+            let response = host.call_tool("probe","{}").await.unwrap();
+            let expected = if allowed {json!({"permitted":true,"validated":true})} else {json!({"permitted":false})};
+            assert_eq!(serde_json::from_str::<Value>(&response).unwrap(), expected);
+            host.stop_all().await;
+            let _ = std::fs::remove_dir_all(dir);
         }
     }
 
@@ -2275,76 +2412,36 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    type Openings = Arc<Mutex<Vec<(String, crate::plugins::talk::Opening)>>>;
-    fn dialog_hooks(reply: Result<(), &'static str>) -> (Openings, Hooks) {
-        let calls = Openings::default();
-        let log = calls.clone();
+    /// Плагин отдаёт ядру звук из своей папки и узнаёт, почему его сейчас не сыграть.
+    #[tokio::test]
+    async fn sound_plays_a_file_of_the_plugin() {
+        let played = Arc::new(Mutex::new(Vec::<(String, usize)>::new()));
+        let log = played.clone();
         let hooks = Hooks {
-            dialog_start: Box::new(move |id, opening| { log.lock().unwrap().push((id.into(), opening)); reply }),
-            info: Box::new(|| json!({"timezone": "Europe/Moscow"})),
+            sound: Box::new(move |id, bytes| {
+                let mut log = log.lock().unwrap();
+                if !log.is_empty() { return Err("busy"); }
+                log.push((id.into(), bytes.len()));
+                Ok(())
+            }),
             ..Default::default()
         };
-        (calls, hooks)
-    }
-
-    /// Открыть микрофон без слова активации плагин может, только когда хозяин это разрешил.
-    #[tokio::test]
-    async fn plugin_starts_a_dialog_only_after_the_owner_agrees() {
-        let src = r#"
-            return { tools = {{
-                name = 'ask', description = 'x', parameters = {type='object', properties={}},
-                handler = function(a)
-                    if not (jarvis.dialog and jarvis.dialog.start) then return 'нет права' end
-                    local ok, why = jarvis.dialog.start(a.text or 'Как дела?', {context = 'Был дождь', assistant = 'Бро', join = true})
-                    return tostring(ok) .. ':' .. tostring(why)
-                end,
-            }} }
-        "#;
-        let (calls, hooks) = dialog_hooks(Ok(()));
-        let (host, dir) = fixture_hooks(src, vec!["tools", "dialog.start"], hooks).await;
-        assert_eq!(host.call_tool("ask", "{}").await.unwrap(), "false:not_allowed");
-        assert_eq!(host.list()[0]["dialog_start"], false);
-        host.allow_dialog_start("demo", true).unwrap();
-        assert!(host.call_tool("ask", r#"{"text":"  "}"#).await.unwrap().contains("первая фраза"));
-        assert_eq!(host.call_tool("ask", "{}").await.unwrap(), "true:nil");
-        assert_eq!(host.call_tool("ask", "{}").await.unwrap(), "false:often", "не чаще раза в минуту");
-        let opening = crate::plugins::talk::Opening { text: "Как дела?".into(), context: "Был дождь".into(), assistant: "Бро".into(), join: true };
-        assert_eq!(*calls.lock().unwrap(), [("demo".to_string(), opening)]);
-        // Согласие переживает перезапуск, а выключить его можно в любой момент.
-        let saved: Value = serde_json::from_slice(&std::fs::read(dir.join("plugins.json")).unwrap()).unwrap();
-        assert_eq!(saved["demo"]["starts_dialog"], true);
-        host.allow_dialog_start("demo", false).unwrap();
-        assert_eq!(host.call_tool("ask", "{}").await.unwrap(), "false:not_allowed");
+        let src = r#"return { tools = {{ name = 'gong', description = 'x', parameters = {}, handler = function(a)
+            if not jarvis.sound then return 'нет права' end
+            local ok, why = jarvis.sound(a.name)
+            return tostring(ok) .. ':' .. tostring(why)
+        end }} }"#;
+        let (host, dir) = fixture_hooks(src, vec!["tools", "say"], hooks).await;
+        std::fs::write(dir.join("plugins/demo/gong.wav"), [7; 300]).unwrap();
+        assert_eq!(host.call_tool("gong", r#"{"name":"gong.wav"}"#).await.unwrap(), "true:nil");
+        assert_eq!(host.call_tool("gong", r#"{"name":"gong.wav"}"#).await.unwrap(), "false:busy");
+        assert!(host.call_tool("gong", r#"{"name":"none.wav"}"#).await.unwrap().contains("нет файла none.wav"));
+        assert!(host.call_tool("gong", r#"{"name":"../../plugins.json"}"#).await.unwrap().contains("неверное имя"));
+        assert_eq!(*played.lock().unwrap(), [("demo".to_string(), 300)]);
         host.stop_all().await;
         let _ = std::fs::remove_dir_all(dir);
-
-        let (host, dir) = fixture(src, vec!["tools", "dialog"]).await;
-        assert_eq!(host.call_tool("ask", "{}").await.unwrap(), "нет права");
-        assert!(host.allow_dialog_start("demo", true).is_err());
-        host.stop_all().await;
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[tokio::test]
-    async fn evening_example_asks_and_waits_for_a_free_moment() {
-        let dir = std::env::temp_dir().join(format!("jarvis-lua-evening-{}", crate::settings::rand_hex(6)));
-        let plugin = dir.join("plugins/lua-evening");
-        std::fs::create_dir_all(&plugin).unwrap();
-        std::fs::write(plugin.join("plugin.json"), include_str!("../../../../plugins/examples/lua-evening/plugin.json")).unwrap();
-        // Три секунды до вопроса тест не ждёт.
-        std::fs::write(plugin.join("main.lua"), include_str!("../../../../plugins/examples/lua-evening/main.lua").replace("plan(3000)", "plan(1)")).unwrap();
-        let (calls, hooks) = dialog_hooks(Ok(()));
-        let host = Host::new(dir.clone(), hooks);
-        host.load().await;
-        assert_eq!(host.list()[0]["status"], "Спрошу в 20:00", "{:?}", host.list());
-        host.allow_dialog_start("lua-evening", true).unwrap();
-        assert_eq!(host.command("Джарвис, спроси, как прошёл день").await.unwrap(), "Хорошо.");
-        for _ in 0..100 {
-            if host.list()[0]["status"] == "Спросил сегодня" { break; }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert_eq!(host.list()[0]["status"], "Спросил сегодня");
-        assert!(calls.lock().unwrap()[0].1.context.ends_with("ещё ни разу"));
+        let (host, dir) = fixture(src, vec!["tools"]).await;
+        assert_eq!(host.call_tool("gong", "{}").await.unwrap(), "нет права");
         host.stop_all().await;
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2359,39 +2456,14 @@ mod tests {
                     for inner in pairs(value) do names[#names + 1] = 'jarvis.' .. key .. '.' .. inner end
                 else names[#names + 1] = 'jarvis.' .. key end
             end
-            return { widget_render = function() return {} end,
+            return {
                 tools = {{ name = 'names', description = 'x', parameters = {}, handler = function() return names end }} }"#;
-        let all = ["tools", "say", "storage", "network", "timers", "ask", "transcribe", "station_diagnostics", "spectrum", "dialog", "dialog.start", "udp", "plugins"];
+        let all = ["tools", "say", "storage", "network", "timers", "ask", "transcribe", "station_diagnostics", "spectrum", "dialog", "udp", "plugins"];
         let (host, dir) = fixture(src, all.to_vec()).await;
-        let mut names: Vec<String> = serde_json::from_str(&host.call_tool("names", "{}").await.unwrap()).unwrap();
-        names.push("jarvis.widgets.refresh".into());
-        let doc = concat!(include_str!("../../../../docs/PLUGIN-AGENT.md"), include_str!("../../../../docs/WIDGETS.md"));
+        let names: Vec<String> = serde_json::from_str(&host.call_tool("names", "{}").await.unwrap()).unwrap();
+        let doc = include_str!("../../../../docs/PLUGIN-AGENT.md");
         let missing: Vec<_> = names.iter().filter(|n| !n.contains("test_sleep") && !doc.contains(n.as_str())).collect();
         assert!(names.len() > 40 && missing.is_empty(), "{missing:?}");
-        host.stop_all().await;
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// Обновление по просьбе плагина: до срока панель получила бы прежний рисунок.
-    #[tokio::test]
-    async fn plugin_can_ask_to_redraw_its_widget() {
-        let dir = std::env::temp_dir().join(format!("jarvis-lua-redraw-{}", crate::settings::rand_hex(6)));
-        let plugin = dir.join("plugins/redraw");
-        std::fs::create_dir_all(&plugin).unwrap();
-        std::fs::write(plugin.join("plugin.json"), r#"{"id":"redraw","name":"R","version":"1","kind":"lua","category":"fun","main":"main.lua","permissions":["tools"],"widgets":[{"id":"one","title":"Один","refresh_s":3600}]}"#).unwrap();
-        std::fs::write(plugin.join("main.lua"), r#"local n = 0
-            return { widget_render = function() n = n + 1; return {blocks = {{type = 'stat', value = n}}} end,
-                tools = {{ name = 'touch', description = 'x', parameters = {}, handler = function(a) jarvis.widgets.refresh(a.id); return 'ok' end }} }"#).unwrap();
-        let host = Host::new(dir.clone(), Hooks::default());
-        host.load().await;
-        let shown = || async { host.render_widget("redraw", "one", Value::Null, false).await.unwrap()["blocks"][0]["value"].clone() };
-        assert_eq!((shown().await, shown().await), (json!("1"), json!("1")));
-        host.call_tool("touch", r#"{"id":"other"}"#).await.unwrap();
-        assert_eq!(shown().await, "1");
-        host.call_tool("touch", r#"{"id":"one"}"#).await.unwrap();
-        assert_eq!(shown().await, "2");
-        host.call_tool("touch", "{}").await.unwrap();
-        assert_eq!(shown().await, "3");
         host.stop_all().await;
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2416,15 +2488,15 @@ mod tests {
         };
         let first = page(json!({"kind": "", "dish": "", "people": 3})).await;
         assert_eq!(first["fields"]["kind"], json!({"options": [{"value": "Завтрак", "label": "Завтрак"}, {"value": "Ужин", "label": "Ужин"}], "value": "Завтрак"}));
-        assert_eq!(first["blocks"][0]["items"][0], json!({"label": "Яйца", "value": "6 шт.", "hint": "", "tone": ""}));
+        assert_eq!(first["fields"]["people"]["hint"], "Понадобится: Яйца 6 шт., Молоко 150 мл");
         // Сменили раздел: прежнего блюда в нём нет, плагин подставил своё.
         let dinner = page(json!({"kind": "Ужин", "dish": "omelette"})).await;
-        assert_eq!((&dinner["title"], &dinner["fields"]["dish"]["value"]), (&json!("Паста с сыром"), &json!("pasta")));
+        assert_eq!((&dinner["fields"]["dish"]["value"], &dinner["fields"]["dish"]["hint"]), (&json!("pasta"), &json!("Готовится 20 мин")));
         host.set_settings("lua-recipes", json!({"kind": "Ужин", "dish": "pasta"}).as_object().unwrap()).unwrap();
         assert_eq!(host.command("что приготовить").await.unwrap(), "Предлагаю: Паста с сыром, 20 минут.");
         // Файл поменяли на ходу — перезапуск не нужен.
         std::fs::write(plugin.join("recipes.json"), "[]").unwrap();
-        assert_eq!(page(json!({})).await["blocks"][0]["text"], "В recipes.json пока пусто");
+        assert_eq!(page(json!({})).await["fields"]["kind"]["hint"], "В recipes.json пока пусто");
         host.stop_all().await;
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2435,8 +2507,8 @@ mod tests {
             handler = function(_, ctx) return ctx and ctx.speaker and ctx.speaker.name or 'не узнал' end }} }"#;
         let (host, dir) = fixture(src, vec!["tools"]).await;
         assert_eq!(host.call_tool("who", "{}").await.unwrap(), "не узнал");
-        let dima = crate::bio::SpeakerMatch { id: "vp-1".into(), name: "Дима".into(), profile_id: String::new(), score: 0.8, confident: true };
-        assert_eq!(host.call_tool_by("who", "{}", Some(&dima)).await.unwrap(), "Дима");
+        let dima = crate::bio::SpeakerMatch { id: "vp-1".into(), name: "Дима".into(), profile_id: String::new(), score: 0.8, confident: true, auto_assistant: false, memory: false };
+        assert_eq!(host.call_tool_by("who", "{}", Some(&dima), None).await.unwrap(), "Дима");
         host.stop_all().await;
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2474,7 +2546,7 @@ mod tests {
         ] {
             std::fs::write(plugin.join(name), text).unwrap();
         }
-        let host = Host::new(dir.clone(), dialog_hooks(Ok(())).1);
+        let host = Host::new(dir.clone(), Hooks { info: Box::new(|| json!({"timezone": "Europe/Moscow"})), ..Default::default() });
         host.load().await;
         assert_eq!(host.list()[0]["running"], true, "{:?}", host.list());
         let got: Value = serde_json::from_str(&host.call_tool("run", "{}").await.unwrap()).unwrap();
@@ -2536,6 +2608,73 @@ mod tests {
         assert_eq!((answer["status"].as_i64(), answer["body"].as_str()), (Some(200), Some("slow")));
         assert_eq!((&answer["headers"]["x-left"], &answer["headers"]["set-cookie"], &answer["headers"]["vary"]), (&json!("7"), &json!("a=1\nb=2"), &json!("A, B")));
         server.await.unwrap();
+        host.stop_all().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn plugin_starts_dialog_only_with_explicit_grant() {
+        let src = r#"
+            return {tools = {{
+                name = 'start_test', description = 'x', parameters = {type='object', properties={}},
+                handler = function()
+                    if not jarvis.dialog or not jarvis.dialog.start then return 'missing' end
+                    local r = jarvis.dialog.start('  Как дела?  ')
+                    return tostring(r.ok) .. ':' .. (r.reason or '')
+                end,
+            }}}
+        "#;
+        let calls = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let log = calls.clone();
+        let hooks = super::super::Hooks {
+            dialog_start: Box::new(move |id, text, prompt| {
+                assert!(prompt.is_none());
+                log.lock().unwrap().push((id.into(), text.into()));
+                Ok(())
+            }),
+            ..Default::default()
+        };
+        let (host, dir) = fixture_hooks(src, vec!["tools", "dialog.start"], hooks).await;
+        assert_eq!(host.call_tool("start_test", "{}").await.unwrap(), "false:permission_denied");
+        host.set_dialog_start_allowed("demo", true).unwrap();
+        assert_eq!(host.call_tool("start_test", "{}").await.unwrap(), "true:");
+        host.set_dialog_start_allowed("demo", false).unwrap();
+        assert_eq!(host.call_tool("start_test", "{}").await.unwrap(), "false:permission_denied");
+        assert_eq!(*calls.lock().unwrap(), vec![("demo".into(), "Как дела?".into())]);
+        host.stop_all().await;
+        let _ = std::fs::remove_dir_all(dir);
+        let (host, dir) = fixture(src, vec!["tools", "dialog"]).await;
+        assert_eq!(host.call_tool("start_test", "{}").await.unwrap(), "missing");
+        host.stop_all().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn plugin_dialog_prompt_requires_separate_grant() {
+        let src = r#"
+            return {tools = {{
+                name = 'prompt_test', description = 'x', parameters = {type='object', properties={}},
+                handler = function()
+                    local r = jarvis.dialog.start('Как дела?', 'Говори с юмором.')
+                    return tostring(r.ok) .. ':' .. (r.reason or '')
+                end,
+            }}}
+        "#;
+        let calls = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+        let log = calls.clone();
+        let hooks = super::super::Hooks {
+            dialog_start: Box::new(move |_, text, prompt| {
+                log.lock().unwrap().push((text.into(), prompt.unwrap().into()));
+                Ok(())
+            }),
+            ..Default::default()
+        };
+        let (host, dir) = fixture_hooks(src, vec!["tools", "dialog.start", "dialog.prompt"], hooks).await;
+        host.set_dialog_start_allowed("demo", true).unwrap();
+        assert_eq!(host.call_tool("prompt_test", "{}").await.unwrap(), "false:permission_denied");
+        host.set_dialog_prompt_allowed("demo", true).unwrap();
+        assert_eq!(host.call_tool("prompt_test", "{}").await.unwrap(), "true:");
+        assert_eq!(*calls.lock().unwrap(), vec![("Как дела?".into(), "Говори с юмором.".into())]);
         host.stop_all().await;
         let _ = std::fs::remove_dir_all(dir);
     }

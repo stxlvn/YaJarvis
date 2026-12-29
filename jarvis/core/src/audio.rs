@@ -1,7 +1,10 @@
 //! Звук колонки: микрофон — обработанный канал vqe_0 (эхо- и шумоподавление Яндекса) через наш
 //! vqe_tap.so в maind; динамик — aplay в тот же ALSA-микшер, что и у Алисы.
 
-use jarvis_dsp::audio::{Limiter, OUT_RATE, Upsampler, gain_pcm};
+use jarvis_dsp::{
+    audio::{Limiter, OUT_RATE, Upsampler, gain_pcm},
+    render::RenderResampler,
+};
 use std::{
     collections::{HashMap, VecDeque},
     path::{Path, PathBuf},
@@ -17,7 +20,18 @@ use std::{
 
 pub const MIC_RATE: u32 = 16000;
 
-pub type Frame = Arc<[i16]>;
+/// Время приёма до постановки в очередь. Медленный подписчик может
+/// получить кадр уже после смены режима микрофона.
+#[derive(Clone)]
+pub struct Frame {
+    pub received_at: Instant,
+    pcm: Arc<[i16]>,
+}
+
+impl std::ops::Deref for Frame {
+    type Target = [i16];
+    fn deref(&self) -> &[i16] { &self.pcm }
+}
 
 fn now_ms() -> u64 {
     static EPOCH: OnceLock<Instant> = OnceLock::new();
@@ -36,8 +50,6 @@ pub struct Mic {
     external_until: AtomicU64,
     bt_changed: AtomicU64,
     last_signal: AtomicU64,
-    /// Последний живой кадр со встроенных микрофонов, даже когда Джарвису слушать нельзя.
-    live: AtomicU64,
     /// Общее усиление (дБ) для всех подписчиков: слово, ИИ, записи для обучения.
     pub gain_db: Box<dyn Fn() -> i64 + Send + Sync>,
 }
@@ -55,7 +67,6 @@ impl Mic {
             external_until: AtomicU64::new(0),
             bt_changed: AtomicU64::new(0),
             last_signal: AtomicU64::new(0),
-            live: AtomicU64::new(0),
             gain_db,
         })
     }
@@ -80,12 +91,6 @@ impl Mic {
 
     pub(crate) fn bluetooth_changed(&self) {
         self.bt_changed.store(now_ms(), Ordering::Release);
-    }
-
-    /// Из встроенных микрофонов идёт звук. Сам звук выключенного микрофона никуда не попадает.
-    pub fn live(&self) -> bool {
-        let last = self.live.load(Ordering::Relaxed);
-        last != 0 && now_ms().saturating_sub(last) < 300
     }
 
     // Учитываем даже изменение на один отсчёт. Это проверка доставки
@@ -195,11 +200,8 @@ impl Mic {
         if self.is_external_override() {
             return;
         }
-        if pcm.windows(2).any(|s| s[0] != s[1]) {
-            self.live.store(now_ms(), Ordering::Relaxed);
-            if !self.is_muted() {
-                self.last_signal.store(now_ms(), Ordering::Relaxed);
-            }
+        if !self.is_muted() && pcm.windows(2).any(|s| s[0] != s[1]) {
+            self.last_signal.store(now_ms(), Ordering::Relaxed);
         }
         self.publish_inner(pcm);
     }
@@ -214,12 +216,13 @@ impl Mic {
     }
 
     fn publish_inner(&self, mut pcm: Vec<i16>) {
+        let received_at = Instant::now();
         if self.muted.load(Ordering::Acquire) {
             pcm.fill(0);
         } else {
             gain_pcm(&mut pcm, (self.gain_db)());
         }
-        let f: Frame = pcm.into();
+        let f = Frame { received_at, pcm: pcm.into() };
         self.seen.store(now_ms(), Ordering::Relaxed);
         self.frames.fetch_add(1, Ordering::Relaxed);
         let mut subs = self.subs.lock().unwrap();
@@ -328,16 +331,18 @@ impl MultiMic {
         Some((q.frames.drain(..n).collect(), q.raw_alsa))
     }
 
-    /// Слушать сокет в своём потоке; сокета нет или он упал — повтор через 3 с.
-    pub fn run(path: PathBuf) {
+    /// Слушать сокет в своём потоке, пока каналы нужны; сокет упал — повтор через 3 с.
+    /// Не нужны — сокета нет, и отправитель их даже не готовит.
+    pub fn run(path: PathBuf, wanted: impl Fn() -> bool + Send + 'static) {
         thread::Builder::new()
             .name("mic-multi".into())
             .stack_size(128 * 1024)
             .spawn(move || {
                 loop {
-                    if let Err(e) = multi().serve(&path) {
+                    if wanted() && let Err(e) = multi().serve(&path, &wanted) {
                         log::info!("микрофон (три канала): {e} — повтор через 3 с");
                     }
+                    let _ = std::fs::remove_file(&path);
                     thread::sleep(Duration::from_secs(3));
                 }
             })
@@ -345,7 +350,7 @@ impl MultiMic {
     }
 
     #[cfg(unix)]
-    fn serve(&self, path: &Path) -> std::io::Result<()> {
+    fn serve(&self, path: &Path, wanted: &dyn Fn() -> bool) -> std::io::Result<()> {
         use std::os::unix::{fs::PermissionsExt, net::UnixDatagram};
         if let Some(d) = path.parent() {
             let _ = std::fs::create_dir_all(d);
@@ -353,10 +358,20 @@ impl MultiMic {
         let _ = std::fs::remove_file(path);
         let sock = UnixDatagram::bind(path)?;
         let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666));
+        sock.set_read_timeout(Some(Duration::from_secs(2)))?;
         let mut buf = [0u8; 6 * 1024];
         let mut frames = Vec::with_capacity(1024);
+        let mut checked = Instant::now();
         loop {
-            let n = sock.recv(&mut buf)?;
+            if checked.elapsed() >= Duration::from_secs(2) {
+                if !wanted() { return Ok(()); }
+                checked = Instant::now();
+            }
+            let n = match sock.recv(&mut buf) {
+                Ok(n) => n,
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted) => continue,
+                Err(e) => return Err(e),
+            };
             frames.clear();
             frames.extend(parse_multi(&buf[..n]));
             if !frames.is_empty() {
@@ -366,7 +381,7 @@ impl MultiMic {
     }
 
     #[cfg(not(unix))]
-    fn serve(&self, _path: &Path) -> std::io::Result<()> {
+    fn serve(&self, _path: &Path, _wanted: &dyn Fn() -> bool) -> std::io::Result<()> {
         Err(std::io::Error::other("микрофон есть только на колонке"))
     }
 }
@@ -1004,7 +1019,7 @@ struct PlaybackReference {
     generation: u64,
     last_write: Option<Instant>,
     stream: VecDeque<i16>,
-    phase: usize,
+    resampler: RenderResampler,
 }
 
 impl PlaybackReference {
@@ -1012,24 +1027,27 @@ impl PlaybackReference {
 
     fn append(&mut self, generation: u64, data: &[u8], rate: usize) {
         if generation != self.generation || rate == 0 { return; }
+        self.expire();
         self.last_write = Some(Instant::now());
-        for sample in data.chunks_exact(2) {
-            self.phase += MIC_RATE as usize;
-            if self.phase >= rate {
-                self.phase %= rate;
-                let s = i16::from_le_bytes([sample[0], sample[1]]);
-                if self.stream.len() == Self::KEEP {
-                    self.stream.pop_front();
-                }
-                self.stream.push_back(s);
+        let stream = &mut self.stream;
+        self.resampler.append(data, rate, |sample| {
+            if stream.len() == Self::KEEP {
+                stream.pop_front();
             }
+            stream.push_back(sample);
+        });
+    }
+
+    fn expire(&mut self) {
+        if self.last_write.is_some_and(|t| t.elapsed() > Duration::from_millis(640)) {
+            self.stream.clear();
+            self.resampler.reset();
+            self.last_write = None;
         }
     }
 
     fn take_stream(&mut self, out: &mut Vec<i16>) {
-        if self.last_write.take().is_some_and(|t| t.elapsed() > Duration::from_millis(640)) {
-            self.stream.clear();
-        }
+        self.expire();
         out.extend(self.stream.drain(..));
     }
 }
@@ -1308,6 +1326,47 @@ mod tests {
     }
 
     #[test]
+    fn raw_microphone_is_read_once_and_in_order() {
+        let raw = super::RawMicBuf::new(8);
+        assert!(!raw.online());
+        raw.push(&[1, 2, 3]);
+        assert!(raw.online());
+        let (mut cursor, mut out) = (raw.count(), Vec::new());
+        raw.take_since(&mut cursor, &mut out);
+        assert!(out.is_empty(), "звук до начала разговора не отдаём");
+        raw.push(&[4, 5]);
+        raw.take_since(&mut cursor, &mut out);
+        raw.take_since(&mut cursor, &mut out);
+        assert_eq!(out, [4, 5]);
+        // Отстали больше, чем на весь буфер: остаётся то, что в нём есть.
+        raw.push(&[6, 7, 8, 9, 10]);
+        raw.push(&[11, 12, 13, 14, 15]);
+        out.clear();
+        raw.take_since(&mut cursor, &mut out);
+        assert_eq!(out, [8, 9, 10, 11, 12, 13, 14, 15]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn three_channels_stop_when_nobody_needs_them() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let dir = std::env::temp_dir().join(format!("jarvis-multi-{}", crate::settings::rand_hex(6)));
+        let path = dir.join("multi.sock");
+        let on = std::sync::Arc::new(AtomicBool::new(true));
+        let (flag, at) = (on.clone(), path.clone());
+        let listener = std::thread::spawn(move || {
+            let mic = MultiMic { fifo: Default::default(), seen: Default::default() };
+            mic.serve(&at, &|| flag.load(Ordering::Relaxed)).map(|()| mic.take(1).is_some())
+        });
+        while !path.exists() { std::thread::sleep(std::time::Duration::from_millis(5)); }
+        let sock = std::os::unix::net::UnixDatagram::unbound().unwrap();
+        while sock.send_to(&[1, 0, 2, 0, 3, 0], &path).is_err() {}
+        on.store(false, Ordering::Relaxed);
+        let _ = listener.join().unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn raw_capture_tag_never_becomes_audio_or_leaks_into_vqe() {
         let packet = b"\x01\x00\x02\x00\x03\x00RAW1";
         assert!(super::raw_multi_packet(packet));
@@ -1335,13 +1394,37 @@ mod tests {
         let mut drained = Vec::new();
         history.take_stream(&mut drained);
         assert_eq!(drained.len(), super::PlaybackReference::KEEP);
-        assert!(drained.into_iter().eq(5760..16000));
+        // Verify the exact filtered stream is independent of PCM write sizes,
+        // without which the reference delay would vary with pump packetization.
+        let mut same_history = super::PlaybackReference::default();
+        let same_pcm: Vec<u8> = (0..16000i16)
+            .flat_map(|x| [x; 3].into_iter().flat_map(i16::to_le_bytes))
+            .collect();
+        same_history.append(0, &same_pcm, 48000);
+        let mut same = Vec::new();
+        same_history.take_stream(&mut same);
+        assert_eq!(drained, same);
         let mut second = Vec::new();
         history.take_stream(&mut second);
         assert!(second.is_empty());
         history.append(0, &[42i16.to_le_bytes(), 42i16.to_le_bytes(), 42i16.to_le_bytes()].concat(), 48000);
         history.take_stream(&mut second);
-        assert_eq!(second, vec![42]);
+        assert_eq!(second.len(), 1);
+    }
+
+    #[test]
+    fn reference_gap_resets_resampler_history_even_after_stream_was_drained() {
+        let mut reference = super::PlaybackReference::default();
+        let warm = [12000i16.to_le_bytes(); 481].concat();
+        reference.append(0, &warm, 48000);
+        let mut out = vec![];
+        reference.take_stream(&mut out);
+        assert_eq!(out.len(), 160);
+        reference.last_write = Some(std::time::Instant::now() - std::time::Duration::from_secs(2));
+        reference.append(0, &[0; 960], 48000);
+        out.clear();
+        reference.take_stream(&mut out);
+        assert_eq!(out, vec![0; 160]);
     }
 
     #[test]
@@ -1578,10 +1661,12 @@ mod tests {
 }
 
 /// Кольцевой буфер сырого микрофона (ch0 из raw_mic.sock) для контрактивации.
+/// Используется и как вход AEC3: там линейное эхо, а канал vqe_0 уже нелинейно очищен VQE.
 pub struct RawMicBuf {
     count: AtomicU64,
     samples: Mutex<VecDeque<i16>>,
     cap: usize,
+    last_ms: AtomicU64,
 }
 
 impl RawMicBuf {
@@ -1590,6 +1675,7 @@ impl RawMicBuf {
             count: AtomicU64::new(0),
             samples: Mutex::new(VecDeque::with_capacity(cap)),
             cap,
+            last_ms: AtomicU64::new(0),
         })
     }
 
@@ -1601,10 +1687,35 @@ impl RawMicBuf {
             }
             g.push_back(s);
         }
+        self.last_ms.store(now_ms(), Ordering::Relaxed);
+        // Под замком: `take_since` не должен увидеть отсчёты раньше счётчика.
         self.count.fetch_add(pcm.len() as u64,Ordering::Release);
     }
 
     pub fn count(&self)->u64 { self.count.load(Ordering::Acquire) }
+
+    /// Сырой микрофон идёт прямо сейчас (датаграмма была меньше 500 мс назад).
+    pub fn online(&self) -> bool {
+        let last = self.last_ms.load(Ordering::Relaxed);
+        last != 0 && now_ms().saturating_sub(last) < 500
+    }
+
+    /// Отдать все отсчёты, пришедшие после позиции `cursor` (абсолютный счётчик с запуска).
+    /// Если курсор отстал больше кольца, старые отсчёты пропускаются.
+    pub fn take_since(&self, cursor: &mut u64, out: &mut Vec<i16>) {
+        let g = self.samples.lock().unwrap();
+        let total = self.count.load(Ordering::Acquire);
+        if total <= *cursor {
+            return;
+        }
+        let avail = g.len() as u64;
+        let ring_start = total.saturating_sub(avail);
+        let skip = cursor.saturating_sub(ring_start) as usize;
+        if skip < g.len() {
+            out.extend(g.iter().skip(skip));
+        }
+        *cursor = total;
+    }
 
     pub fn recent(&self, n: usize) -> Vec<i16> {
         let g = self.samples.lock().unwrap();

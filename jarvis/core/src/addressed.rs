@@ -1,7 +1,7 @@
 //! Позвали ассистента или говорят о нём: «Джарвис, включи свет» и «у Джарвиса глючит звук».
 //! Распознаватель слова слышит имя и там и там, поэтому решают звук до имени и текст фразы.
 use crate::audio::MIC_RATE;
-use crate::fastcmd::{NAME_SURE, edit_distance, has_name, name_like, norm_text};
+use crate::fastcmd::{NAME_SURE, norm_text};
 
 const FRAME: usize = MIC_RATE as usize / 50;
 /// Ближе этого к срабатыванию — само имя.
@@ -132,90 +132,12 @@ pub fn named(text: &str, phrase: &str) -> bool {
     name.contains(' ') || text.split_whitespace().any(|w| form(w, &name, jarvis).is_some())
 }
 
-/// Есть ли имя в расшифровке, пусть и с ошибкой: «насть», «на стя», «Nastya». Спорное считаем именем:
-/// ответить телевизору не так обидно, как промолчать хозяину.
-pub fn heard(text: &str, phrase: &str) -> bool {
-    let (text, name) = (norm_text(text), norm_text(phrase));
-    let mut words: Vec<&str> = text.split_whitespace().collect();
-    if name == norm_text(crate::wake_profiles::DEFAULT_PHRASE) {
-        // Прогноз погоды по телевизору — частая причина срабатывания.
-        words.retain(|w| !matches!(*w, "жара" | "жары" | "жаре" | "жару" | "жарой")
-            && !["жарк", "жарит", "жарю", "жарен"].iter().any(|hot| w.starts_with(hot))
-            && (*w == "дарвин" || !w.starts_with("дарвин")));
-        let call = after_lead(&words);
-        // «Чар вис»: встроенная модель пишет имя и двумя словами.
-        let split = call.windows(2).take(2)
-            .any(|w| matches!(w[1], "вис" | "вес" | "виз" | "бис" | "vis" | "wis") && name_like(&w.concat()));
-        return split || has_name(&words.join(" ")) || has_name(&call.join(" "));
+/// То же, что `said`, но с учётом настройки: выключено — рассказ о нём считаем обращением, как раньше.
+pub fn judged(text: &str, phrase: &str, ignore_mentions: bool) -> Said {
+    match said(text, phrase) {
+        Said::About if !ignore_mentions => Said::Called,
+        said => said,
     }
-    let parts = name.split_whitespace().count();
-    let whole = name.replace(' ', "");
-    // Ошибки считаем по самому имени, без «окей»: иначе «новый компьютер» сойдёт за «Окей, компьютер».
-    let names: Vec<&str> = name.split_whitespace().collect();
-    let bare = after_lead(&names);
-    let bare_name = if bare.is_empty() { whole.clone() } else { bare.concat() };
-    let slack = match bare_name.chars().count() {
-        0..=3 => 0,
-        4..=6 => 1,
-        7..=9 => 2,
-        _ => 3,
-    };
-    // Имя могли записать другими буквами: «Фрайдей» и «Friday». Тогда сравниваем звучание и согласные.
-    let letters = |s: &str| (s.chars().any(|c| ('а'..='я').contains(&c)), s.chars().any(|c| c.is_ascii_alphabetic()));
-    let (sounds, bones) = (latin(&whole), consonants(&latin(&whole)));
-    let like = |said: &str| {
-        if letters(said) == letters(&whole) {
-            return edit_distance(said, &whole) <= slack;
-        }
-        let said = latin(said);
-        edit_distance(&said, &sounds) <= slack + 1 || bones.len() > 1 && consonants(&said) == bones
-    };
-    // «Эй» и «окей» из имени расшифровка часто теряет. Остаток ищем только в начале: «друг» бывает и в разговоре.
-    if !bare.is_empty() && bare.len() < parts {
-        let call = after_lead(&words);
-        let slack = bare_name.chars().count().saturating_sub(4) / 3;
-        if call.get(..bare.len()).is_some_and(|said| edit_distance(&said.concat(), &bare_name) <= slack) {
-            return true;
-        }
-    }
-    (parts.saturating_sub(1).max(1)..=parts + 1).any(|size| {
-        words.windows(size).map(<[&str]>::concat).any(|said| {
-            // Разорванное имя («на стя») должно сойтись целиком, иначе именем станет «на сто».
-            if size > parts { said == whole || latin(&said) == sounds } else { like(&said) }
-        })
-    })
-}
-
-/// Слова после «эй», «слушай», «окей».
-fn after_lead<'a, 'b>(words: &'a [&'b str]) -> &'a [&'b str] {
-    let lead = |w: &&str| LEAD.contains(w) || matches!(*w, "хей" | "хай" | "hey" | "hi" | "ok" | "okay");
-    &words[words.iter().take_while(|w| lead(w)).count()..]
-}
-
-fn consonants(sounds: &str) -> String {
-    sounds.chars().filter(|c| !"aeiouy".contains(*c)).collect()
-}
-
-/// Как слово звучит, латиницей.
-fn latin(word: &str) -> String {
-    const LETTERS: [&str; 32] = [
-        "a", "b", "v", "g", "d", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r", "s", "t", "u", "f", "h", "ts",
-        "ch", "sh", "sh", "", "y", "", "e", "yu", "ya",
-    ];
-    let word = word.replace("дж", "j").replace("ch", "ч").replace("ph", "f")
-        .replace("ce", "se").replace("ci", "si").replace("cy", "sy");
-    word.chars().fold(String::new(), |mut out, c| {
-        match (c as usize).checked_sub('а' as usize).and_then(|i| LETTERS.get(i)) {
-            Some(sound) => out.push_str(sound),
-            None => match c {
-                'c' | 'q' => out.push('k'),
-                'x' => out.push_str("ks"),
-                'w' => out.push('v'),
-                _ => out.push(c),
-            },
-        }
-        out
-    })
 }
 
 /// Зовут ассистента с именем `phrase` или говорят о нём. Ошибиться в сторону «зовут» не страшно:
@@ -284,35 +206,11 @@ mod tests {
     }
 
     #[test]
-    fn misspelled_name_is_still_the_name() {
-        for (text, phrase) in [
-            ("Настя, включи свет", "Настя"), ("Насть, а сколько времени?", "Настя"), ("На стя, включи свет", "Настя"),
-            ("Включи свет, Настя", "Настя"), ("Nastya, turn on the light", "Настя"), ("Alexa, привет", "Алекса"),
-            ("Joy, погода", "Джой"), ("Фрайдей, включи свет", "Friday"), ("Чарлис, включи свет", "Джарвис"),
-            ("Jarvis, turn on the light", "Джарвис"), ("Дарвис.", "Джарвис"), ("Эй, друг, привет", "Эй друг"),
-            ("Окей, компьютор, привет", "Окей компьютер"), ("Пятницу позови", "Пятница"),
-            ("OK, компьютер, включи свет", "Окей компьютер"), ("Hey, друг", "Эй друг"), ("Фридей, погода", "Friday"),
-            ("Кортана, привет", "Cortana"), ("Cortana", "Кортана"), ("Макс, свет", "Max"), ("Чаппи, привет", "Chappie"),
-            ("Вейдер, выключи", "Vader"), ("Майк, включи свет", "Mike"), ("Джо, привет", "Joe"), ("Элис, погода", "Alice"),
-            ("Жарови, включи свет", "Джарвис"), ("Джарвис, жарко сегодня?", "Джарвис"),
-            ("Чар вис, включи свет", "Джарвис"), ("Ну так, Джарис, включи свет", "Джарвис"), ("Дарвин, включи свет", "Джарвис"),
-            ("Компьютер, включи свет", "Окей компьютер"), ("Друг, включи свет", "Эй друг"), ("Ну, друг, привет", "Эй друг"),
-        ] {
-            assert!(heard(text, phrase), "{text} / {phrase}");
-        }
-        for (text, phrase) in [
-            ("Часть вторая, на стене висит портрет", "Настя"), ("Он пришёл домой в восемь вечера", "Настя"),
-            ("Настоящий детектив", "Настя"), ("Наступило утро", "Настя"), ("The next morning", "Настя"),
-            ("Добрый вечер, в эфире новости", "Джарвис"), ("Сервис закрыт", "Алекса"), ("Он ушёл домой", "Friday"),
-            ("Старый друг лучше новых двух", "Эй друг"), ("", "Настя"), ("...", "Настя"), ("", ""),
-            ("Это на сто процентов правда", "Настя"), ("Нас ты не обманешь", "Настя"), ("Алексей пришёл домой", "Алекса"),
-            ("Он придёт завтра", "Friday"), ("Приди домой", "Friday"), ("Фредди любит фрукты", "Friday"),
-            ("Мама мыла раму", "Max"), ("Да", "Я"), ("Жара в Москве продлится до выходных", "Джарвис"),
-            ("Сегодня жарко", "Джарвис"), ("Теория Дарвина", "Джарвис"), ("Удар в штангу", "Джарвис"),
-            ("Дар вашей семье", "Джарвис"), ("Вдруг пошёл дождь", "Эй друг"), ("Купили новый компьютер", "Окей компьютер"),
-        ] {
-            assert!(!heard(text, phrase), "{text} / {phrase}");
-        }
+    fn switched_off_mentions_count_as_calls() {
+        let talk = "Джарвис опять тупит";
+        assert_eq!(judged(talk, "Джарвис", true), Said::About);
+        assert_eq!(judged(talk, "Джарвис", false), Said::Called);
+        assert_eq!(judged("Джарвис, включи свет", "Джарвис", false), Said::Called);
     }
 
     #[test]

@@ -70,6 +70,7 @@ export const ICONS = {
   eye: `<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>`,
   eyeOff: `<path d="M10.7 5.1A10 10 0 0 1 12 5c6.5 0 10 7 10 7a17 17 0 0 1-2.2 3.1M6.6 6.6A16 16 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M2 2l20 20"/>`,
   palette: `<path d="M12 22a10 10 0 1 1 10-10c0 2.8-2 4-4 4h-2.2a1.8 1.8 0 0 0-1.4 3c.8 1 .2 3-2.4 3Z"/><circle cx="7.5" cy="11.5" r=".6"/><circle cx="11" cy="7.5" r=".6"/><circle cx="16" cy="9.5" r=".6"/>`,
+  users: `<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/>`,
   grip: `<path d="M9 5h.01M9 12h.01M9 19h.01M15 5h.01M15 12h.01M15 19h.01"/>`,
 };
 // Свой набор иконок (state/iconPack.js). Разметка, где есть icon(), сама перерисуется, когда его сменят.
@@ -80,6 +81,8 @@ export function setIconPack(icons) { pack = icons || {}; redraw?.(); }
 export const packShape = (name) => { watchPack(); return Object.hasOwn(pack, name) ? pack[name] : undefined; };
 export const icon = (name, cls = "") => `<svg class="ic${cls ? " " + cls : ""}" viewBox="0 0 24 24" aria-hidden="true">${packShape(name) ?? ICONS[name]}</svg>`;
 export const ring = (state, cls = "") => `<svg class="ring ${state}${cls ? " " + cls : ""}" viewBox="0 0 48 48" aria-hidden="true"><circle class="track" cx="24" cy="24" r="20"/><circle class="arc" cx="24" cy="24" r="20"/></svg>`;
+// Раздел настроек: слева название и пояснение, справа сами поля.
+export const sec = (title, desc, body, id = "", after = "") => `<section class="sec"><div class="sec-h"><h2${id ? ` id="${id}"` : ""}>${title}</h2>${desc ? `<p>${desc}</p>` : ""}${after}</div><div class="sec-b">${body}</div></section>`;
 export let dirty = false;     // несохранённые правки на странице (менять только через setDirty: модули не могут писать в чужие переменные)
 export function setDirty(v) { dirty = v; }
 

@@ -425,7 +425,7 @@ async fn fetch_community_from(
     arch: &str,
 ) -> Result<Vec<Value>, String> {
     let repos = search_all(api_base, &format!("sort=stars&q=topic%3A{TOPIC}+fork%3Atrue")).await?;
-    let candidates: Vec<(String, String, Value)> = repos
+    let candidates: Vec<(String, Value)> = repos
         .iter()
         .filter_map(|repo| {
             let full = repo["full_name"].as_str()?;
@@ -441,7 +441,6 @@ async fn fetch_community_from(
                 topic_category(repo["topics"].as_array().map(Vec::as_slice).unwrap_or(&[]));
             Some((
                 full.to_string(),
-                repo["created_at"].as_str().unwrap_or("").to_string(),
                 json!({
                     "id": id,
                     "repo": full,
@@ -459,16 +458,12 @@ async fn fetch_community_from(
         .collect();
     let client = crate::net::direct_no_redirect();
     let probes: Vec<(Value, ReleaseProbe)> = stream::iter(candidates.into_iter().map(
-        |(full, created, mut item)| async move {
-            let mut probe = probe_release_at(client, web_base, &full, arch).await;
-            let mut untyped = false;
+        |(full, mut item)| async move {
+            let probe = probe_release_at(client, web_base, &full, arch).await;
             if let ReleaseProbe::Available { tag, size } = &probe {
                 if let Some((name, version, id, manifest)) = release_metadata(web_base, &full, tag).await {
                     item["name"] = json!(name);
-                    match super::types::community(&manifest, &created) {
-                        Ok(types) => item["types"] = json!(types),
-                        Err(()) => untyped = true,
-                    }
+                    item["types"] = json!(super::types::community(&manifest));
                     if let Some(id) = id { item["id"] = json!(id); }
                     if let Some(version) = version { item["version"] = json!(version); }
                 }
@@ -478,10 +473,6 @@ async fn fetch_community_from(
                 // A tag can differ from the manifest version. It is a display
                 // hint only and never becomes the expected archive version.
                 item["release_tag"] = json!(tag);
-            }
-            if untyped {
-                log::info!("каталог: {full} без верного types в plugin.json, не показываю");
-                probe = ReleaseProbe::Unavailable;
             }
             (item, probe)
         },

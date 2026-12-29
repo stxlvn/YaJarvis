@@ -1,5 +1,5 @@
 //! Онлайн-каталог тем: официальный индекс (`themes/index.json`) и репозитории сообщества GitHub с темой `yajarvis-theme`.
-use super::{App, Tree, bad, panel, reply};
+use super::{App, Tree, bad, panel::{self, ThemeOrigin}, reply};
 use crate::plugins::catalog::{github_api, github_web, valid_repo};
 use axum::{
     extract::{Query, State},
@@ -16,7 +16,7 @@ use std::{
 use tokio::sync::Mutex;
 
 pub const THEME_TOPIC: &str = "yajarvis-theme";
-const BUNDLED_THEMES_INDEX: &str = include_str!("../../../../themes/index.json");
+const BUNDLED_OFFICIAL_INDEX: &str = include_str!("../../../../themes/index.json");
 
 struct CacheSlot {
     items: Vec<Value>,
@@ -104,22 +104,26 @@ fn preview_from_vars(vars: &Value, scheme: &str) -> Value {
     })
 }
 
+fn bundled_official_themes() -> Result<Vec<Value>, String> {
+    let index: Value = serde_json::from_str(BUNDLED_OFFICIAL_INDEX).map_err(|_| "Встроенный каталог тем повреждён")?;
+    parse_official_index(&index)
+}
+
 async fn fetch_official_themes() -> Result<Vec<Value>, String> {
     let url = official_index_url();
-    if let Ok(Ok(raw)) = tokio::time::timeout(
-        Duration::from_secs(10),
-        crate::net::download(&url, 256 << 10),
-    )
-    .await
-        && let Ok(index) = serde_json::from_slice::<Value>(&raw)
-        && let Ok(items) = parse_official_index(&index)
-        && !items.is_empty()
-    {
-        return Ok(items);
+    let fetched = tokio::time::timeout(Duration::from_secs(10), crate::net::download(&url, 256 << 10))
+        .await
+        .map_err(|_| "GitHub не ответил вовремя".to_string())
+        .and_then(|res| res)
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).map_err(|_| "Каталог тем повреждён".to_string()))
+        .and_then(|index| parse_official_index(&index));
+    match fetched {
+        Ok(items) => Ok(items),
+        Err(err) => {
+            log::debug!("каталог тем: {url} недоступен ({err}), использую встроенный индекс");
+            bundled_official_themes().map_err(|_| err)
+        }
     }
-    // Пока themes/index.json ещё не в main upstream, используем встроенный индекс.
-    let bundled: Value = serde_json::from_str(BUNDLED_THEMES_INDEX).map_err(|e| e.to_string())?;
-    parse_official_index(&bundled)
 }
 
 async fn fetch_community_themes() -> Result<Vec<Value>, String> {
@@ -275,10 +279,10 @@ pub async fn catalog_install(State(app): State<App>, Tree(req): Tree<InstallThem
         if let Some(found) = items.iter().find(|it| it["id"].as_str() == Some(req.id.as_str())) {
             if let Some(repo) = found["repo"].as_str().filter(|r| valid_repo(r)) {
                 let branch = found["default_branch"].as_str().unwrap_or("main");
-                return install_from_github_repo(&app, repo, branch, found["name"].as_str().unwrap_or(&req.id), req.activate).await;
+                return install_from_github_repo(&app, repo, branch, found["name"].as_str().unwrap_or(&req.id), req.activate, ThemeOrigin::Owner).await;
             }
             let bytes = serde_json::to_vec(found).unwrap_or_default();
-            return match panel::install_theme_bytes(&app, &bytes, found["name"].as_str().unwrap_or(&req.id), req.activate) {
+            return match panel::install_theme_bytes(&app, &bytes, found["name"].as_str().unwrap_or(&req.id), req.activate, ThemeOrigin::Owner) {
                 Ok(resp) => reply(StatusCode::OK, resp),
                 Err(e) => bad(e),
             };
@@ -297,7 +301,7 @@ pub async fn catalog_install(State(app): State<App>, Tree(req): Tree<InstallThem
         req.default_branch.trim()
     };
     let fallback_name = repo.split('/').nth(1).unwrap_or(repo);
-    install_from_github_repo(&app, repo, branch, fallback_name, req.activate).await
+    install_from_github_repo(&app, repo, branch, fallback_name, req.activate, ThemeOrigin::Community).await
 }
 
 async fn install_from_github_repo(
@@ -306,6 +310,7 @@ async fn install_from_github_repo(
     branch: &str,
     fallback_name: &str,
     activate: bool,
+    origin: ThemeOrigin,
 ) -> Response {
     // Сначала пробуем релизный пакет jarvis-theme.zip
     let zip_url = format!(
@@ -319,7 +324,7 @@ async fn install_from_github_repo(
     .await
         && bytes.starts_with(b"PK\x03\x04")
     {
-        return match panel::install_theme_bytes(app, &bytes, fallback_name, activate) {
+        return match panel::install_theme_bytes(app, &bytes, fallback_name, activate, origin) {
             Ok(resp) => reply(StatusCode::OK, resp),
             Err(e) => bad(e),
         };
@@ -366,7 +371,7 @@ async fn install_from_github_repo(
         json_bytes
     };
 
-    match panel::install_theme_bytes(app, &merged, fallback_name, activate) {
+    match panel::install_theme_bytes(app, &merged, fallback_name, activate, origin) {
         Ok(resp) => reply(StatusCode::OK, resp),
         Err(e) => bad(e),
     }
@@ -378,10 +383,25 @@ mod tests {
 
     #[test]
     fn bundled_official_themes_index_is_valid() {
-        let v: Value = serde_json::from_str(BUNDLED_THEMES_INDEX).unwrap();
+        let v: Value = serde_json::from_str(include_str!("../../../../themes/index.json")).unwrap();
         let items = parse_official_index(&v).unwrap();
         assert!(items.len() >= 4);
         assert!(items.iter().any(|t| t["scheme"] == "light"));
         assert!(items.iter().any(|t| t["id"] == "nord-frost"));
+        for theme in v["themes"].as_array().unwrap() {
+            let id = theme["id"].as_str().unwrap();
+            assert!(items.iter().any(|t| t["id"] == id), "{id}: тема не попадёт в каталог");
+            assert!(!panel::is_builtin_id(id), "{id}: уже есть в ядре, поставить не получится");
+        }
+    }
+
+    #[test]
+    fn bundled_official_themes_fallback_returns_six_inline_themes() {
+        let items = bundled_official_themes().unwrap();
+        assert!(items.len() >= 6, "len={}", items.len());
+        for item in &items {
+            assert_eq!(item["official"], json!(true));
+            assert!(item["vars"].is_object(), "missing vars on {}", item["id"]);
+        }
     }
 }

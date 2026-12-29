@@ -695,6 +695,46 @@ pub fn persist_mic_muted(data_dir: &std::path::Path, hardware: Option<bool>, mut
     }
 }
 
+/// Сохранённый запрет микрофона при запуске. `mic-adc-cut` значит, что его поставила не команда,
+/// а пропавший звук в режиме без Алисы. Рядом с Алисой за звуком никто не следит и снять запрет некому,
+/// а сама кнопка на Мини и так отключает вход, поэтому такой запрет не переносим (#444, #377).
+pub fn saved_mute(data_dir: &std::path::Path, hardware: Option<bool>) -> bool {
+    let (flag, cut) = (data_dir.join("mic-muted"), data_dir.join("mic-adc-cut"));
+    if cut.is_file() && hardware != Some(true) && !data_dir.join("no-alice").exists() {
+        for file in [&flag, &cut] {
+            let _ = std::fs::remove_file(file);
+        }
+        log::info!("Микрофон: запрет остался от режима без Алисы, снимаю");
+        return false;
+    }
+    std::fs::read(flag).is_ok_and(|v| v == b"1")
+}
+
+#[test]
+fn automatic_cut_does_not_outlive_the_mode_without_alice() {
+    let dir = std::env::temp_dir().join(format!("jarvis-adc-cut-{}", crate::settings::rand_hex(6)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (flag, cut) = (dir.join("mic-muted"), dir.join("mic-adc-cut"));
+    let set = |f: &std::path::Path| std::fs::write(f, b"1").unwrap();
+    // Без Алисы запрет держится, пока звук не вернётся.
+    set(&flag);
+    set(&cut);
+    std::fs::write(dir.join("no-alice"), b"").unwrap();
+    assert!(saved_mute(&dir, None));
+    assert!(flag.exists() && cut.exists());
+    // Рядом с Алисой снять его некому: кнопка на Мини не шлёт событий.
+    std::fs::remove_file(dir.join("no-alice")).unwrap();
+    assert!(!saved_mute(&dir, None));
+    assert!(!flag.exists() && !cut.exists());
+    // Запрет командой или переключателем остаётся.
+    set(&flag);
+    assert!(saved_mute(&dir, None));
+    set(&cut);
+    assert!(saved_mute(&dir, Some(true)));
+    assert!(flag.exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn reset_switch_does_not_override_privacy_on_boot() {
     for id in ["midi", "mini1", "mini2"] {
@@ -703,64 +743,6 @@ fn reset_switch_does_not_override_privacy_on_boot() {
         assert!(!boot_muted(id, Some(false), false));
     }
     assert!(!boot_muted("lite", Some(false), true));
-}
-
-/// Рядом с Алисой кнопку микрофона на Мини 2 не видно: событий ввода у неё нет, а выключает и включает
-/// микрофон сама Алиса. Зато видно звук: выключили — пропал, включили — вернулся.
-#[cfg(any(target_os = "linux", test))]
-#[derive(Default)]
-pub struct SoundBack {
-    heard: bool,
-    cut: bool,
-    quiet: u32,
-    live: u32,
-}
-
-#[cfg(any(target_os = "linux", test))]
-impl SoundBack {
-    /// Столько проверок подряд, а их восемь в секунду, — уже не заминка.
-    const SURE: u32 = 8;
-    /// После запуска звук может мелькнуть, пока Алиса не вспомнит, что микрофон выключен.
-    const START: u32 = 240;
-    /// Алиса давно запустилась, а звука всё нет: микрофон выключен.
-    const BOOTED: u32 = 500;
-
-    /// Микрофон снова включили.
-    pub fn observe(&mut self, live: bool) -> bool {
-        if !live {
-            self.live = 0;
-            self.quiet += 1;
-            self.cut |= self.quiet >= if self.heard { Self::SURE } else { Self::BOOTED };
-            return false;
-        }
-        self.quiet = 0;
-        self.live += 1;
-        if self.live < (if self.cut { Self::SURE } else { Self::START }) {
-            return false;
-        }
-        let back = self.cut || !self.heard;
-        self.heard = true;
-        self.cut = false;
-        back
-    }
-}
-
-#[test]
-fn sound_that_comes_back_means_the_microphone_is_on() {
-    let run = |s: &mut SoundBack, live: bool, checks: u32| (0..checks).filter(|_| s.observe(live)).count();
-    let mut s = SoundBack::default();
-    assert_eq!(run(&mut s, false, 200), 0, "колонку включили с выключенным микрофоном");
-    assert_eq!(run(&mut s, true, 20), 0, "звук мелькнул при запуске");
-    assert_eq!(run(&mut s, false, 500), 0);
-    assert_eq!(run(&mut s, true, 10), 1, "включили кнопкой");
-    let mut started = SoundBack::default();
-    assert_eq!(run(&mut started, false, 100) + run(&mut started, true, 200), 0);
-    assert_eq!(run(&mut started, true, 1000), 1, "отметка осталась с прошлого раза, а звук идёт");
-    assert_eq!(run(&mut s, false, 4), 0);
-    assert_eq!(run(&mut s, true, 100), 0, "заминка, а не кнопка");
-    assert_eq!(run(&mut s, false, 40), 0);
-    assert_eq!(run(&mut s, true, 7), 0);
-    assert_eq!(run(&mut s, true, 100), 1, "выключили и включили");
 }
 
 /// Some Mini boards cut ADC data electrically with no evdev transition.

@@ -1,7 +1,7 @@
 <script>
   import { onMount } from "svelte";
   import { icon, toast } from "#helpers/core.js";
-  import { QUESTION, trackDraft } from "#helpers/drafts.js";
+  import { askLeave, trackDraft } from "#helpers/drafts.js";
   import { SCHEME_COLORS, schemeColors, switchScheme, themeVars, unreadable } from "#helpers/themeColors.js";
   import {
     activateTheme,
@@ -20,6 +20,7 @@
   import { fontOptions, loadFonts } from "#state/fonts.js";
   import { DEFAULT_FONT } from "#helpers/fonts.js";
   import FontPicker from "./FontPicker.svelte";
+  import HomeWidgetsSettings from "./HomeWidgetsSettings.svelte";
   import IconPacks from "./IconPacks.svelte";
   import ThemePreview from "./ThemePreview.svelte";
 
@@ -125,8 +126,8 @@
     openEditorFor({ name: "Моя тема", scheme: "dark", vars: {} });
   }
 
-  function closeEditor() {
-    if (draftChanged() && !confirm(QUESTION)) return;
+  async function closeEditor() {
+    if (draftChanged() && !await askLeave()) return;
     view = "catalog";
   }
 
@@ -578,7 +579,7 @@
   </div>
 {:else}
   <header class="ph">
-    <h1>Темы и оформление</h1>
+    <h1>Темы</h1>
     <p class="sub">Бесплатные темы оформления для панели YaJarvis. Ставятся в одно нажатие.</p>
   </header>
 
@@ -608,6 +609,7 @@
     </div>
   </section>
 
+  <HomeWidgetsSettings />
   <FontPicker {themeKey} />
   <IconPacks {themeKey} />
 
@@ -692,14 +694,25 @@
             </small>
           </div>
 
-          {#if isActive}
-            <button class="btn even" type="button" onclick={() => openEditorFor(theme)}>Редактировать</button>
-          {:else if theme.installed}
+          {#if theme.installed}
             <div class="cat-actions">
-              <button class="btn primary" type="button" disabled={!!busy} onclick={() => pickTheme(theme.id)}>
-                {busy === "use:" + theme.id ? "Ставлю…" : "Применить"}
-              </button>
+              {#if !isActive}
+                <button class="btn primary" type="button" disabled={!!busy} onclick={() => pickTheme(theme.id)}>
+                  {busy === "use:" + theme.id ? "Ставлю…" : "Применить"}
+                </button>
+              {/if}
               <button class="btn even" type="button" onclick={() => openEditorFor(theme)}>Редактировать</button>
+              {#if !theme.builtin}
+                <button
+                  class={["btn", confirmDeleteId === theme.id ? "danger" : "ghost danger"]}
+                  type="button"
+                  disabled={!!busy}
+                  aria-label={`Удалить тему ${theme.name}`}
+                  onclick={() => askDelete(theme)}
+                >
+                  {busy === "del:" + theme.id ? "Удаляю…" : confirmDeleteId === theme.id ? "Точно удалить?" : "Удалить"}
+                </button>
+              {/if}
             </div>
           {:else}
             <button class="btn cat-install even" type="button" disabled={!!busy} onclick={() => installTheme(theme)}>
@@ -812,7 +825,7 @@
             disabled={!!busy}
             onclick={() => askDelete(galleryTheme)}
           >
-            {confirmDeleteId === galleryTheme.id ? "Нажмите ещё раз" : "Удалить"}
+            {confirmDeleteId === galleryTheme.id ? "Точно удалить?" : "Удалить"}
           </button>
         {/if}
       </div>
@@ -824,7 +837,7 @@
   /* 1-в-1 стили Catalog.svelte (каталог плагинов) */
   .cat-bar { display: grid; gap: 10px; margin: 0 0 22px; }
   .cat-tools { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; }
-  .cat-tools select { padding-inline: 12px; text-align: center; text-align-last: center; width: auto; height: var(--pref-h, 34px); min-height: var(--pref-h, 34px); border-radius: var(--pref-r, 8px); font-size: 13.5px; }
+  .cat-tools select { padding: 0 32px 0 12px; text-align: left; text-align-last: left; width: auto; height: var(--pref-h, 34px); min-height: var(--pref-h, 34px); border-radius: var(--pref-r, 8px); font-size: 13.5px; }
   .cat-sources { margin: 0; width: fit-content; max-width: 100%; flex-wrap: wrap; border-radius: var(--pref-r, 8px); }
   .cat-sources button { height: calc(var(--pref-h, 34px) - 6px); min-height: 0; padding: 0 12px; border-radius: calc(var(--pref-r, 8px) - 2px); font-size: 13px; }
   .cat-sources small { margin-left: 6px; color: var(--fg2); }
@@ -944,7 +957,7 @@
     .cat-sources { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: 100%; }
     .cat-sources button { height: 40px; padding: 0 6px; white-space: nowrap; }
     .cat-search { grid-column: 1 / -1; }
-    .cat-tools select { width: 100%; height: 42px; padding-inline: 6px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .cat-tools select { width: 100%; height: 42px; padding: 0 28px 0 10px; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .cat-row { grid-template-columns: 44px minmax(0, 1fr); }
     .cat-row .btn, .cat-actions { grid-column: 2; justify-self: start; justify-content: flex-start; }
     .color-grid { grid-template-columns: 1fr; }

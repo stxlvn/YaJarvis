@@ -1,6 +1,6 @@
-//! Живая страница плагина: плагин на ходу подставляет в свои настройки варианты, подсказки и значения
-//! и показывает под ними данные. Рисует всё панель, разметку плагин не присылает.
-use super::{Host, Runtime, Setting, valid_id, widget};
+//! Живая страница плагина: плагин на ходу подставляет в свои настройки варианты, подсказки и значения.
+//! Рисует всё панель, разметку плагин не присылает.
+use super::{Host, Runtime, Setting};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use std::time::Duration;
@@ -16,8 +16,6 @@ pub struct Request {
     values: Map<String, Value>,
     /// Какое поле только что поменяли.
     changed: String,
-    action: String,
-    payload: Value,
 }
 
 fn text(v: Option<&Value>, max: usize) -> Option<String> {
@@ -75,21 +73,14 @@ fn fields(declared: &[Setting], raw: &Value) -> Map<String, Value> {
 }
 
 fn checked(declared: &[Setting], raw: Value) -> Result<Value, String> {
-    if raw.is_null() {
-        return Ok(json!({"fields": {}, "blocks": []}));
+    if !raw.is_null() && !raw.is_object() {
+        return Err("Страница плагина должна быть таблицей".into());
     }
-    let given = fields(declared, &raw["fields"]);
-    let mut page = widget::checked_render(raw).map_err(|_| "Страница плагина должна быть таблицей")?;
-    page["fields"] = given.into();
-    Ok(page)
+    Ok(json!({"fields": fields(declared, &raw["fields"])}))
 }
 
 impl Host {
     pub async fn plugin_page(&self, id: &str, request: Request) -> Result<Value, String> {
-        let action = !request.action.is_empty();
-        if action && !valid_id(&request.action) {
-            return Err("Некорректный идентификатор действия".into());
-        }
         let (runtime, declared) = {
             let g = self.inner.lock().unwrap();
             let plugin = g.plugins.get(id).ok_or("Плагин не установлен")?;
@@ -101,26 +92,16 @@ impl Host {
         let mut values = request.values;
         values.retain(|key, _| declared.iter().any(|s| s.key == *key && s.kind != "password"));
         let mut params = json!({"values": values});
-        if action {
-            params["action"] = request.action.into();
-            params["payload"] = request.payload;
-        } else if !request.changed.is_empty() {
+        if !request.changed.is_empty() {
             params["changed"] = request.changed.into();
         }
-        let method = if action { "panel.page.action" } else { "panel.page.render" };
-        let mut raw = match runtime {
-            Runtime::Process(p) => p.request(method, params, Duration::from_secs(15)).await?,
+        let raw = match runtime {
+            Runtime::Process(p) => p.request("panel.page.render", params, Duration::from_secs(15)).await?,
             #[cfg(feature = "lua")]
-            Runtime::Lua(p) => p.page(method, params).await?,
+            Runtime::Lua(p) => p.page(params).await?,
             _ => return Err("Этот тип плагина не поддерживает живую страницу".into()),
         };
-        if !action {
-            return checked(&declared, raw);
-        }
-        let message = text(raw.get("message"), 200).unwrap_or_default();
-        let shows = raw.get("blocks").is_some() || raw.get("fields").is_some();
-        let page = if shows { checked(&declared, raw.take())? } else { Value::Null };
-        Ok(json!({"message": message, "page": page}))
+        checked(&declared, raw)
     }
 }
 
@@ -137,7 +118,7 @@ mod tests {
             {"key": "rows", "type": "table", "fields": [{"key": "room", "type": "select"}]},
         ])).unwrap();
         let page = checked(&declared, json!({
-            "title": "Города", "html": "<b>",
+            "html": "<b>",
             "fields": {
                 "city": {"options": ["Москва", {"value": 7, "label": "Казань"}, "Москва", {"label": "без значения"}, null], "value": "Москва", "evil": 1},
                 "token": {"value": "секрет", "hint": "Где взять"},
@@ -145,15 +126,13 @@ mod tests {
                 "rows": {"value": {}, "fields": {"room": {"options": ["Кухня"]}, "none": {}}},
                 "unknown": {"label": "x"},
             },
-            "blocks": [{"type": "stat", "value": 3}, {"type": "html"}],
         })).unwrap();
-        assert_eq!(page["fields"], json!({
+        assert_eq!(page, json!({"fields": {
             "city": {"options": [{"value": "Москва", "label": "Москва"}, {"value": "7", "label": "Казань"}], "value": "Москва"},
             "token": {"hint": "Где взять"},
             "volume": {"max": 5},
             "rows": {"value": [], "fields": {"room": {"options": [{"value": "Кухня", "label": "Кухня"}]}}},
-        }));
-        assert_eq!((page["title"].as_str(), page["blocks"].as_array().unwrap().len()), (Some("Города"), 1));
+        }}));
         assert!(checked(&declared, json!("текст")).is_err());
         assert_eq!(checked(&declared, Value::Null).unwrap()["fields"], json!({}));
         let many: Vec<_> = (0..900).collect();

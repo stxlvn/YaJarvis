@@ -34,6 +34,8 @@ pub struct Detector {
     extra_kws: Vec<(Kws, WakeSlot)>,
     last_prob: f32,
     default_prob: f32,
+    // ID of the selected wake model, distinct from the assistant's profile_id.
+    training: Option<(String, String)>,
     near_wake: Option<NearWake>,
 }
 
@@ -44,6 +46,7 @@ impl Detector {
             extra_kws: Vec::new(),
             last_prob: 0.0,
             default_prob: 0.0,
+            training: None,
             near_wake: None,
         }
     }
@@ -55,6 +58,17 @@ impl Detector {
 
     pub fn last_prob(&self) -> f32 {
         self.last_prob
+    }
+
+    pub fn training_score(&self) -> Option<(&str, &str, f32)> {
+        let (id, key) = self.training.as_ref()?;
+        if let Some((oww, slots)) = &self.multi_oww
+            && let Some(i) = slots.iter().position(|s| s.key == *key)
+        {
+            return Some((id, key, oww.head_last_prob(i)));
+        }
+        let (kws, _) = self.extra_kws.iter().find(|(_, s)| s.key == *key)?;
+        Some((id, key, kws.last_prob()))
     }
 
     /// Срабатывание основного слова, которое решили засчитать ниже обычного порога.
@@ -69,6 +83,7 @@ impl Detector {
         })
     }
 
+    /// Насколько уверенно в последнем куске слышно основное слово.
     pub fn default_prob(&self) -> f32 {
         self.default_prob
     }
@@ -251,6 +266,7 @@ fn load(data: &Path, store: &Store, training: bool) -> Loaded {
     let mut primary_phrase = DEFAULT_PHRASE.to_string();
     let mut any_custom = false;
     let mut builtin_jarvis_loaded = false;
+    let mut training_key = s.wake_profile.is_empty().then(|| "jarvis".to_string());
 
     if training && !s.wake_profile.is_empty() {
         match wake_profiles::get(data, &s.wake_profile) {
@@ -268,9 +284,11 @@ fn load(data: &Path, store: &Store, training: bool) -> Loaded {
                         ));
                         any_custom = true;
                         builtin_jarvis_loaded = true;
+                        training_key = Some("jarvis".into());
                     }
                 } else if bound_ids.contains(s.wake_profile.as_str()) {
                     primary_phrase = phrase;
+                    training_key = Some(format!("profile:{}", s.wake_profile));
                 }
             }
             Err(error) => log::warn!("Слово активации: {error}. Загружаю штатную модель"),
@@ -334,6 +352,7 @@ fn load(data: &Path, store: &Store, training: bool) -> Loaded {
                     if slot.is_default
                         && let Ok(det) = Kws::load(wake_profiles::BUILTIN_JARVIS, sens(store))
                     {
+                        if training_key.as_ref() == Some(&slot.key) { training_key = None; }
                         extra_kws.push((det, slot));
                     }
                 }
@@ -366,6 +385,7 @@ fn load(data: &Path, store: &Store, training: bool) -> Loaded {
                         if let Some(def) = oww_slots.into_iter().find(|s| s.is_default)
                             && let Ok(det) = Kws::load(wake_profiles::BUILTIN_JARVIS, sens(store))
                         {
+                            if training_key.as_ref() == Some(&def.key) { training_key = None; }
                             extra_kws.push((det, def));
                         }
                         None
@@ -377,6 +397,7 @@ fn load(data: &Path, store: &Store, training: bool) -> Loaded {
                 if let Some(def) = oww_slots.into_iter().find(|s| s.is_default)
                     && let Ok(det) = Kws::load(wake_profiles::BUILTIN_JARVIS, sens(store))
                 {
+                    if training_key.as_ref() == Some(&def.key) { training_key = None; }
                     extra_kws.push((det, def));
                 }
                 None
@@ -414,6 +435,7 @@ fn load(data: &Path, store: &Store, training: bool) -> Loaded {
         extra_kws,
         last_prob: 0.0,
         default_prob: 0.0,
+        training: training_key.map(|key| (s.wake_profile.clone(), key)),
         near_wake: None,
     };
     let ready = det.has_slots();
@@ -580,7 +602,7 @@ pub struct Doubt {
     until: Option<Instant>,
     /// Сколько проверок подряд оказались зря.
     strikes: u32,
-    asked: bool,
+    asked: Option<Instant>,
 }
 
 impl Doubt {
@@ -594,13 +616,13 @@ impl Doubt {
         }
         self.until = Some(now + Duration::from_secs((30 << self.strikes.min(5)).min(600)));
         self.strikes += 1;
-        self.asked = true;
+        self.asked = Some(now);
         true
     }
 
-    /// Начинающийся разговор — проверка?
-    pub fn take(&mut self) -> bool {
-        std::mem::take(&mut self.asked)
+    /// Начинающийся разговор — проверка? Не начался сразу (звонок, будильник) — вопрос снят.
+    pub fn take(&mut self, now: Instant) -> bool {
+        self.asked.take().is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(1))
     }
 
     /// Звали действительно нас.
@@ -617,7 +639,6 @@ pub struct Listener {
     reload: AtomicBool,
     training: AtomicBool,
     loaded_custom: AtomicBool,
-    default_phrase: AtomicBool,
     phrase: std::sync::RwLock<String>,
     phrases: std::sync::RwLock<Vec<String>>,
     peaks: Mutex<VecDeque<WakePeak>>,
@@ -626,7 +647,6 @@ pub struct Listener {
 impl Listener {
     pub fn new(data: &Path, store: &Store, training: bool) -> (std::sync::Arc<Listener>, Detector) {
         let w = load(data, store, training);
-        let default_phrase = w.phrase == DEFAULT_PHRASE;
         let me = std::sync::Arc::new(Listener {
             ready: w.ready.into(),
             last_prob: 0.into(),
@@ -634,15 +654,11 @@ impl Listener {
             reload: false.into(),
             training: training.into(),
             loaded_custom: w.custom.into(),
-            default_phrase: default_phrase.into(),
             phrase: w.phrase.into(),
             phrases: w.phrases.into(),
             peaks: Mutex::new(VecDeque::new()),
         });
         (me, w.det)
-    }
-    pub fn is_default_phrase(&self) -> bool {
-        self.default_phrase.load(Ordering::Acquire)
     }
     pub fn phrase(&self) -> String {
         self.phrase.read().unwrap().clone()
@@ -687,11 +703,9 @@ impl Listener {
             }
         }
         let loaded = load(data, store, training);
-        let default_phrase = loaded.phrase == DEFAULT_PHRASE;
         *self.phrase.write().unwrap() = loaded.phrase;
         *self.phrases.write().unwrap() = loaded.phrases;
         self.loaded_custom.store(loaded.custom, Ordering::Release);
-        self.default_phrase.store(default_phrase, Ordering::Release);
         self.ready.store(loaded.ready, Ordering::Release);
         self.last_prob.store(0, Ordering::Relaxed);
         Some(loaded.det)
@@ -709,9 +723,10 @@ mod tests {
         let mut d = Doubt::default();
         assert!(!d.ask(at(0), [0.3, 0.44, 0.79]), "ни один канал не дотянул");
         assert!(d.ask(at(0), [0.5, 0.1, 0.0]));
-        assert!(d.take() && !d.take(), "проверка — только этот разговор");
+        assert!(d.take(at(0)) && !d.take(at(0)), "проверка — только этот разговор");
         assert!(!d.ask(at(20), [0.6; 3]));
         assert!(d.ask(at(31), [0.1, 0.1, 0.85]));
+        assert!(!d.take(at(40)), "тот разговор так и не начался");
         assert!(!d.ask(at(80), [0.6; 3]), "две зря подряд: пауза минута");
         assert!(d.ask(at(92), [0.6; 3]));
         d.confirmed();
@@ -830,6 +845,16 @@ mod tests {
         assert_eq!(slots.len(), 1);
         assert_eq!(slots[0].profile_id.as_deref(), Some("p2"));
         assert_eq!(listener.phrases(), vec![DEFAULT_PHRASE.to_string(), "Орион".to_string()]);
+        // A bound word and Jarvis are both listening, but only one supplies training audio.
+        crate::wake_profiles::select(&dir, &saved.id, &store).unwrap();
+        let (_, mut selected) = Listener::new(&dir, &store, true);
+        for _ in 0..30 {
+            selected.feed(&[0; 1280]);
+        }
+        let (id, key, score) = selected.training_score().unwrap();
+        assert_eq!(id, saved.id);
+        assert_eq!(key, format!("profile:{}", saved.id));
+        assert_eq!(score, selected.multi_oww.as_ref().unwrap().0.head_last_prob(0));
         // Explicitly selected OWW heads still work together.
         let chosen = crate::wake_profiles::save(&dir, DEFAULT_PHRASE, &head, &store).unwrap();
         crate::wake_profiles::select(&dir, &chosen.id, &store).unwrap();
@@ -841,6 +866,8 @@ mod tests {
         assert_eq!(slots.len(), 2);
         assert_eq!(slots[0].profile_id.as_deref(), Some("p1"));
         assert!(slots[0].is_default);
+        assert_eq!(det.training_score().unwrap().0, chosen.id);
+        assert_eq!(det.training_score().unwrap().1, "jarvis");
         assert_eq!(slots[1].profile_id.as_deref(), Some("p2"));
         assert!(!slots[1].is_default);
         assert!(det.feed(&vec![0i16; 1280]).is_none());

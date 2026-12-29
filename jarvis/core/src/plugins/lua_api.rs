@@ -194,6 +194,35 @@ fn resolve_http_client(
     *g = Some((route, client.clone()));
     Ok(client)
 }
+// Do not accept sparse arrays, extra keys, strings or floating-point values.
+fn parse_rgb_table(zones: Table) -> mlua::Result<[[u8; 3]; 3]> {
+    fn index(key: mlua::Value) -> mlua::Result<usize> {
+        match key {
+            mlua::Value::Integer(i @ 1..=3) => Ok(i as usize - 1),
+            _ => Err(fail("invalid_rgb_frame")),
+        }
+    }
+    let mut result = [[0; 3]; 3];
+    let mut seen = [false; 3];
+    for pair in zones.pairs::<mlua::Value, mlua::Value>() {
+        let (key, value) = pair?;
+        let i = index(key)?;
+        let mlua::Value::Table(rgb) = value else { return Err(fail("invalid_rgb_frame")); };
+        let mut channels = [false; 3];
+        for pair in rgb.pairs::<mlua::Value, mlua::Value>() {
+            let (key, value) = pair?;
+            let j = index(key)?;
+            let mlua::Value::Integer(v) = value else { return Err(fail("invalid_rgb_frame")); };
+            result[i][j] = u8::try_from(v).map_err(|_| fail("invalid_rgb_frame"))?;
+            channels[j] = true;
+        }
+        if !channels.into_iter().all(|v| v) { return Err(fail("invalid_rgb_frame")); }
+        seen[i] = true;
+    }
+    if !seen.into_iter().all(|v| v) { return Err(fail("invalid_rgb_frame")); }
+    Ok(result)
+}
+
 /// Поставить колбэк в очередь ожидания ответа. Номера общие для всех видов асинхронных вызовов.
 fn wait_for(callbacks: &Callbacks, callback: Function) -> mlua::Result<u64> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -384,6 +413,7 @@ pub fn install(
     wall: Arc<Mutex<Instant>>,
     mailbox: mpsc::WeakSender<super::Request>,
     callbacks: Callbacks,
+    ring: Arc<super::super::ring::Session>,
 ) -> mlua::Result<(Timers, Option<Arc<crate::mp3_stream::Mp3StreamPlayer>>)> {
     api.set(
         "now",
@@ -435,15 +465,17 @@ pub fn install(
         })?,
     )?;
     if m.permissions.iter().any(|p| p == "storage") {
-        let dir = host
+        let data_dir = host
             .upgrade()
             .ok_or_else(|| fail("хост завершился"))?
             .data_dir
-            .join("plugins-data");
+            .clone();
+        let dir = data_dir.join("plugins-data");
         std::fs::create_dir_all(&dir).map_err(fail)?;
         let path = dir.join(format!("{}.json", m.id));
         let store = lua.create_table()?;
         let p = path.clone();
+        let get_dir = data_dir.clone();
         let stop = stopped.clone();
         store.set(
             "get",
@@ -452,7 +484,7 @@ pub fn install(
                 if stop.load(Ordering::Relaxed) {
                     return Err(fail("плагин остановлен"));
                 }
-                let data = read_store(&p)?;
+                let data = read_store(&p, &get_dir)?;
                 match data.get(&key) {
                     Some(value) => lua.to_value(value),
                     None => Ok(mlua::Value::Nil),
@@ -460,11 +492,13 @@ pub fn install(
             })?,
         )?;
         let p = path.clone();
+        let keys_dir = data_dir.clone();
         store.set("keys", lua.create_function(move |lua, ()| {
             let _lock = super::super::STORE_LOCK.lock().unwrap();
-            lua.create_sequence_from(read_store(&p)?.into_iter().map(|(key, _)| key))
+            lua.create_sequence_from(read_store(&p, &keys_dir)?.into_iter().map(|(key, _)| key))
         })?)?;
         let stop = stopped.clone();
+        let set_dir = data_dir.clone();
         store.set(
             "set",
             lua.create_function(move |lua, (key, value): (String, mlua::Value)| {
@@ -479,7 +513,7 @@ pub fn install(
                 if stop.load(Ordering::Relaxed) {
                     return Err(fail("плагин остановлен"));
                 }
-                let mut data = read_store(&path)?;
+                let mut data = read_store(&path, &set_dir)?;
                 if value.is_null() {
                     data.remove(&key);
                 } else {
@@ -489,7 +523,7 @@ pub fn install(
                 if bytes.len() > 256 * 1024 {
                     return Err(fail("хранилище больше 256 КБ"));
                 }
-                crate::settings::write_atomic(&path, &bytes, 0o600).map_err(fail)
+                crate::secrets::write_encrypted(&set_dir, &path, &serde_json::to_value(&data).map_err(fail)?, true).map_err(fail)
             })?,
         )?;
         api.set("store", store)?;
@@ -553,7 +587,9 @@ pub fn install(
     }
     let timers: Timers = Arc::default();
     // Подсветке под музыку нужно ~30 кадров в секунду, остальным хватит 10.
-    let min_period = if m.permissions.iter().any(|p| p == "spectrum") { 33 } else { 100 };
+    let min_period = if m.permissions.iter().any(|p| p == "spectrum") { 33 }
+        else if m.permissions.iter().any(|p| p == super::super::ring::PERMISSION) { crate::led::MIN_TTL_MS }
+        else { 100 };
     if m.permissions.iter().any(|p| p == "timers") {
         let table = lua.create_table()?;
         let next = Arc::new(std::sync::atomic::AtomicU64::new(1));
@@ -706,6 +742,25 @@ pub fn install(
             })?,
         )?;
     }
+    if m.permissions.iter().any(|p| p == super::super::ring::PERMISSION) {
+        let table = lua.create_table()?;
+        let discover = ring.clone();
+        table.set("capabilities", lua.create_function(move |lua, ()| {
+            lua.to_value(&discover.call("led.rgb.capabilities", Value::Null).map_err(fail)?)
+        })?)?;
+        let set = ring.clone();
+        table.set("set_rgb", lua.create_function(move |_, (zones, ttl_ms): (Table, mlua::Value)| {
+            let frame = parse_rgb_table(zones)?;
+            let mlua::Value::Integer(ttl_ms) = ttl_ms else { return Err(fail("invalid_rgb_ttl")); };
+            set.call("led.rgb.set", json!({"zones":frame,"ttl_ms":ttl_ms})).map_err(fail)?;
+            Ok(true)
+        })?)?;
+        table.set("release", lua.create_function(move |_, ()| {
+            ring.call("led.rgb.release", Value::Null).map_err(fail)
+                .map(|v| v.as_bool().unwrap_or(false))
+        })?)?;
+        api.set("led", table)?;
+    }
     if m.permissions.iter().any(|p| p == "spectrum") {
         let table = lua.create_table()?;
         table.set(
@@ -728,49 +783,51 @@ pub fn install(
             })
         })?)?;
     }
-    if !m.widgets.is_empty() {
-        let (table, id) = (lua.create_table()?, m.id.clone());
-        table.set("refresh", lua.create_function(move |_, widget: Option<String>| {
-            super::super::widget::forget_render(&id, widget.as_deref());
-            Ok(())
-        })?)?;
-        api.set("widgets", table)?;
-    }
-    let starts = m.permissions.iter().any(|p| p == super::super::talk::PERMISSION);
-    if starts || m.permissions.iter().any(|p| p == "dialog") {
+    let dialog_control = m.permissions.iter().any(|p| p == "dialog");
+    let dialog_start = m.permissions.iter().any(|p| p == "dialog.start");
+    if dialog_control || dialog_start {
         let table = lua.create_table()?;
-        if starts {
-            let (h, id, stop) = (host.clone(), m.id.clone(), stopped.clone());
-            table.set("start", lua.create_function(move |lua, (text, options): (String, Option<Table>)| {
-                if stop.load(Ordering::Relaxed) {
-                    return Err(fail("плагин остановлен"));
-                }
-                let options = options.map(|t| lua.from_value::<Value>(mlua::Value::Table(t))).transpose()?.unwrap_or(Value::Null);
-                let opening = super::super::talk::Opening::parse(&text, &options).map_err(fail)?;
-                let host = h.upgrade().ok_or_else(|| fail("хост завершился"))?;
-                Ok(match host.start_dialog(&id, opening) {
-                    Ok(()) => (true, None),
-                    Err(reason) => (false, Some(reason)),
-                })
-            })?)?;
+        if dialog_control {
+            let (h, id) = (host.clone(), m.id.clone());
+            table.set(
+                "close",
+                lua.create_function(move |_, options: Option<Table>| {
+                    let now = options.map(|o| o.get::<Option<bool>>("now")).transpose()?.flatten().unwrap_or(false);
+                    let host = h.upgrade().ok_or_else(|| fail("хост завершился"))?;
+                    Ok((host.hooks.dialog_close)(&id, now))
+                })?,
+            )?;
+            let h = host.clone();
+            table.set(
+                "active",
+                lua.create_function(move |_, ()| {
+                    let host = h.upgrade().ok_or_else(|| fail("хост завершился"))?;
+                    Ok((host.hooks.dialog_active)())
+                })?,
+            )?;
         }
-        let (h, id) = (host.clone(), m.id.clone());
-        table.set(
-            "close",
-            lua.create_function(move |_, options: Option<Table>| {
-                let now = options.map(|o| o.get::<Option<bool>>("now")).transpose()?.flatten().unwrap_or(false);
-                let host = h.upgrade().ok_or_else(|| fail("хост завершился"))?;
-                Ok((host.hooks.dialog_close)(&id, now))
-            })?,
-        )?;
-        let h = host.clone();
-        table.set(
-            "active",
-            lua.create_function(move |_, ()| {
-                let host = h.upgrade().ok_or_else(|| fail("хост завершился"))?;
-                Ok((host.hooks.dialog_active)())
-            })?,
-        )?;
+        if dialog_start {
+            let (h, id) = (host.clone(), m.id.clone());
+            table.set(
+                "start",
+                lua.create_function(move |lua, (text, prompt): (mlua::Value, mlua::Value)| {
+                    let host = h.upgrade().ok_or_else(|| fail("хост завершился"))?;
+                    let text = match &text {
+                        mlua::Value::String(s) => s.to_str().ok(),
+                        _ => None,
+                    };
+                    let prompt = match &prompt {
+                        mlua::Value::Nil => None,
+                        mlua::Value::String(s) => match s.to_str() {
+                            Ok(s) => Some(s),
+                            Err(_) => return lua.to_value(&serde_json::json!({"ok":false,"reason":"invalid_prompt"})),
+                        },
+                        _ => return lua.to_value(&serde_json::json!({"ok":false,"reason":"invalid_prompt"})),
+                    };
+                    lua.to_value(&host.dialog_start(&id, text.as_deref(), prompt.as_deref()))
+                })?,
+            )?;
+        }
         api.set("dialog", table)?;
     }
     if m.permissions.iter().any(|p| p == "udp") {
@@ -1047,20 +1104,31 @@ impl Udp {
     }
 }
 
-fn read_store(path: &std::path::Path) -> mlua::Result<Map<String, Value>> {
+fn read_store(path: &std::path::Path, data_dir: &std::path::Path) -> mlua::Result<Map<String, Value>> {
     let file = match std::fs::File::open(path) {
         Ok(f) => f,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Map::new()),
         Err(e) => return Err(fail(e)),
     };
     let mut bytes = Vec::new();
-    file.take(256 * 1024 + 1)
+    // На диске строки-секреты лежат в base64 с nonce и тегом, поэтому файл больше открытого JSON.
+    file.take(512 * 1024 + 1)
         .read_to_end(&mut bytes)
         .map_err(fail)?;
-    if bytes.len() > 256 * 1024 {
+    if bytes.len() > 512 * 1024 {
         return Err(fail("хранилище больше 256 КБ"));
     }
-    serde_json::from_slice(&bytes).map_err(fail)
+    let mut value: Value = serde_json::from_slice(&bytes).map_err(fail)?;
+    let dirty = crate::secrets::to_seal(data_dir, &value);
+    let secrets = crate::secrets::SecretBox::open(data_dir).map_err(fail)?;
+    let failed = secrets.decrypt_json(&mut value);
+    if failed > 0 {
+        log::warn!("секреты: {} значений не расшифровано в {}", failed, path.display());
+    }
+    if dirty || failed > 0 {
+        crate::secrets::write_encrypted(data_dir, path, &value, true).map_err(fail)?;
+    }
+    serde_json::from_value(value).map_err(fail)
 }
 
 #[cfg(test)]

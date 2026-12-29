@@ -202,11 +202,6 @@ fn render_cache() -> &'static Mutex<HashMap<(String, String), CachedView>> {
     C.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
-/// Данные плагина изменились: следующий запрос панели нарисует виджет заново. Без `widget` — все виджеты.
-pub(super) fn forget_render(plugin: &str, widget: Option<&str>) {
-    render_cache().lock().unwrap().retain(|(p, w), _| p != plugin || widget.is_some_and(|x| x != w));
-}
-
 impl Host {
     /// Список всех виджетов от включённых и запущенных плагинов.
     pub fn list_widgets(&self) -> Vec<Value> {

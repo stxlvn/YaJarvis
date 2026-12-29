@@ -51,7 +51,12 @@ impl From<crate::settings::MusicDisplayStyle> for PluginDisplayMode {
             crate::settings::MusicDisplayStyle::Eyes => Self::Eyes,
             crate::settings::MusicDisplayStyle::Elapsed => Self::Elapsed,
             crate::settings::MusicDisplayStyle::Remaining => Self::Remaining,
-            crate::settings::MusicDisplayStyle::Off => Self::Off,
+            crate::settings::MusicDisplayStyle::Off
+            | crate::settings::MusicDisplayStyle::OrionSpectrum
+            | crate::settings::MusicDisplayStyle::OrionColumns
+            | crate::settings::MusicDisplayStyle::OrionMirror
+            | crate::settings::MusicDisplayStyle::OrionPulse
+            | crate::settings::MusicDisplayStyle::OrionWave => Self::Off,
         }
     }
 }
@@ -2102,9 +2107,6 @@ impl Music {
         let (op, args, answer) = command?;
         if op == "status" {
             return Some(now_playing(&self.state()));
-        }
-        if op == "upcoming" {
-            return Some(self.upcoming(host).await);
         }
         if op == "upcoming" {
             return Some(self.upcoming(host).await);

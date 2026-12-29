@@ -1,4 +1,4 @@
-import { api, toast } from "#helpers/core.js";
+import { api } from "#helpers/core.js";
 import { mergeFields } from "#helpers/pluginOptions.js";
 export { optionList } from "#helpers/pluginOptions.js";
 
@@ -6,7 +6,6 @@ export { optionList } from "#helpers/pluginOptions.js";
 export function livePage(installed, draft) {
   let view = $state.raw(null);
   let error = $state("");
-  let busy = $state("");
   let values = $state.raw({});
   let timer = 0;
   let turn = 0;
@@ -40,9 +39,7 @@ export function livePage(installed, draft) {
   }
 
   return {
-    get view() { return view; },
     get error() { return error; },
-    get busy() { return busy; },
     get values() { return values; },
     fields: (declared) => mergeFields(declared, view?.fields),
     /** Поля или сохранённые настройки изменились. Пока человек печатает, ждём паузы. */
@@ -56,16 +53,6 @@ export function livePage(installed, draft) {
       before = now;
       clearTimeout(timer);
       timer = setTimeout(() => load(first ? "" : changed), first ? 0 : 350);
-    },
-    async act(action, payload = null) {
-      busy = action;
-      try {
-        const reply = await api("POST", url(), { values: current(), action, payload });
-        if (reply.message) toast(reply.message);
-        if (reply.page) { turn++; show(reply.page); error = ""; } else await load("");
-      } catch (e) {
-        toast(e.message, true);
-      } finally { busy = ""; }
     },
     stop() { clearTimeout(timer); turn++; },
   };

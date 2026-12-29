@@ -103,182 +103,158 @@ fn default_bg_opacity() -> f32 {
 struct BuiltinTheme {
     id: &'static str,
     name: &'static str,
+    description: &'static str,
     scheme: &'static str,
     vars: &'static [(&'static str, &'static str)],
 }
 
-const BUILTIN_THEMES: &[BuiltinTheme] = &[
-    BuiltinTheme {
-        id: "default",
-        name: "Стандартная (Янтарь)",
-        scheme: "dark",
-        vars: &[
-            ("--bg0", "#121218"),
-            ("--bg", "#14141a"),
-            ("--card", "#1b1b22"),
-            ("--raise", "#25252e"),
-            ("--raise2", "#33333d"),
-            ("--line", "#303039"),
-            ("--line2", "#3a3a46"),
-            ("--line3", "#4e4e5c"),
-            ("--soft-line", "rgb(255 255 255 / 0.07)"),
-            ("--soft", "#1c1c22"),
-            ("--fg", "#f7f5f4"),
-            ("--fg2", "#b0afb9"),
-            ("--fg3", "#9898a5"),
-            ("--ink2", "#cfcfd8"),
-            ("--acc", "#ff8c43"),
-            ("--acc-ink", "#ffb680"),
-            ("--acc-soft", "#432d23"),
-            ("--on-acc", "#211309"),
-            ("--ok", "#4ccf86"),
-            ("--ok-soft", "#1c3326"),
-            ("--warn", "#e2a336"),
-            ("--bad", "#ff8a80"),
-            ("--bad-soft", "#3a1f1f"),
-            ("--radius", "16px"),
-            ("--bg-glow", "rgb(166 84 43 / 0.18)"),
-            ("--side-bg", "#15151a"),
-            ("--chat-bg", "#15151b"),
-        ],
-    },
-    BuiltinTheme {
-        id: "light",
-        name: "Светлая",
-        scheme: "light",
-        vars: &[
-            ("--bg0", "#eef1f6"),
-            ("--bg", "#f5f7fb"),
-            ("--card", "#ffffff"),
-            ("--raise", "#e9edf5"),
-            ("--raise2", "#dce2ee"),
-            ("--line", "#d4dae6"),
-            ("--line2", "#c3cbd9"),
-            ("--line3", "#a6b1c4"),
-            ("--soft-line", "rgb(15 23 42 / 0.09)"),
-            ("--soft", "#ffffff"),
-            ("--fg", "#14161f"),
-            ("--fg2", "#4d5364"),
-            ("--fg3", "#666d7f"),
-            ("--ink2", "#282c38"),
-            ("--acc", "#e56a1c"),
-            ("--acc-ink", "#aa4606"),
-            ("--acc-soft", "#ffebdc"),
-            ("--on-acc", "#200f04"),
-            ("--ok", "#147b44"),
-            ("--ok-soft", "#dcf5e7"),
-            ("--warn", "#955e06"),
-            ("--bad", "#c53228"),
-            ("--bad-soft", "#fde7e5"),
-            ("--radius", "16px"),
-            ("--bg-glow", "rgb(229 106 28 / 0.10)"),
-            ("--side-bg", "#f8f9fc"),
-            ("--chat-bg", "#f1f4f9"),
-        ],
-    },
-    BuiltinTheme {
-        id: "midnight",
-        name: "Полночь",
-        scheme: "dark",
-        vars: &[
-            ("--bg0", "#0b101b"),
-            ("--bg", "#0f1626"),
-            ("--card", "#161f33"),
-            ("--raise", "#1e2942"),
-            ("--raise2", "#283654"),
-            ("--line", "#283552"),
-            ("--line2", "#324266"),
-            ("--line3", "#445885"),
-            ("--soft-line", "rgb(148 180 255 / 0.11)"),
-            ("--soft", "#161f33"),
-            ("--fg", "#eef3ff"),
-            ("--fg2", "#a5b4d4"),
-            ("--fg3", "#7e90b8"),
-            ("--ink2", "#cad5ed"),
-            ("--acc", "#5b8cff"),
-            ("--acc-ink", "#9dbcff"),
-            ("--acc-soft", "#1d2d52"),
-            ("--on-acc", "#0d1424"),
-            ("--ok", "#3dd68c"),
-            ("--ok-soft", "#143528"),
-            ("--warn", "#f0b24a"),
-            ("--bad", "#ff7c7c"),
-            ("--bad-soft", "#3d1e26"),
-            ("--radius", "16px"),
-            ("--bg-glow", "rgb(91 140 255 / 0.16)"),
-            ("--side-bg", "#0d1321"),
-            ("--chat-bg", "#11192b"),
-        ],
-    },
-    BuiltinTheme {
-        id: "emerald",
-        name: "Изумруд",
-        scheme: "dark",
-        vars: &[
-            ("--bg0", "#0c1311"),
-            ("--bg", "#101916"),
-            ("--card", "#16221e"),
-            ("--raise", "#1e2e29"),
-            ("--raise2", "#283d36"),
-            ("--line", "#283b34"),
-            ("--line2", "#334b42"),
-            ("--line3", "#46665b"),
-            ("--soft-line", "rgb(110 231 183 / 0.10)"),
-            ("--soft", "#16221e"),
-            ("--fg", "#edf7f3"),
-            ("--fg2", "#9fbdb2"),
-            ("--fg3", "#78998d"),
-            ("--ink2", "#c6ded5"),
-            ("--acc", "#3ccf7a"),
-            ("--acc-ink", "#8ceab3"),
-            ("--acc-soft", "#173626"),
-            ("--on-acc", "#082013"),
-            ("--ok", "#45e08a"),
-            ("--ok-soft", "#153827"),
-            ("--warn", "#e6b445"),
-            ("--bad", "#ff847c"),
-            ("--bad-soft", "#3b1f21"),
-            ("--radius", "16px"),
-            ("--bg-glow", "rgb(60 207 122 / 0.14)"),
-            ("--side-bg", "#0e1613"),
-            ("--chat-bg", "#121c18"),
-        ],
-    },
-    BuiltinTheme {
-        id: "oled",
-        name: "Чистый чёрный (OLED)",
-        scheme: "dark",
-        vars: &[
-            ("--bg0", "#000000"),
-            ("--bg", "#000000"),
-            ("--card", "#0b0b0f"),
-            ("--raise", "#14141b"),
-            ("--raise2", "#1e1e28"),
-            ("--line", "#22222d"),
-            ("--line2", "#2c2c3a"),
-            ("--line3", "#3e3e50"),
-            ("--soft-line", "rgb(255 255 255 / 0.08)"),
-            ("--soft", "#0b0b0f"),
-            ("--fg", "#f7f7fa"),
-            ("--fg2", "#a2a2b0"),
-            ("--fg3", "#7a7a89"),
-            ("--ink2", "#d2d2dc"),
-            ("--acc", "#ff8c43"),
-            ("--acc-ink", "#ffb680"),
-            ("--acc-soft", "#2e1d14"),
-            ("--on-acc", "#211309"),
-            ("--ok", "#4ccf86"),
-            ("--ok-soft", "#13291d"),
-            ("--warn", "#e2a336"),
-            ("--bad", "#ff8a80"),
-            ("--bad-soft", "#331818"),
-            ("--radius", "16px"),
-            ("--bg-glow", "rgb(255 140 67 / 0.08)"),
-            ("--side-bg", "#050507"),
-            ("--chat-bg", "#060609"),
-        ],
-    },
-];
+/// Четыре лёгкие темы прямо в ядре: стандартная, светлая, AMOLED и изумруд. Остальные ставятся из каталога.
+const DEFAULT_THEME: BuiltinTheme = BuiltinTheme {
+    id: "default",
+    name: "Стандартная",
+    description: "Стандартная тёмная тема панели YaJarvis.",
+    scheme: "dark",
+    vars: &[
+        ("--bg0", "#121218"),
+        ("--bg", "#14141a"),
+        ("--card", "#1b1b22"),
+        ("--raise", "#25252e"),
+        ("--raise2", "#33333d"),
+        ("--line", "#303039"),
+        ("--line2", "#3a3a46"),
+        ("--line3", "#4e4e5c"),
+        ("--soft-line", "rgb(255 255 255 / 0.07)"),
+        ("--soft", "#1c1c22"),
+        ("--fg", "#f7f5f4"),
+        ("--fg2", "#b0afb9"),
+        ("--fg3", "#9898a5"),
+        ("--ink2", "#cfcfd8"),
+        ("--acc", "#ff8c43"),
+        ("--acc-ink", "#ffb680"),
+        ("--acc-soft", "#432d23"),
+        ("--on-acc", "#211309"),
+        ("--ok", "#4ccf86"),
+        ("--ok-soft", "#1c3326"),
+        ("--warn", "#e2a336"),
+        ("--bad", "#ff8a80"),
+        ("--bad-soft", "#3a1f1f"),
+        ("--radius", "16px"),
+        ("--bg-glow", "rgb(166 84 43 / 0.18)"),
+        ("--side-bg", "#15151a"),
+        ("--chat-bg", "#15151b"),
+    ],
+};
+
+/// Встроенная светлая тема и основа для недостающих оттенков других светлых тем.
+const LIGHT_BASE: BuiltinTheme = BuiltinTheme {
+    id: "light",
+    name: "Светлая",
+    description: "Спокойная светлая панель с тёплым оранжевым акцентом.",
+    scheme: "light",
+    vars: &[
+        ("--bg0", "#f3f3f5"),
+        ("--bg", "#f6f6f8"),
+        ("--card", "#ffffff"),
+        ("--raise", "#ebebf0"),
+        ("--raise2", "#e1e1e8"),
+        ("--line", "#dcdce3"),
+        ("--line2", "#cdcdd6"),
+        ("--line3", "#b5b5c2"),
+        ("--soft-line", "rgb(20 20 28 / 0.08)"),
+        ("--soft", "#ffffff"),
+        ("--fg", "#18181c"),
+        ("--fg2", "#555562"),
+        ("--fg3", "#636370"),
+        ("--ink2", "#2d2d36"),
+        ("--acc", "#c74f0e"),
+        ("--acc-ink", "#a63f08"),
+        ("--acc-soft", "#fff0e6"),
+        ("--on-acc", "#ffffff"),
+        ("--ok", "#157a3c"),
+        ("--ok-soft", "#e6f6ec"),
+        ("--warn", "#9c4b07"),
+        ("--bad", "#c52222"),
+        ("--bad-soft", "#feeceb"),
+        ("--radius", "16px"),
+        ("--bg-glow", "rgb(199 79 14 / 0.08)"),
+        ("--side-bg", "#f6f6f8"),
+        ("--chat-bg", "#f0f0f3"),
+    ],
+};
+
+const OLED_THEME: BuiltinTheme = BuiltinTheme {
+    id: "oled",
+    name: "AMOLED",
+    description: "Чистый чёрный фон: на экранах OLED пиксели полностью выключены.",
+    scheme: "dark",
+    vars: &[
+        ("--bg0", "#000000"),
+        ("--bg", "#000000"),
+        ("--card", "#0e0e12"),
+        ("--raise", "#17171f"),
+        ("--raise2", "#22222d"),
+        ("--line", "#23232e"),
+        ("--line2", "#2f2f3d"),
+        ("--line3", "#434357"),
+        ("--soft-line", "rgb(255 255 255 / 0.09)"),
+        ("--soft", "#0e0e12"),
+        ("--fg", "#f5f5f8"),
+        ("--fg2", "#a0a0ae"),
+        ("--fg3", "#838393"),
+        ("--ink2", "#d2d2dc"),
+        ("--acc", "#ff8c43"),
+        ("--acc-ink", "#ffb680"),
+        ("--acc-soft", "#2e1d14"),
+        ("--on-acc", "#211309"),
+        ("--ok", "#4ccf86"),
+        ("--ok-soft", "#13291d"),
+        ("--warn", "#e2a336"),
+        ("--bad", "#ff8a80"),
+        ("--bad-soft", "#331818"),
+        ("--radius", "16px"),
+        ("--bg-glow", "transparent"),
+        ("--side-bg", "#000000"),
+        ("--chat-bg", "#050507"),
+    ],
+};
+
+const EMERALD_THEME: BuiltinTheme = BuiltinTheme {
+    id: "emerald",
+    name: "Изумруд",
+    description: "Графитово-хвойная тёмная панель с мягким изумрудным акцентом.",
+    scheme: "dark",
+    vars: &[
+        ("--bg0", "#0f1412"),
+        ("--bg", "#121816"),
+        ("--card", "#18201d"),
+        ("--raise", "#212c28"),
+        ("--raise2", "#2b3833"),
+        ("--line", "#2a3632"),
+        ("--line2", "#35453f"),
+        ("--line3", "#485d56"),
+        ("--soft-line", "rgb(225 255 242 / 0.075)"),
+        ("--soft", "#18201d"),
+        ("--fg", "#f2f7f5"),
+        ("--fg2", "#a3b3ad"),
+        ("--fg3", "#8b9e97"),
+        ("--ink2", "#d0ddd8"),
+        ("--acc", "#2bbd7e"),
+        ("--acc-ink", "#7ee3b4"),
+        ("--acc-soft", "#163327"),
+        ("--on-acc", "#061f14"),
+        ("--ok", "#3cd48b"),
+        ("--ok-soft", "#153325"),
+        ("--warn", "#e2a83b"),
+        ("--bad", "#ff867d"),
+        ("--bad-soft", "#3a1f21"),
+        ("--radius", "16px"),
+        ("--bg-glow", "rgb(43 189 126 / 0.13)"),
+        ("--side-bg", "#121816"),
+        ("--chat-bg", "#131917"),
+    ],
+};
+
+const BUILTIN_THEMES: &[BuiltinTheme] = &[DEFAULT_THEME, LIGHT_BASE, OLED_THEME, EMERALD_THEME];
 
 fn themes_root(data_dir: &FsPath) -> PathBuf {
     data_dir.join("panel").join("themes")
@@ -295,7 +271,7 @@ pub(super) fn valid_id(id: &str) -> bool {
         && b.iter().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || *c == b'-')
 }
 
-fn is_builtin_id(id: &str) -> bool {
+pub(super) fn is_builtin_id(id: &str) -> bool {
     BUILTIN_THEMES.iter().any(|t| t.id == id)
 }
 
@@ -380,7 +356,8 @@ pub fn sanitize_custom_css(raw: &str) -> Result<String, String> {
         return Err("В CSS обнаружен нулевой байт".into());
     }
     let low = raw.to_ascii_lowercase();
-    for forbidden in ["@import", "@charset", "expression(", "behavior:", "-moz-binding", "javascript:", "vbscript:", "</style", "<script"] {
+    // Обратная черта позволяет записать `url(` кодами символов, а `image-set("…")` и `src(…)` грузят файл без `url(`.
+    for forbidden in ["\\", "@import", "@charset", "image-set(", "image(", "src(", "expression(", "behavior:", "-moz-binding", "javascript:", "vbscript:", "</style", "<script"] {
         if low.contains(forbidden) {
             return Err(format!("Запрещённая конструкция в CSS: {forbidden}"));
         }
@@ -393,7 +370,7 @@ pub fn sanitize_custom_css(raw: &str) -> Result<String, String> {
             return Err("Незакрытый url(...) в CSS".into());
         };
         let inner = after[..end].trim().trim_matches(|c| c == '\'' || c == '"').trim();
-        let ok_local = inner.starts_with("/api/panel/themes/");
+        let ok_local = inner.starts_with("/api/panel/themes/") && !inner.contains("..");
         let ok_data = inner.starts_with("data:image/png;")
             || inner.starts_with("data:image/jpeg;")
             || inner.starts_with("data:image/webp;");
@@ -479,6 +456,10 @@ fn percent_decode(raw: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
+fn valid_bg_name(name: &str) -> bool {
+    !name.starts_with('.') && name.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+}
+
 fn read_custom_theme(dir: &FsPath) -> Option<ThemeManifest> {
     let raw = fs::read(dir.join("theme.json")).ok()?;
     let mut t: ThemeManifest = read_tree(&raw)?;
@@ -492,7 +473,8 @@ fn read_custom_theme(dir: &FsPath) -> Option<ThemeManifest> {
     if let Ok(css) = fs::read_to_string(dir.join("custom.css")) {
         t.custom_css = sanitize_custom_css(&css).unwrap_or_default();
     }
-    if !t.bg_file.is_empty() && !dir.join(&t.bg_file).is_file() {
+    // Файл темы кладёт на диск и восстановление из копии: имя обоев не должно выводить из папки темы.
+    if !t.bg_file.is_empty() && (!valid_bg_name(&t.bg_file) || !dir.join(&t.bg_file).is_file()) {
         t.bg_file.clear();
     }
     Some(t)
@@ -646,12 +628,10 @@ fn build_theme_css(data_dir: &FsPath, active_id: &str, overrides: &BTreeMap<Stri
     }
 
     let is_light = theme.scheme == "light";
-    let base_id = if is_light { "light" } else { "default" };
+    let base = if is_light { &LIGHT_BASE } else { &DEFAULT_THEME };
     let mut resolved = BTreeMap::<String, String>::new();
-    if let Some(base) = BUILTIN_THEMES.iter().find(|b| b.id == base_id) {
-        for (k, v) in base.vars {
-            resolved.insert((*k).to_string(), (*v).to_string());
-        }
+    for (k, v) in base.vars {
+        resolved.insert((*k).to_string(), (*v).to_string());
     }
     for (k, v) in derived_vars(&theme.vars, is_light) {
         resolved.insert(k.to_string(), v);
@@ -660,8 +640,8 @@ fn build_theme_css(data_dir: &FsPath, active_id: &str, overrides: &BTreeMap<Stri
         resolved.insert(k.clone(), v.clone());
     }
     if !theme.vars.contains_key("--side-bg") {
-        if let Some(bg0) = theme.vars.get("--bg0").or_else(|| theme.vars.get("--bg")) {
-            resolved.insert("--side-bg".into(), bg0.clone());
+        if let Some(bg) = theme.vars.get("--bg").or_else(|| theme.vars.get("--bg0")) {
+            resolved.insert("--side-bg".into(), bg.clone());
         }
     }
     if !theme.vars.contains_key("--chat-bg") {
@@ -701,30 +681,29 @@ fn build_theme_css(data_dir: &FsPath, active_id: &str, overrides: &BTreeMap<Stri
         css.push_str(
             "html:root, body {\n  color-scheme: light;\n}\n\
              body::before { opacity: 1; }\n\
-             .app .side { border-right-color: var(--soft-line); }\n\
-             .side .nav a.on { background: color-mix(in srgb, var(--acc) 16%, transparent); color: var(--acc-ink); }\n\
-             .card, .sec, .np, .kpi, .tg, .dashboard :is(.card, .tg, .kpi), .view[data-route=speaker] .vol-card { background: var(--card); border-color: var(--soft-line); box-shadow: 0 2px 10px rgb(15 23 42 / 0.06); }\n\
+             .side .nav a:where(:not(.prof)):hover, .side .navbtn:hover, .side .prof:hover { background: rgb(20 20 28 / 0.05); color: var(--fg); }\n\
+             .side .nav a.on { background: color-mix(in srgb, var(--acc) 13%, transparent); color: var(--acc-ink); }\n\
+             .card, .sec, .np, .kpi, .tg, .dashboard :is(.card, .tg, .kpi), .view[data-route=speaker] .vol-card, .home-logs { background: var(--card); border-color: var(--soft-line); box-shadow: 0 1px 2px rgb(16 16 24 / 0.04), 0 4px 14px rgb(16 16 24 / 0.03); }\n\
+             .device-status { background: var(--card); border-color: var(--soft-line); color: var(--ink2); box-shadow: 0 1px 2px rgb(16 16 24 / 0.04); }\n\
+             .tile-icon { background: var(--raise); color: var(--ink2); }\n\
              .dashboard .tg-body, .tg-body { background-color: var(--chat-bg, var(--bg)); background-image: radial-gradient(rgb(15 23 42 / 0.06) 1px, transparent 1px); }\n\
              .b.him { background: var(--raise); color: var(--fg); }\n\
-             .b.me { background: color-mix(in srgb, var(--acc) 18%, var(--card)); color: var(--fg); }\n\
+             .b.me { background: color-mix(in srgb, var(--acc) 14%, var(--card)); color: var(--fg); }\n\
              .svc { background: var(--raise); color: var(--fg2); }\n\
-             .tg-f input[type=text], .np-form input, input[type=text], input[type=password], input[type=number], input[type=url], input[type=time], input[type=search], select, textarea { background: var(--card); border-color: var(--line); color: var(--fg); }\n\
+             .tg-f input[type=text], .np-form input, input[type=text], input[type=password], input[type=number], input[type=url], input[type=time], input[type=search], textarea { background: var(--card); border-color: var(--line); color: var(--fg); }\n\
+             select { background-color: var(--card); border-color: var(--line2); color: var(--fg); }\n\
+             select:hover { background-color: var(--raise); }\n\
              .seg, .app .section-pills { background: var(--raise); border-color: var(--soft-line); }\n\
              .seg button.on, .seg-pill, .app .section-pills button.on { background: var(--card); color: var(--fg); box-shadow: 0 1px 3px rgb(15 23 42 / 0.08); }\n\
-             .settings-frame.overlay { background: var(--bg); box-shadow: 0 24px 80px rgb(15 23 42 / 0.22); }\n\
-             .overlay .preferences { background: var(--side-bg, var(--bg0)); }\n\
-             .overlay .pref-search { background: var(--card); box-shadow: 0 0 0 11px var(--side-bg, var(--bg0)), 0 -6px 0 10px var(--side-bg, var(--bg0)); }\n\
+             .settings-frame.overlay { background: var(--bg); box-shadow: 0 24px 80px rgb(15 23 42 / 0.18); }\n\
+             .overlay .preferences { background: var(--bg); }\n\
+             .overlay .pref-search { background: var(--card); box-shadow: 0 0 0 11px var(--bg), 0 -6px 0 10px var(--bg); }\n\
              .preferences a { color: var(--fg2); }\n\
              .preferences a.on { color: var(--fg); }\n\
              .panel-tip, .toast { background: var(--card); color: var(--fg); border-color: var(--line); box-shadow: 0 8px 24px rgb(15 23 42 / 0.14); }\n\
              .opt, .voice, .vpn, .nr, .upd, .bg-run, .play-led, .rvp { background: var(--raise); border-color: var(--soft-line); }\n\
              .ring .track { stroke: rgb(15 23 42 / 0.15); }\n",
         );
-    }
-
-    // В теме по умолчанию меню лежит прямо на фоне страницы; у остальных тем у него свой цвет, как на макете.
-    if theme.id != "default" && theme.backdrop_blur == 0 {
-        css.push_str(".app .side { background: var(--side-bg, var(--bg0)); }\n");
     }
 
     if !theme.bg_file.is_empty() {
@@ -746,15 +725,19 @@ fn build_theme_css(data_dir: &FsPath, active_id: &str, overrides: &BTreeMap<Stri
         ));
     }
 
-    // Размытие видно, только если карточка полупрозрачная.
+    // Размытие видно, только если карточка полупрозрачная; боковое меню размываем только поверх обоев.
     if theme.backdrop_blur > 0 {
         css.push_str(&format!(
-            ".view :is(.card, .sec, .tg, .kpi, .np), .dashboard :is(.card, .tg, .kpi), .app .side {{ backdrop-filter: blur({0}px); -webkit-backdrop-filter: blur({0}px); }}\n\
-             .view :is(.card, .sec, .tg, .kpi, .np), .dashboard :is(.card, .tg, .kpi) {{ background: color-mix(in srgb, var(--card) 72%, transparent); }}\n\
-             .app .side {{ background: color-mix(in srgb, var(--side-bg) 78%, transparent); }}\n\
+            ".view :is(.card, .sec, .tg, .kpi, .np), .dashboard :is(.card, .tg, .kpi) {{ backdrop-filter: blur({0}px); -webkit-backdrop-filter: blur({0}px); background: color-mix(in srgb, var(--card) 72%, transparent); }}\n\
              .dashboard .tg-body, .tg-body {{ background-color: color-mix(in srgb, var(--chat-bg) 45%, transparent); }}\n",
             theme.backdrop_blur
         ));
+        if !theme.bg_file.is_empty() {
+            css.push_str(&format!(
+                ".app .side {{ backdrop-filter: blur({0}px); -webkit-backdrop-filter: blur({0}px); background: color-mix(in srgb, var(--side-bg) 78%, transparent); }}\n",
+                theme.backdrop_blur
+            ));
+        }
     }
 
     if !theme.custom_css.is_empty() {
@@ -828,7 +811,7 @@ pub fn sanitize_screenshots(raw: &[String]) -> Vec<String> {
 }
 
 fn theme_summary(t: &ThemeManifest, builtin: bool) -> Value {
-    json!({
+    let mut v = json!({
         "id": t.id,
         "name": t.name,
         "author": t.author,
@@ -844,7 +827,11 @@ fn theme_summary(t: &ThemeManifest, builtin: bool) -> Value {
         "screenshots": t.screenshots,
         "icon_pack": t.icon_pack,
         "font": t.font,
-    })
+    });
+    if builtin && let Some(b) = BUILTIN_THEMES.iter().find(|b| b.id == t.id) {
+        v["description"] = json!(b.description);
+    }
+    v
 }
 
 /// Название темы и её набор иконок (пусто — стандартные).
@@ -1019,11 +1006,28 @@ pub(super) fn slugify_theme_id(raw: &str) -> String {
     slugify_id(raw)
 }
 
+/// Откуда взялась тема. Стили из чужого репозитория панель не подключает: они могут подменить надписи
+/// и спрятать кнопки. Цвета, обои, шрифт и иконки от этого не страдают.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum ThemeOrigin {
+    Owner,
+    Community,
+}
+
+fn drop_foreign_css(theme: &mut ThemeManifest, origin: ThemeOrigin) -> Option<String> {
+    let foreign = origin == ThemeOrigin::Community && !theme.custom_css.is_empty();
+    foreign.then(|| {
+        theme.custom_css.clear();
+        "Стили CSS из темы сообщества не подключены: цвета, обои, шрифт и иконки на месте".into()
+    })
+}
+
 pub(super) fn install_theme_bytes(
     app: &App,
     bytes: &[u8],
     hint_name: &str,
     activate: bool,
+    origin: ThemeOrigin,
 ) -> Result<Value, String> {
     if bytes.is_empty() || bytes.len() > THEME_ZIP_MAX {
         return Err("Файл темы пустой или больше 10 МБ".into());
@@ -1053,7 +1057,7 @@ pub(super) fn install_theme_bytes(
         ThemeFile { manifest, bg: None, icons: Value::Null, font: Value::Null }
     };
     // Плохие иконки или шрифт не повод отказываться от темы: ставим её без них и говорим почему.
-    let mut warnings = Vec::new();
+    let mut warnings: Vec<String> = drop_foreign_css(&mut manifest, origin).into_iter().collect();
     match icon_packs::install_embedded(&app.data_dir, &icons, &manifest.name) {
         Ok(id) => manifest.icon_pack = id,
         Err(e) => warnings.push(format!("Иконки темы не загрузились: {e}")),
@@ -1098,7 +1102,7 @@ pub async fn theme_import(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "Импортированная тема".into());
 
-    match install_theme_bytes(&app, &body, &hint_name, activate) {
+    match install_theme_bytes(&app, &body, &hint_name, activate, ThemeOrigin::Owner) {
         Ok(resp) => reply(StatusCode::OK, resp),
         Err(e) => bad(e),
     }
@@ -1787,6 +1791,53 @@ mod tests {
         assert!(sanitize_custom_css("@import url('https://evil.test/x.css');").is_err());
         assert!(sanitize_custom_css("body { background: url(https://evil.test/x.png); }").is_err());
         assert!(sanitize_custom_css("body { behavior: url(x.htc); }").is_err());
+        for sneaky in [
+            "body { background: \\75rl(https://evil.test/x.png); }",
+            "body { background: image-set(\"https://evil.test/x.png\" 1x); }",
+            "body { background: -webkit-image-set('https://evil.test/x.png' 1x); }",
+            "@font-face { font-family: x; src: src(\"https://evil.test/x.woff2\"); }",
+            "body { background: url(/api/panel/themes/../../logout); }",
+        ] {
+            assert!(sanitize_custom_css(sneaky).is_err(), "{sneaky}");
+        }
+    }
+
+    #[test]
+    fn background_name_stays_inside_the_theme_folder() {
+        let dir = std::env::temp_dir().join(format!("jarvis-theme-bg-{}", rand_hex(6)));
+        let theme = dir.join("ocean");
+        fs::create_dir_all(&theme).unwrap();
+        fs::write(dir.join("settings.json"), "секрет").unwrap();
+        fs::write(theme.join("bg.png"), "png").unwrap();
+        for (name, kept) in [("bg.png", true), ("../settings.json", false), ("..", false), ("..\\settings.json", false)] {
+            fs::write(theme.join("theme.json"), json!({"id": "ocean", "name": "Ocean", "bg_file": name}).to_string()).unwrap();
+            assert_eq!(!read_custom_theme(&theme).unwrap().bg_file.is_empty(), kept, "{name}");
+        }
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn community_theme_comes_without_its_css() {
+        let theme = || ThemeManifest { custom_css: ".card { display: none; }".into(), ..Default::default() };
+        let (mut own, mut foreign) = (theme(), theme());
+        assert!(drop_foreign_css(&mut own, ThemeOrigin::Owner).is_none());
+        assert!(!own.custom_css.is_empty());
+        assert!(drop_foreign_css(&mut foreign, ThemeOrigin::Community).unwrap().contains("CSS"));
+        assert!(foreign.custom_css.is_empty());
+    }
+
+    #[test]
+    fn builtin_themes_contain_four_standard_themes() {
+        let ids: Vec<&str> = BUILTIN_THEMES.iter().map(|t| t.id).collect();
+        assert_eq!(ids, vec!["default", "light", "oled", "emerald"]);
+        let dir = temp_dir("builtin4");
+        let (light, is_builtin) = find_theme(&dir, "light").unwrap();
+        assert!(is_builtin);
+        assert_eq!(light.scheme, "light");
+        assert!(theme_summary(&light, true)["description"].as_str().is_some_and(|d| !d.is_empty()));
+        assert!(find_theme(&dir, "oled").is_some_and(|(_, b)| b));
+        assert!(find_theme(&dir, "emerald").is_some_and(|(_, b)| b));
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1796,6 +1847,7 @@ mod tests {
         let css = build_theme_css(&dir, "light", &BTreeMap::new(), 1);
         assert!(css.contains("color-scheme: light;"));
         assert!(css.contains("--card: #ffffff;"));
+        assert!(css.contains("select { background-color: var(--card);"));
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -1854,11 +1906,15 @@ mod tests {
         assert!(css.contains("--on-acc: #14100d;"));
         // Размытие без прозрачной карточки не видно.
         assert!(css.contains("blur(12px)") && css.contains("color-mix(in srgb, var(--card) 72%, transparent)"));
-        // Цвет меню виден на главной, как на макете; только стандартная тема кладёт меню на фон страницы.
-        assert!(css.contains(".app .side { background: color-mix(in srgb, var(--side-bg) 78%, transparent); }"));
-        let menu = ".app .side { background: var(--side-bg";
-        assert!(build_theme_css(&dir, "midnight", &BTreeMap::new(), 1).contains(menu));
-        assert!(!build_theme_css(&dir, "default", &BTreeMap::new(), 1).contains(menu));
+        // Боковая панель прозрачна во всех темах без обоев; размывается только поверх обоев.
+        assert!(!css.contains(".app .side { background:"));
+        save_custom_theme(&dir, theme("wall", "dark", &[("--side-bg", "#0d1321")]), Some(("png", b"\x89PNG\r\n\x1a\n"))).unwrap();
+        let wall_css = build_theme_css(&dir, "wall", &BTreeMap::new(), 1);
+        assert!(wall_css.contains(".app .side { backdrop-filter: blur(12px);"));
+        assert!(wall_css.contains("color-mix(in srgb, var(--side-bg) 78%, transparent)"));
+        save_custom_theme(&dir, ThemeManifest { backdrop_blur: 0, ..theme("sea", "dark", &[("--side-bg", "#0d1321")]) }, None).unwrap();
+        assert!(!build_theme_css(&dir, "sea", &BTreeMap::new(), 1).contains(".app .side { background:"));
+        assert!(!build_theme_css(&dir, "default", &BTreeMap::new(), 1).contains(".app .side { background:"));
         save_custom_theme(&dir, theme("navy", "light", &[("--acc", "#1d3fbb"), ("--acc-soft", "#dde4ff")]), None).unwrap();
         let css = build_theme_css(&dir, "navy", &BTreeMap::new(), 1);
         assert!(css.contains("--on-acc: #ffffff;") && css.contains("--acc-soft: #dde4ff;"));
@@ -1926,10 +1982,10 @@ mod tests {
         };
         save_custom_theme(&dir, m, None).unwrap();
         let css = build_theme_css(&dir, "sakura-test", &BTreeMap::new(), 1);
-        assert!(css.contains("--side-bg: #fbf5f7;"));
+        assert!(css.contains("--side-bg: #fffafb;"));
         assert!(css.contains("--chat-bg: #fffafb;"));
         assert!(css.contains("--line2: #e6d2da;"));
-        assert!(css.contains("--soft-line: rgb(15 23 42 / 0.09);"));
+        assert!(css.contains("--soft-line: rgb(20 20 28 / 0.08);"));
         let _ = fs::remove_dir_all(dir);
     }
 
