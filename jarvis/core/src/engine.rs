@@ -1216,8 +1216,9 @@ fn hides_answer_echo(barge_enabled: bool, answer_sounds: bool) -> bool {
 
 /// Голое «дальше» без музыки (и без паузы) — «продолжай рассказ», а не следующий трек:
 /// музыкальный плагин ответил бы «Очередь закончилась» и оборвал разговор (#461).
-fn bare_next_stays_in_talk(cmd: &str, music_playing: bool, music_paused: bool) -> bool {
-    !music_playing && !music_paused && fastcmd::norm_text(cmd) == "дальше"
+/// Первая же фраза «Джарвис, дальше» — команда: её ждут Алиса и плагины.
+fn bare_next_stays_in_talk(cmd: &str, turns: usize, music_playing: bool, music_paused: bool) -> bool {
+    turns > 1 && !music_playing && !music_paused && fastcmd::norm_text(cmd) == "дальше"
 }
 
 /// Копия звука с усилением db (с ограничением по краям шкалы).
@@ -2658,7 +2659,8 @@ impl Engine {
                     }
                     let playback_active = muted_input || playing_voice;
                     let barge_enabled = e.store.voice_barge_in()
-                        && live.as_ref().is_some_and(|session| session.voice_barge_in());
+                        && live.as_ref().is_some_and(|session| session.voice_barge_in())
+                        && !crate::bluetooth::voice_on_speaker();
                     let closing = live.as_ref().is_some_and(|session| {
                         session.dialog().close_after_reply_requested() || session.dialog().followups_blocked()
                     });
@@ -3760,8 +3762,7 @@ impl Engine {
 
     /// Шаг громкости колонки голосом: через Алису, если она есть, иначе напрямую, со щелчком.
     fn apply_volume_step(&self, delta: i64) {
-        if (self.music.phone.playing() || crate::bluetooth::media::headphones())
-            && let Some(step) = self.rt.block_on(self.music.phone.volume_step(delta)) {
+        if let Some(step) = self.rt.block_on(self.music.remote_step(delta)) {
             step.flash(&self.leds);
             return;
         }
@@ -6781,7 +6782,7 @@ impl Engine {
             note("музыка", &answer);
             return HandleResult::DoneSay(answer);
         }
-        if bare_next_stays_in_talk(&cmd, self.music_playing(), self.music.paused_recently()) {
+        if bare_next_stays_in_talk(&cmd, x.dialog().user_turns(), self.music_playing(), self.music.paused_recently()) {
             return HandleResult::Pass;
         }
         let speaker = rt.block_on(speaker_slot.wait(Duration::from_millis(600)));
@@ -6849,7 +6850,7 @@ impl Engine {
                     // тот же шаг мог уже сделать встроенный распознаватель — второй раз не шагаем
                     if crate::speakervol::claim_step(d) {
                         if matches!(va, crate::speakervol::VolumeAction::Step(_))
-                            && let Some(step) = rt.block_on(self.music.phone.volume_step(d)) {
+                            && let Some(step) = rt.block_on(self.music.remote_step(d)) {
                             step.flash(&self.leds);
                         } else {
                             self.leds.flash_volume(crate::speakervol::step_volume(d));
@@ -8815,10 +8816,11 @@ mod tests {
 
     #[test]
     fn bare_next_without_music_continues_the_talk() {
-        assert!(super::bare_next_stays_in_talk("Дальше.", false, false));
-        assert!(!super::bare_next_stays_in_talk("Дальше.", true, false), "при музыке — следующий трек");
-        assert!(!super::bare_next_stays_in_talk("дальше", false, true), "на паузе — тоже про музыку");
-        assert!(!super::bare_next_stays_in_talk("следующий трек", false, false));
+        assert!(super::bare_next_stays_in_talk("Дальше.", 2, false, false));
+        assert!(!super::bare_next_stays_in_talk("Дальше.", 1, false, false), "разговора ещё не было — это команда");
+        assert!(!super::bare_next_stays_in_talk("Дальше.", 2, true, false), "при музыке — следующий трек");
+        assert!(!super::bare_next_stays_in_talk("дальше", 2, false, true), "на паузе — тоже про музыку");
+        assert!(!super::bare_next_stays_in_talk("следующий трек", 2, false, false));
     }
 
     #[test]

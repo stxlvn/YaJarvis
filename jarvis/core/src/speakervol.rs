@@ -2136,8 +2136,7 @@ pub fn watch_night(store: Store, leds: std::sync::Arc<Leds>) {
     let _ = NIGHT_ACTIVE.set(Box::new(move || night_store.is_night()));
     tokio::spawn(async move {
         let mut was = false;
-        // Расписание ночника и где мы были в прошлый раз: None — только что запустились или расписание поменяли.
-        let mut lamp_was: Option<(crate::settings::LampSchedule, bool)> = None;
+        let mut lamp = LampWatch::default();
         loop {
             let night = store.is_night();
             if night != was {
@@ -2149,21 +2148,9 @@ pub fn watch_night(store: Store, leds: std::sync::Arc<Leds>) {
                 }
             }
             let now = store.now();
-            let (plan, inside) = store.with(|s| (s.lamp_schedule.clone(), s.lamp_schedule.inside(&now)));
-            match (inside, crate::led_scene::Lamp::parse(&plan.lamp)) {
-                (Some(inside), Some(lamp)) => {
-                    let before = lamp_was.as_ref().filter(|(p, _)| *p == plan).map(|(_, w)| *w);
-                    let done = match lamp_step(before, inside, lamp, leds.lamp()) {
-                        LampStep::Keep => true,
-                        // Лампы ещё нет (подсветка не поднялась) — попробуем через минуту.
-                        LampStep::On => leds.set_lamp(Some(lamp)),
-                        LampStep::Off => leds.set_lamp(None),
-                    };
-                    if done {
-                        lamp_was = Some((plan, inside));
-                    }
-                }
-                _ => lamp_was = None,
+            let (wanted, inside) = store.with(|s| (crate::led_scene::Lamp::parse(&s.lamp_schedule.lamp), s.lamp_schedule.inside(&now)));
+            if let Some(wanted) = wanted {
+                lamp.step(inside, wanted, leds.lamp(), |lamp| leds.set_lamp(lamp));
             }
             let s = store.clone();
             let _ = tokio::task::spawn_blocking(move || night_cap(&s)).await;
@@ -2172,18 +2159,38 @@ pub fn watch_night(store: Store, leds: std::sync::Arc<Leds>) {
     });
 }
 
-#[derive(Debug, PartialEq)]
-enum LampStep { Keep, On, Off }
+use crate::led_scene::Lamp;
 
-/// Расписание ночника действует только на границах окна: лампу, которую человек погасил
-/// или сменил посреди ночи, оно до утра не трогает. После перезапуска внутри окна — включает снова.
-fn lamp_step(before: Option<bool>, inside: bool, lamp: crate::led_scene::Lamp, current: Option<crate::led_scene::Lamp>) -> LampStep {
-    match (before, inside) {
-        (Some(was), now) if was == now => LampStep::Keep,
-        (_, true) if current.is_none() => LampStep::On,
-        // Утром гасим только свою лампу: другую включили руками.
-        (Some(true), false) if current == Some(lamp) => LampStep::Off,
-        _ => LampStep::Keep,
+/// Ночник по расписанию. Действует только на границах окна: лампу, которую человек погасил или
+/// сменил посреди ночи, до утра не трогает. После перезапуска внутри окна включает снова.
+#[derive(Default)]
+struct LampWatch {
+    /// Где были в прошлый раз; None — только запустились или расписание выключено.
+    inside: Option<bool>,
+    /// Лампа, которую зажгло расписание.
+    lit: Option<Lamp>,
+}
+
+impl LampWatch {
+    /// `set` вернёт false, если лампу показать пока нельзя: попробуем через минуту.
+    fn step(&mut self, inside: Option<bool>, wanted: Lamp, current: Option<Lamp>, mut set: impl FnMut(Option<Lamp>) -> bool) {
+        let ours = self.lit.is_some() && current == self.lit;
+        let done = match (self.inside == Some(true), inside) {
+            (false, Some(true)) => {
+                let light = current.is_none();
+                self.lit = light.then_some(wanted);
+                !light || set(Some(wanted))
+            }
+            // В расписании выбрали другую лампу.
+            (true, Some(true)) if ours && current != Some(wanted) => {
+                self.lit = Some(wanted);
+                set(Some(wanted))
+            }
+            // Утром гасим только свою лампу: другую включили руками.
+            (true, Some(false)) => !ours || set(None),
+            _ => true,
+        };
+        if done { self.inside = inside; }
     }
 }
 
@@ -2193,18 +2200,30 @@ mod tests {
 
     #[test]
     fn lamp_schedule_acts_only_at_the_edges() {
-        use crate::led_scene::Lamp::{Lava, Night};
-        assert_eq!(lamp_step(None, true, Night, None), LampStep::On);
-        assert_eq!(lamp_step(Some(false), true, Night, None), LampStep::On);
-        // Вечером уже горит лава-лампа — не подменяем.
-        assert_eq!(lamp_step(Some(false), true, Night, Some(Lava)), LampStep::Keep);
-        // Ночью выключили руками — до утра не включаем.
-        assert_eq!(lamp_step(Some(true), true, Night, None), LampStep::Keep);
-        assert_eq!(lamp_step(Some(true), false, Night, Some(Night)), LampStep::Off);
-        assert_eq!(lamp_step(Some(true), false, Night, Some(Lava)), LampStep::Keep);
-        // Днём после запуска лампу, включённую руками, не гасим.
-        assert_eq!(lamp_step(None, false, Night, Some(Night)), LampStep::Keep);
-        assert_eq!(lamp_step(Some(false), false, Night, Some(Night)), LampStep::Keep);
+        use Lamp::{Lava, Night};
+        // Прогоняем минуту за минутой: что горело, что хочет расписание, что стало.
+        fn run(watch: &mut LampWatch, inside: Option<bool>, wanted: Lamp, current: Option<Lamp>) -> Option<Lamp> {
+            let mut now = current;
+            watch.step(inside, wanted, current, |lamp| { now = lamp; true });
+            now
+        }
+        let mut w = LampWatch::default();
+        assert_eq!(run(&mut w, Some(false), Night, Some(Night)), Some(Night), "днём лампу включили руками");
+        assert_eq!(run(&mut w, Some(true), Night, None), Some(Night), "вечер");
+        assert_eq!(run(&mut w, Some(true), Night, None), None, "погасили руками — до утра не трогаем");
+        assert_eq!(run(&mut w, Some(true), Night, Some(Lava)), Some(Lava));
+        assert_eq!(run(&mut w, Some(false), Night, Some(Lava)), Some(Lava), "чужую лампу утром не гасим");
+        assert_eq!(run(&mut w, Some(true), Night, None), Some(Night));
+        assert_eq!(run(&mut w, Some(true), Lava, Some(Night)), Some(Lava), "в расписании выбрали другую");
+        assert_eq!(run(&mut w, Some(false), Lava, Some(Lava)), None, "утро");
+        // Вечером уже горела другая лампа: не подменяем и утром не гасим.
+        assert_eq!(run(&mut w, Some(true), Night, Some(Lava)), Some(Lava));
+        assert_eq!(run(&mut w, Some(false), Night, Some(Lava)), Some(Lava));
+        // Лампу показать пока нельзя — пробуем снова; расписание выключили — ничего не трогаем.
+        w.step(Some(true), Night, None, |_| false);
+        assert_eq!(run(&mut w, Some(true), Night, None), Some(Night));
+        assert_eq!(run(&mut w, None, Night, Some(Night)), Some(Night));
+        assert_eq!(run(&mut w, Some(false), Night, Some(Night)), Some(Night));
     }
 
     #[test]
