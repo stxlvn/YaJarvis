@@ -77,7 +77,8 @@
             <select id="house-peer" value={peer.id} onchange={e=>target=e.currentTarget.value}>
               {#each speakers as p}<option value={p.id}>{p.name} · {p.online?"на связи":"не в сети"}</option>{/each}
             </select>
-            <small>Колонки одного дома находят друг друга в локальной сети.</small>
+            <!-- Своя панель у каждой колонки: ссылка открывает её вход, адрес и порт сообщает сама колонка (с 0.11.10). -->
+            <small>Колонки одного дома находят друг друга в локальной сети.{#if peer.online&&peer.panel} <a href={peer.panel} target="_blank" rel="noopener">Открыть панель «{peer.name}»</a>{/if}</small>
           </div>
           <div class="f">
             <label for="house-call">Звонок</label>
