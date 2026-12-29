@@ -1,7 +1,7 @@
 //! Позвали ассистента или говорят о нём: «Джарвис, включи свет» и «у Джарвиса глючит звук».
 //! Распознаватель слова слышит имя и там и там, поэтому решают звук до имени и текст фразы.
 use crate::audio::MIC_RATE;
-use crate::fastcmd::{NAME_SURE, norm_text};
+use crate::fastcmd::{NAME_SURE, edit_distance, has_name, norm_text};
 
 const FRAME: usize = MIC_RATE as usize / 50;
 /// Ближе этого к срабатыванию — само имя.
@@ -132,6 +132,53 @@ pub fn named(text: &str, phrase: &str) -> bool {
     name.contains(' ') || text.split_whitespace().any(|w| form(w, &name, jarvis).is_some())
 }
 
+/// Есть ли имя в расшифровке, пусть и с ошибкой: «насть», «на стя», «Nastya». Спорное считаем именем:
+/// ответить телевизору не так обидно, как промолчать хозяину.
+pub fn heard(text: &str, phrase: &str) -> bool {
+    let (text, name) = (norm_text(text), norm_text(phrase));
+    let words: Vec<&str> = text.split_whitespace().collect();
+    let parts = name.split_whitespace().count();
+    if parts == 1 && named(&text, &name) || name == norm_text(crate::wake_profiles::DEFAULT_PHRASE) && has_name(&text) {
+        return true;
+    }
+    let whole = name.replace(' ', "");
+    let slack = match whole.chars().count() {
+        0..=3 => 0,
+        4..=6 => 1,
+        7..=9 => 2,
+        _ => 3,
+    };
+    // Имя могли записать другими буквами: «Алекса» и «Alexa». Так сравнивать приходится грубее.
+    let (russian, sounds) = (cyrillic(&whole), latin(&whole));
+    let like = |said: &str| {
+        if cyrillic(said) == russian {
+            edit_distance(said, &whole) <= slack
+        } else {
+            edit_distance(&latin(said), &sounds) <= (sounds.chars().count() / 2).min(3)
+        }
+    };
+    (parts.saturating_sub(1).max(1)..=parts + 1).any(|size| words.windows(size).any(|w| like(&w.concat())))
+}
+
+fn cyrillic(word: &str) -> bool {
+    word.chars().any(|c| ('а'..='я').contains(&c))
+}
+
+/// Как слово звучит, латиницей.
+fn latin(word: &str) -> String {
+    const LETTERS: [&str; 32] = [
+        "a", "b", "v", "g", "d", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r", "s", "t", "u", "f", "h", "ts",
+        "ch", "sh", "sh", "", "y", "", "e", "yu", "ya",
+    ];
+    word.replace("дж", "j").chars().fold(String::new(), |mut out, c| {
+        match (c as usize).checked_sub('а' as usize).and_then(|i| LETTERS.get(i)) {
+            Some(sound) => out.push_str(sound),
+            None => out.push(c),
+        }
+        out
+    })
+}
+
 /// Зовут ассистента с именем `phrase` или говорят о нём. Ошибиться в сторону «зовут» не страшно:
 /// `About` — только когда иначе прочитать фразу нельзя.
 pub fn said(text: &str, phrase: &str) -> Said {
@@ -195,6 +242,27 @@ mod tests {
         }
         assert!(named("спроси Алису", "Алиса") && !named("алиса", "Пятница"));
         assert!(named("что угодно", "Эй друг"), "имя из двух слов в тексте не ищем");
+    }
+
+    #[test]
+    fn misspelled_name_is_still_the_name() {
+        for (text, phrase) in [
+            ("Настя, включи свет", "Настя"), ("Насть, а сколько времени?", "Настя"), ("На стя, включи свет", "Настя"),
+            ("Включи свет, Настя", "Настя"), ("Nastya, turn on the light", "Настя"), ("Alexa, привет", "Алекса"),
+            ("Joy, погода", "Джой"), ("Фрайдей, включи свет", "Friday"), ("Чарлис, включи свет", "Джарвис"),
+            ("Jarvis, turn on the light", "Джарвис"), ("Дарвис.", "Джарвис"), ("Эй, друг, привет", "Эй друг"),
+            ("Окей, компьютор, привет", "Окей компьютер"), ("Пятницу позови", "Пятница"),
+        ] {
+            assert!(heard(text, phrase), "{text} / {phrase}");
+        }
+        for (text, phrase) in [
+            ("Часть вторая, на стене висит портрет", "Настя"), ("Он пришёл домой в восемь вечера", "Настя"),
+            ("Настоящий детектив", "Настя"), ("Наступило утро", "Настя"), ("The next morning", "Настя"),
+            ("Добрый вечер, в эфире новости", "Джарвис"), ("Сервис закрыт", "Алекса"), ("Он ушёл домой", "Friday"),
+            ("Старый друг лучше новых двух", "Эй друг"), ("", "Настя"), ("...", "Настя"),
+        ] {
+            assert!(!heard(text, phrase), "{text} / {phrase}");
+        }
     }
 
     #[test]

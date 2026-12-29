@@ -54,6 +54,8 @@ pub struct VoiceSessionContext {
     pub verify_stop_intent: Option<StopIntentVerifier>,
     /// Имя прозвучало, но звали не нас: закончить молча. `false` — по тексту видно, что звали.
     pub not_called: Option<Arc<dyn Fn() -> bool + Send + Sync>>,
+    /// Имя ещё ищут в расшифровке: пока ответа нет, инструменты ждут. `None` — проверять нечего.
+    pub called: Option<Arc<std::sync::OnceLock<bool>>>,
     pub wake: Option<ActiveWake>,
     pub speaker: Option<crate::bio::SpeakerSlot>,
 }
@@ -1040,7 +1042,21 @@ impl Tools {
         taken.then(|| "Команду обрабатывает колонка. Не повторяй действие и не озвучивай подтверждение.".into())
     }
 
+    /// Модель зовёт инструмент раньше, чем в расшифровке нашлось имя: ждём вместе с её ответом.
+    async fn called(&self) -> bool {
+        let called = self.session_ctx.lock().unwrap().as_ref().and_then(|c| c.called.clone());
+        let Some(called) = called else { return true };
+        for _ in 0..100 {
+            if let Some(known) = called.get() { return *known; }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
+
     pub async fn call(&self, name: &str, args: &str) -> String {
+        if name != "not_for_me" && !self.called().await {
+            return "Имя послышалось: обращались не к тебе. Ничего не делай и молчи.".into();
+        }
         if self.session_ctx.lock().unwrap().as_ref().is_some_and(|c| crate::multiroom::house::matches(&(c.user_turn)().text)){
             return "Команду для другой колонки обрабатывает Джарвис. Ничего не выполняй повторно.".into()
         }
@@ -1899,6 +1915,7 @@ mod tests {
             claim_schedule: Arc::new(|_| true),
             verify_stop_intent: None,
             not_called: None,
+            called: None,
             wake,
             speaker: None,
         }
@@ -1923,6 +1940,25 @@ mod tests {
             let _guard = tools.enter_voice_session(ctx);
             assert!(offered(tools.definitions().await));
             assert!(tools.call("not_for_me", "{}").await.contains(answer));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn tools_wait_until_the_name_is_checked() {
+        let dir = std::env::temp_dir().join(format!("jarvis-called-{}", crate::settings::rand_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = Store::open(dir.join("settings.json")).unwrap();
+        let tools = Tools::new(Host::new(dir.clone(), crate::plugins::Hooks::default()), store);
+        for named in [true, false] {
+            let called = Arc::new(std::sync::OnceLock::new());
+            let mut ctx = test_voice_ctx(Arc::new(|| {}), None);
+            ctx.called = Some(called.clone());
+            let _guard = tools.enter_voice_session(ctx);
+            let args = r#"{"lamp":"фонарь"}"#;
+            assert!(tokio::time::timeout(Duration::from_millis(120), tools.call("set_lamp", args)).await.is_err(), "имя ещё ищут");
+            called.set(named).unwrap();
+            assert_eq!(tools.call("set_lamp", args).await.contains("послышалось"), !named);
         }
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2200,6 +2236,7 @@ mod tests {
                 })
             }),
             not_called: None,
+            called: None,
             wake: None,
             speaker: None,
         });
@@ -2495,6 +2532,7 @@ mod tests {
             claim_schedule: Arc::new(|_| true),
             verify_stop_intent: None,
             not_called: None,
+            called: None,
             wake: None,
             speaker: Some(slot),
         });

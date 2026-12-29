@@ -407,6 +407,78 @@ impl Aside {
     }
 }
 
+/// «Проверять имя перед ответом»: слово сработало неуверенно, и ответ модели ждёт, пока в расшифровке
+/// не найдётся имя.
+#[derive(Default)]
+struct NameCheck {
+    /// Имя нашлось или нет. Нет самой ячейки — проверять нечего.
+    called: Option<Arc<std::sync::OnceLock<bool>>>,
+    /// Когда появились первые слова и когда модель собралась отвечать.
+    words: Option<Instant>,
+    answer: Option<Instant>,
+    /// Ответ, который ещё не прозвучал.
+    held: VecDeque<Vec<i16>>,
+}
+
+impl NameCheck {
+    /// Расшифровка отстаёт от ответа модели не больше чем на столько.
+    const LATE: Duration = Duration::from_millis(2500);
+    /// Имя звучит в самом начале: столько слов без него — говорят не с нами.
+    const LOST: Duration = Duration::from_secs(6);
+
+    fn waiting(&self) -> bool {
+        self.called.as_ref().is_some_and(|c| c.get().is_none())
+    }
+
+    fn rejected(&self) -> bool {
+        self.called.as_ref().is_some_and(|c| c.get() == Some(&false))
+    }
+
+    /// Имени ещё нет: ответ придержать. Тишину до него не копим.
+    fn hold(&mut self, pcm: Vec<i16>, now: Instant) {
+        if self.answer.is_some() || loud(&pcm) {
+            self.answer.get_or_insert(now);
+            self.held.push_back(pcm);
+        }
+    }
+
+    /// Придержанный ответ играем раньше нового.
+    fn ready(&mut self) -> Option<Vec<i16>> {
+        if self.waiting() { None } else { self.held.pop_front() }
+    }
+
+    /// `acting` — модель уже зовёт инструмент, `writes` — движок всегда присылает расшифровку.
+    fn look(&mut self, now: Instant, text: &str, phrase: &str, acting: bool, writes: bool) -> Option<bool> {
+        if acting {
+            self.answer.get_or_insert(now);
+        }
+        let blank = fastcmd::norm_text(text).is_empty();
+        if !blank {
+            self.words.get_or_insert(now);
+        }
+        let past = |since: Option<Instant>, limit| since.is_some_and(|at| now.saturating_duration_since(at) >= limit);
+        let known = if crate::addressed::heard(text, phrase) {
+            true
+        } else if past(self.answer, Self::LATE) {
+            // Сравнивать не с чем: этот движок мог и не прислать расшифровку.
+            blank && self.words.is_none() && !writes
+        } else if past(self.words, Self::LOST) {
+            false
+        } else {
+            return None;
+        };
+        if let Some(called) = &self.called {
+            let _ = called.set(known);
+        }
+        Some(known)
+    }
+}
+
+/// Движок слышит само имя и присылает расшифровку: есть где его искать.
+fn hears_name(p: &Profile) -> bool {
+    !p.is_classic() && p.engine != "chatgpt"
+}
+
 /// Пора закончить разговор молча: звали не нас.
 fn talk_is_over(p: &FirstPhrase) -> bool {
     match p.said {
@@ -3384,7 +3456,8 @@ impl Engine {
         }
         let raw_clip = if by_word { self.raw_mic.recent(clip.len()) } else { vec![] };
         // как у Алисы: услышал слово — сразу кольцо и разговор; проверка имени расшифровкой — по галочке
-        let sure = source != "слово" || prob >= 0.9 || !self.store.with(|s| s.wake_check);
+        let sure = source != "слово" || prob >= 0.9
+            || !self.store.with(|s| s.wake_check && s.profiles.iter().any(|p| p.id == resolved_profile_id && hears_name(p)));
         if sure {
             self.leds.set(Mode::Listening);
         }
@@ -4606,6 +4679,7 @@ impl Engine {
         let mut first_heard: Option<Instant> = None;
         let mut first_said = Said::Unclear;
         let mut aside = Aside::default();
+        let mut name = NameCheck { called: (!sure && hears_name(&p)).then(Arc::default), ..NameCheck::default() };
         let mut checked = 0i64;
         let mut checked_text = String::new();
         let mut pre_checked = 0i64;
@@ -4726,10 +4800,10 @@ impl Engine {
                     true
                 }) as Arc<dyn Fn() -> bool + Send + Sync>
             }),
+            called: name.called.clone(),
             wake: wake_ctx,
             speaker: Some(speaker_slot.clone()),
         });
-        let _ = sure;
 
         // открыть разговор с моделью и отдать ему весь звук с момента слова
         let open = |sess: &mut Option<Arc<dyn Session>>, out: &mut Option<std::sync::mpsc::Receiver<Vec<i16>>>, ready_at: &mut Instant| -> Result<(), Option<crate::voice_error::VoiceFailure>> {
@@ -4886,7 +4960,25 @@ impl Engine {
         let mut tick = Instant::now();
         let mut output_error = false;
         loop {
-            let received = out.recv_timeout(Duration::from_millis(20));
+            if name.waiting() {
+                let heard = x.dialog().utterance().1;
+                match name.look(Instant::now(), &heard, &wake_phrase, x.dialog().delegations() > 0, p.engine == "gemini") {
+                    Some(true) => {
+                        let waited = name.answer.map_or(0.0, |at| at.elapsed().as_secs_f64());
+                        log::info!("Джарвис: имя есть в расшифровке, ответ ждал {waited:.1} с");
+                        x.dialog().touch();
+                    }
+                    Some(false) => {
+                        x.dialog().mute();
+                        not_called_flag.store(true, Ordering::SeqCst);
+                    }
+                    None => {}
+                }
+            }
+            let received = match name.ready() {
+                Some(pcm) => Ok(pcm),
+                None => out.recv_timeout(Duration::from_millis(20)),
+            };
             let received = match (whisper.as_mut(), received) {
                 (Some(reply), Ok(pcm)) => {
                     reply.keep(pcm);
@@ -4951,6 +5043,7 @@ impl Engine {
                     return None;
                 }
                 Err(RecvTimeoutError::Timeout) => {}
+                Ok(pcm) if name.waiting() => name.hold(pcm, Instant::now()),
                 Ok(pcm) => {
                     // Модель собралась отвечать, а по тексту видно, что говорили о ней.
                     if by_word && !answered && loud(&pcm) && (talked_about(x.dialog(), &wake_phrase)
@@ -5093,6 +5186,8 @@ impl Engine {
                     );
                 }
                 while out.try_recv().is_ok(){}
+                name.held.clear();
+                name.answer = None;
                 self.player.interrupt_now();
                 let mut st = self.st.lock().unwrap();
                 st.echo.stopped_with_tail(Instant::now(), INTERRUPT_ECHO_TAIL);
@@ -5114,7 +5209,8 @@ impl Engine {
                     events.ended("idle");
                 } else {
                     log::info!("Джарвис: {} — молчу (внутри фразы: {in_phrase}, по тексту: {first_said:?})",
-                        if misheard { "имя послышалось" } else { "говорили о нём, а не с ним" });
+                        if name.rejected() { "имени нет в расшифровке" } else if misheard { "имя послышалось" }
+                        else { "говорили о нём, а не с ним" });
                     events.ended("false_wake");
                     x.dialog().annotate("ложное срабатывание", "");
                 }
@@ -5278,7 +5374,7 @@ impl Engine {
                 not_called_flag.store(true, Ordering::SeqCst);
                 continue;
             }
-            if id != 0 && (id != checked || text != checked_text) && !x.handles_commands() {
+            if id != 0 && (id != checked || text != checked_text) && !name.waiting() && !x.handles_commands() {
                 let command = fastcmd::command_for_phrase(&text, &wake_phrase);
                 if by_word && checked == 0 && fastcmd::norm_text(&wake_phrase) == "джарвис"
                     && fastcmd::wake_confusion(&text) {
@@ -5503,7 +5599,7 @@ impl Engine {
                 }
                 if !single_reply_finished && !answered && !user_spoke {
                     self.cancel_listening();
-                } else if !single_reply_finished {
+                } else if !single_reply_finished && !name.waiting() {
                     self.end_chime_cue();
                 }
                 events.ended(if single_reply_finished { "single_reply" } else { "idle" });
@@ -7834,6 +7930,55 @@ mod tests {
         aside.over(start + s(10), (1, 10), true);
         assert!(!aside.over(start + s(16), (2, 10), false));
         assert!(aside.over(start + s(31), (3, 10), false));
+    }
+
+    #[test]
+    fn unsure_wake_waits_for_the_name_in_the_transcript() {
+        use super::NameCheck;
+        let start = std::time::Instant::now();
+        let at = |ms| start + std::time::Duration::from_millis(ms);
+        let new = || NameCheck { called: Some(std::sync::Arc::default()), ..NameCheck::default() };
+        assert!(!NameCheck::default().waiting(), "проверка выключена");
+
+        let mut name = new();
+        assert_eq!(name.look(at(0), "", "Настя", false, true), None);
+        assert_eq!(name.look(at(100), "Настя, вкл", "Настя", false, true), Some(true));
+        assert!(!name.waiting() && !name.rejected());
+
+        // Модель отвечает телевизору: ждём запоздавшую расшифровку, но недолго.
+        let mut name = new();
+        name.answer = Some(start);
+        assert_eq!(name.look(at(2400), "а потом он ушёл", "Настя", false, true), None);
+        assert_eq!(name.look(at(2500), "а потом он ушёл домой", "Настя", false, true), Some(false));
+        assert!(!name.waiting() && name.rejected());
+
+        // Придержанный ответ не теряется и звучит по порядку, а тишина до него не копится.
+        let mut name = new();
+        name.hold(vec![0; 480], start);
+        for level in [3000, 0, 4000] {
+            name.hold(vec![level; 480], at(200));
+        }
+        assert!(name.ready().is_none() && name.held.len() == 3);
+        assert_eq!(name.look(at(900), "Насть, привет", "Настя", false, true), Some(true));
+        assert_eq!([name.ready(), name.ready(), name.ready()].map(|pcm| pcm.unwrap()[0]), [3000, 0, 4000]);
+        assert!(name.ready().is_none());
+
+        // Инструмент — тоже ответ.
+        let mut name = new();
+        assert_eq!(name.look(at(0), "включи свет", "Настя", true, true), None);
+        assert_eq!(name.look(at(2500), "включи свет", "Настя", false, true), Some(false));
+
+        // Говорят без остановки, а имени всё нет.
+        let mut name = new();
+        assert_eq!(name.look(at(0), "и вот", "Настя", false, true), None);
+        assert_eq!(name.look(at(6000), "и вот мы приехали на вокзал", "Настя", false, true), Some(false));
+
+        // Расшифровки нет совсем: Gemini присылает её всегда, другой движок мог и не прислать.
+        for writes in [true, false] {
+            let mut name = new();
+            name.answer = Some(start);
+            assert_eq!(name.look(at(2500), " ...", "Настя", false, writes), Some(!writes));
+        }
     }
 
     #[test]
