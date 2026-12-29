@@ -2129,8 +2129,8 @@ impl Engine {
         let training = crate::training_io::AudioBatch::channel(&self.rt, self.host.clone());
         std::thread::Builder::new()
             .name("engine".into())
-            // Отладочной сборке нужно больше: на Linux тесты падали с переполнением стека.
-            .stack_size(if cfg!(debug_assertions) { 2 * 1024 * 1024 } else { 512 * 1024 })
+            // На колонке занято около 150 КБ. В отладочной сборке кадры стека в несколько раз больше.
+            .stack_size(if cfg!(debug_assertions) { 4 << 20 } else { 512 * 1024 })
             .spawn(move || {
                 let (_, rx) = e.mic.subscribe(256);
                 let mut batch = crate::training_io::AudioBatch::default();

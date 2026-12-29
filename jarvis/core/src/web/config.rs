@@ -869,11 +869,12 @@ mod tests {
     fn microphone_experiments_are_off_until_switched_on() {
         let on = |s: &Settings| [s.echo_raw_mic, s.alice_wake_channels];
         let mut s: Settings = serde_json::from_str("{}").unwrap();
-        assert_eq!(on(&s), [false; 2]);
-        assert_eq!(on(&Settings::default()), [false; 2]);
-        patch_settings(&mut s, &json!({"echo_raw_mic": true, "alice_wake_channels": true})).unwrap();
+        // В сборке форка три канала рядом с Алисой включены сразу.
+        assert_eq!(on(&s), [false, true]);
+        assert_eq!(on(&Settings::default()), [false, true]);
+        patch_settings(&mut s, &json!({"echo_raw_mic": true, "alice_wake_channels": false})).unwrap();
         let s: Settings = serde_json::from_value(serde_json::to_value(&s).unwrap()).unwrap();
-        assert_eq!(on(&s), [true; 2]);
+        assert_eq!(on(&s), [true, false], "выбор переживает перезапуск");
     }
 
     #[test]
