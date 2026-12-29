@@ -2136,6 +2136,8 @@ pub fn watch_night(store: Store, leds: std::sync::Arc<Leds>) {
     let _ = NIGHT_ACTIVE.set(Box::new(move || night_store.is_night()));
     tokio::spawn(async move {
         let mut was = false;
+        // Расписание ночника и где мы были в прошлый раз: None — только что запустились или расписание поменяли.
+        let mut lamp_was: Option<(crate::settings::LampSchedule, bool)> = None;
         loop {
             let night = store.is_night();
             if night != was {
@@ -2146,6 +2148,23 @@ pub fn watch_night(store: Store, leds: std::sync::Arc<Leds>) {
                     log::info!("ночной режим: начался ({from}–{to})");
                 }
             }
+            let now = store.now();
+            let (plan, inside) = store.with(|s| (s.lamp_schedule.clone(), s.lamp_schedule.inside(&now)));
+            match (inside, crate::led_scene::Lamp::parse(&plan.lamp)) {
+                (Some(inside), Some(lamp)) => {
+                    let before = lamp_was.as_ref().filter(|(p, _)| *p == plan).map(|(_, w)| *w);
+                    let done = match lamp_step(before, inside, lamp, leds.lamp()) {
+                        LampStep::Keep => true,
+                        // Лампы ещё нет (подсветка не поднялась) — попробуем через минуту.
+                        LampStep::On => leds.set_lamp(Some(lamp)),
+                        LampStep::Off => leds.set_lamp(None),
+                    };
+                    if done {
+                        lamp_was = Some((plan, inside));
+                    }
+                }
+                _ => lamp_was = None,
+            }
             let s = store.clone();
             let _ = tokio::task::spawn_blocking(move || night_cap(&s)).await;
             tokio::time::sleep(Duration::from_secs(60)).await;
@@ -2153,9 +2172,40 @@ pub fn watch_night(store: Store, leds: std::sync::Arc<Leds>) {
     });
 }
 
+#[derive(Debug, PartialEq)]
+enum LampStep { Keep, On, Off }
+
+/// Расписание ночника действует только на границах окна: лампу, которую человек погасил
+/// или сменил посреди ночи, оно до утра не трогает. После перезапуска внутри окна — включает снова.
+fn lamp_step(before: Option<bool>, inside: bool, lamp: crate::led_scene::Lamp, current: Option<crate::led_scene::Lamp>) -> LampStep {
+    match (before, inside) {
+        (Some(was), now) if was == now => LampStep::Keep,
+        (_, true) if current.is_none() => LampStep::On,
+        // Утром гасим только свою лампу: другую включили руками.
+        (Some(true), false) if current == Some(lamp) => LampStep::Off,
+        _ => LampStep::Keep,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lamp_schedule_acts_only_at_the_edges() {
+        use crate::led_scene::Lamp::{Lava, Night};
+        assert_eq!(lamp_step(None, true, Night, None), LampStep::On);
+        assert_eq!(lamp_step(Some(false), true, Night, None), LampStep::On);
+        // Вечером уже горит лава-лампа — не подменяем.
+        assert_eq!(lamp_step(Some(false), true, Night, Some(Lava)), LampStep::Keep);
+        // Ночью выключили руками — до утра не включаем.
+        assert_eq!(lamp_step(Some(true), true, Night, None), LampStep::Keep);
+        assert_eq!(lamp_step(Some(true), false, Night, Some(Night)), LampStep::Off);
+        assert_eq!(lamp_step(Some(true), false, Night, Some(Lava)), LampStep::Keep);
+        // Днём после запуска лампу, включённую руками, не гасим.
+        assert_eq!(lamp_step(None, false, Night, Some(Night)), LampStep::Keep);
+        assert_eq!(lamp_step(Some(false), false, Night, Some(Night)), LampStep::Keep);
+    }
 
     #[test]
     fn volume_event_once_per_value_and_last_value_after_a_turn() {

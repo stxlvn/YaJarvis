@@ -2829,9 +2829,44 @@ impl Host {
 
 pub fn read_manifest(dir: &Path) -> Result<Manifest, String> {
     let b = std::fs::read(dir.join("plugin.json")).map_err(|e| e.to_string())?;
-    let m: Manifest = serde_json::from_slice(&b).map_err(|e| format!("plugin.json: {e}"))?;
+    let m = parse_manifest(&b)?;
     m.validate()?;
     Ok(m)
+}
+
+/// plugin.json → манифест. Вместо сырой ошибки serde подсказываем, как записать поле (#461).
+pub fn parse_manifest(bytes: &[u8]) -> Result<Manifest, String> {
+    serde_json::from_slice(bytes).map_err(|e| {
+        serde_json::from_slice::<Value>(bytes).ok().and_then(|v| manifest_hint(&v)).unwrap_or_else(|| format!("plugin.json: {e}"))
+    })
+}
+
+fn manifest_hint(v: &Value) -> Option<String> {
+    fn options(fields: &Value) -> Option<String> {
+        for f in fields.as_array()? {
+            let strings = |o: &Value| o.as_array().is_some_and(|o| o.iter().all(Value::is_string));
+            if f.get("options").is_some_and(|o| !strings(o)) {
+                let key = f.get("key").and_then(Value::as_str).unwrap_or("?");
+                return Some(format!(
+                    "plugin.json: settings «{key}»: options — список строк-значений, например [\"off\", \"auto\"]. \
+                     Подписи задайте отдельно: \"option_labels\": {{\"off\": \"Выключено\", \"auto\": \"Сам\"}}"
+                ));
+            }
+            if let Some(hint) = f.get("fields").and_then(options) {
+                return Some(hint);
+            }
+        }
+        None
+    }
+    if let Some(hint) = v.get("settings").and_then(options) {
+        return Some(hint);
+    }
+    let actions = v.get("actions")?;
+    let Some(list) = actions.as_array() else {
+        return Some("plugin.json: actions — список кнопок вида {\"id\": \"login\", \"label\": \"Войти\"}".into());
+    };
+    list.iter().position(|a| !(a.get("id").is_some_and(Value::is_string) && a.get("label").is_some_and(Value::is_string)))
+        .map(|i| format!("plugin.json: actions[{i}]: нужна кнопка вида {{\"id\": \"login\", \"label\": \"Войти\"}}"))
 }
 
 pub fn dir_size(dir: &Path) -> u64 {
@@ -2894,6 +2929,19 @@ mod tests {
         }
     }
     use super::*;
+
+    #[test]
+    fn manifest_errors_explain_options_and_actions() {
+        let parse = |v: Value| parse_manifest(v.to_string().as_bytes()).map(|m| m.id);
+        let select = json!({"key":"unit","type":"select","options":[{"value":"c","label":"Цельсий"}]});
+        let err = parse(json!({"id":"x1","settings":[{"key":"list","type":"table","fields":[select]}]})).unwrap_err();
+        assert!(err.contains("«unit»") && err.contains("option_labels"), "{err}");
+        let err = parse(json!({"id":"x1","actions":[{"id":"login","label":"Войти"},{"id":"reset"}]})).unwrap_err();
+        assert!(err.starts_with("plugin.json: actions[1]"), "{err}");
+        // Прочие ошибки остаются ошибками serde.
+        assert!(parse(json!({"id":1})).unwrap_err().starts_with("plugin.json: invalid type"));
+        assert_eq!(parse(json!({"id":"x1","settings":[{"key":"unit","type":"select","options":["c","f"]}]})).unwrap(), "x1");
+    }
 
     #[test]
     fn tls_roots_accept_only_the_known_root() {
