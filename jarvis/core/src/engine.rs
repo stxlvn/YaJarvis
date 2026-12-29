@@ -189,6 +189,8 @@ struct St {
     misheard: bool,
     /// Перед сомнительным именем была тишина: так зовут, а в чужом разговоре оно слышится посреди речи.
     after_silence: bool,
+    /// Уверенности не хватило и по порогу для шёпота: разговор открыт, чтобы имя проверила модель.
+    doubtful: bool,
     hold_echo: usize, // столько отсчётов с начала hold мог звучать отклик («Да?»)
     phrase_claimed: bool,
     local_turn: LocalTurn,
@@ -517,11 +519,12 @@ fn talked_about(dialog: &crate::session::Dialog, wake_phrase: &str) -> bool {
     dialog.user_turns() <= 1 && said(&dialog.utterance().1, wake_phrase) == Said::About
 }
 
-/// В первой реплике имени нет, даже искажённого: значит, оно послышалось.
-fn not_named(dialog: &crate::session::Dialog, wake_phrase: &str) -> bool {
+/// В первой реплике имени нет: значит, оно послышалось. Тихое имя после тишины в расшифровку часто не попадает,
+/// тогда хватит искажённого имени, просьбы или вопроса.
+fn not_named(dialog: &crate::session::Dialog, wake_phrase: &str, after_silence: bool) -> bool {
     let text = dialog.utterance().1;
-    dialog.user_turns() == 1 && !text.is_empty()
-        && !crate::addressed::named(&text, wake_phrase) && !fastcmd::heard_name(&text, wake_phrase)
+    dialog.user_turns() == 1 && !text.is_empty() && !crate::addressed::named(&text, wake_phrase)
+        && !(after_silence && (fastcmd::heard_name(&text, wake_phrase) || crate::addressed::asks(&text)))
 }
 
 /// Сколько отсчётов с конца буфера взять, чтобы слово активации попало в разговор целиком.
@@ -2520,7 +2523,7 @@ impl Engine {
                         if let Some(best) = whispered_name.missed(now, prob, hit.is_some()) && whispered() {
                             // Пока имя звучало, было не ясно, что это шёпот: засчитываем, когда договорили.
                             let faint = best >= crate::whisper::Name::FAINT && quiet && e.checks_doubtful_name()
-                                && e.ear.lock().unwrap().after_silence() && e.doubt.lock().unwrap().ask_anyway(now);
+                                && e.ear.lock().unwrap().after_silence() && e.doubt.lock().unwrap().ask_whispered(now);
                             if best >= crate::whisper::Name::ENOUGH || faint {
                                 log::info!("слово активации: имя шёпотом, уверенность {best:.2}{}", if faint { " — проверю у модели" } else { "" });
                                 hit = det.default_hit(best);
@@ -2548,6 +2551,8 @@ impl Engine {
                         }
                     }
                     if hit.is_some() {
+                        // Недосчитанная попытка этого же слова не должна сработать после разговора.
+                        whispered_name = crate::whisper::Name::default();
                         e.st.lock().unwrap().own_word_at = Some(Instant::now());
                         if let Some(d) = det_bnr.as_mut() {
                             d.reset(); // второй канал не должен повторить то же слово
@@ -3923,6 +3928,7 @@ impl Engine {
             st.whispered = false;
             st.misheard = false;
             st.after_silence = false;
+            st.doubtful = false;
             st.hold_echo = 0;
             // Для плагина можно собирать ответ только после воспроизведения вопроса.
             st.holding = opening.is_none();
@@ -3946,7 +3952,10 @@ impl Engine {
         if by_word && !self.music_playing() && self.store.with(|s| s.ignore_mentions) {
             self.st.lock().unwrap().in_phrase = crate::addressed::phrase_before(&clip);
         }
-        let name = self.ear.lock().unwrap().wake(by_word);
+        let (name, silence) = {
+            let mut ear = self.ear.lock().unwrap();
+            (ear.wake(by_word), ear.after_silence())
+        };
         if let Some(name) = name {
             let whispered = name.whispering(false) == Some(true);
             let music = self.music_playing();
@@ -3954,9 +3963,12 @@ impl Engine {
             let mut st = self.st.lock().unwrap();
             st.whispered = whispered;
             st.misheard = whispered && source == "слово" && prob < crate::whisper::Name::SURE || doubtful;
-            if doubtful {
-                st.after_silence = !music && crate::addressed::after_silence(&clip);
+            st.doubtful = doubtful;
+            if st.misheard {
+                st.after_silence = !music && silence;
                 log::info!("Джарвис: сомнительное имя {}", if st.after_silence { "после тишины — решит модель" } else { "посреди речи" });
+            }
+            if doubtful {
                 // Решение пришло на полсекунды позже слова: модели нужна вся запись, а не конец.
                 st.in_phrase = Some(clip.len());
             }
@@ -5495,9 +5507,9 @@ impl Engine {
         let close_after_flag = Arc::new(AtomicBool::new(false));
         let stop_session_flag = Arc::new(AtomicBool::new(false));
         let not_called_flag = Arc::new(AtomicBool::new(false));
-        let (in_phrase, whispered, misheard, after_silence) = {
+        let (in_phrase, whispered, misheard, after_silence, doubtful) = {
             let st = self.st.lock().unwrap();
-            (st.in_phrase.is_some(), st.whispered, st.misheard, st.after_silence)
+            (st.in_phrase.is_some(), st.whispered, st.misheard, st.after_silence, st.doubtful)
         };
         let mut hushed = whispered; // последнюю реплику сказали шёпотом
         let mut question_voice = crate::faint::Question::default();
@@ -5894,7 +5906,7 @@ impl Engine {
                 Ok(pcm) => {
                     // Модель собралась отвечать, а по тексту видно, что говорили о ней.
                     if by_word && !answered && loud(&pcm) && (s.ignore_mentions && talked_about(x.dialog(), &wake_phrase)
-                        || misheard && !after_silence && self.ear.lock().unwrap().voice() && not_named(x.dialog(), &wake_phrase)) {
+                        || misheard && (doubtful || self.ear.lock().unwrap().voice()) && not_named(x.dialog(), &wake_phrase, after_silence)) {
                         x.dialog().mute();
                         not_called_flag.store(true, Ordering::SeqCst);
                     }
@@ -5971,7 +5983,8 @@ impl Engine {
                                 st.replay = None;
                             }
                             answered = true;
-                            if misheard {
+                            // Ответ без имени в расшифровке мог быть и чужим: паузу между проверками не сбрасываем.
+                            if misheard && fastcmd::heard_name(&x.dialog().utterance().1, &wake_phrase) {
                                 self.doubt.lock().unwrap().confirmed();
                             }
                             if p.single_reply {

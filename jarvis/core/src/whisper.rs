@@ -187,7 +187,7 @@ impl Name {
     /// шум воды и шипение выше 0,17 не поднимаются, а чужой разговор в комнате доходил до 0,22.
     pub const ENOUGH: f32 = 0.26;
     /// С такой уверенности шёпот после тишины проверяет модель: на Мини 2 живое имя давало и 0,20.
-    pub const FAINT: f32 = 0.18;
+    pub const FAINT: f32 = 0.195;
     const WORTH: f32 = 0.12;
     /// В усиленном канале уверенность выше у всех слов.
     const LIFTED: f32 = 0.6;
@@ -218,6 +218,10 @@ impl Name {
             self.miss = Some((self.miss.map_or(now, |(at, _)| at), prob));
         }
         let (at, best) = self.miss?;
+        if now.saturating_duration_since(at) > Duration::from_secs(2) {
+            self.miss = None; // осталось от слова до разговора
+            return None;
+        }
         (now.saturating_duration_since(at) >= Duration::from_millis(600) && prob < Self::WORTH).then(|| {
             self.miss = None;
             best

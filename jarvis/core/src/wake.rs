@@ -599,9 +599,10 @@ impl Misses {
 /// фразу и молча заканчивает разговор, если звали не её.
 #[derive(Default)]
 pub struct Doubt {
-    until: Option<Instant>,
+    /// У голоса и у шёпота паузы свои: ложный шёпот не должен глушить настоящий зов издалека.
+    until: [Option<Instant>; 2],
     /// Сколько проверок подряд оказались зря.
-    strikes: u32,
+    strikes: [u32; 2],
     asked: Option<Instant>,
 }
 
@@ -611,16 +612,20 @@ impl Doubt {
 
     /// Стоит ли спросить модель. До ответа считаем, что зря: следующая проверка через 30 с, дальше реже.
     pub fn ask(&mut self, now: Instant, best: [f32; 3]) -> bool {
-        best.iter().zip(Self::ENOUGH).any(|(prob, enough)| *prob >= enough) && self.ask_anyway(now)
+        best.iter().zip(Self::ENOUGH).any(|(prob, enough)| *prob >= enough) && self.allow(now, 0)
     }
 
-    /// То же, когда имя похоже по другим признакам: его сказали шёпотом, после тишины и в тихой комнате.
-    pub fn ask_anyway(&mut self, now: Instant) -> bool {
-        if self.until.is_some_and(|until| now < until) {
+    /// То же для шёпота: его уверенность проверили по своему порогу.
+    pub fn ask_whispered(&mut self, now: Instant) -> bool {
+        self.allow(now, 1)
+    }
+
+    fn allow(&mut self, now: Instant, how: usize) -> bool {
+        if self.until[how].is_some_and(|until| now < until) {
             return false;
         }
-        self.until = Some(now + Duration::from_secs((30 << self.strikes.min(5)).min(600)));
-        self.strikes += 1;
+        self.until[how] = Some(now + Duration::from_secs((30 << self.strikes[how].min(5)).min(600)));
+        self.strikes[how] += 1;
         self.asked = Some(now);
         true
     }
@@ -736,8 +741,9 @@ mod tests {
         assert!(d.ask(at(92), [0.6; 3]));
         d.confirmed();
         assert!(d.ask(at(93), [0.6; 3]), "нас звали: снова слушаем внимательно");
-        for _ in 0..40 { d.until = None; assert!(d.ask(at(100), [0.6; 3])); }
-        assert_eq!(d.until, Some(at(700)), "реже раза в 10 минут не бывает");
+        for _ in 0..40 { d.until[0] = None; assert!(d.ask(at(100), [0.6; 3])); }
+        assert_eq!(d.until[0], Some(at(700)), "реже раза в 10 минут не бывает");
+        assert!(d.ask_whispered(at(101)) && !d.ask_whispered(at(102)), "у шёпота пауза своя");
     }
 
     #[test]
