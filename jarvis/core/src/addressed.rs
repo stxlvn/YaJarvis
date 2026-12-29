@@ -1,7 +1,7 @@
 //! Позвали ассистента или говорят о нём: «Джарвис, включи свет» и «у Джарвиса глючит звук».
 //! Распознаватель слова слышит имя и там и там, поэтому решают звук до имени и текст фразы.
 use crate::audio::MIC_RATE;
-use crate::fastcmd::{NAME_SURE, edit_distance, has_name, norm_text};
+use crate::fastcmd::{NAME_SURE, edit_distance, has_name, name_like, norm_text};
 
 const FRAME: usize = MIC_RATE as usize / 50;
 /// Ближе этого к срабатыванию — само имя.
@@ -140,12 +140,21 @@ pub fn heard(text: &str, phrase: &str) -> bool {
     if name == norm_text(crate::wake_profiles::DEFAULT_PHRASE) {
         // Прогноз погоды по телевизору — частая причина срабатывания.
         words.retain(|w| !matches!(*w, "жара" | "жары" | "жаре" | "жару" | "жарой")
-            && !["жарк", "жарит", "жарю", "жарен", "дарвин"].iter().any(|hot| w.starts_with(hot)));
-        return has_name(&words.join(" "));
+            && !["жарк", "жарит", "жарю", "жарен"].iter().any(|hot| w.starts_with(hot))
+            && (*w == "дарвин" || !w.starts_with("дарвин")));
+        let call = after_lead(&words);
+        // «Чар вис»: встроенная модель пишет имя и двумя словами.
+        let split = call.windows(2).take(2)
+            .any(|w| matches!(w[1], "вис" | "вес" | "виз" | "бис" | "vis" | "wis") && name_like(&w.concat()));
+        return split || has_name(&words.join(" ")) || has_name(&call.join(" "));
     }
     let parts = name.split_whitespace().count();
     let whole = name.replace(' ', "");
-    let slack = match whole.chars().count() {
+    // Ошибки считаем по самому имени, без «окей»: иначе «новый компьютер» сойдёт за «Окей, компьютер».
+    let names: Vec<&str> = name.split_whitespace().collect();
+    let bare = after_lead(&names);
+    let bare_name = if bare.is_empty() { whole.clone() } else { bare.concat() };
+    let slack = match bare_name.chars().count() {
         0..=3 => 0,
         4..=6 => 1,
         7..=9 => 2,
@@ -161,12 +170,26 @@ pub fn heard(text: &str, phrase: &str) -> bool {
         let said = latin(said);
         edit_distance(&said, &sounds) <= slack + 1 || bones.len() > 1 && consonants(&said) == bones
     };
+    // «Эй» и «окей» из имени расшифровка часто теряет. Остаток ищем только в начале: «друг» бывает и в разговоре.
+    if !bare.is_empty() && bare.len() < parts {
+        let call = after_lead(&words);
+        let slack = bare_name.chars().count().saturating_sub(4) / 3;
+        if call.get(..bare.len()).is_some_and(|said| edit_distance(&said.concat(), &bare_name) <= slack) {
+            return true;
+        }
+    }
     (parts.saturating_sub(1).max(1)..=parts + 1).any(|size| {
         words.windows(size).map(<[&str]>::concat).any(|said| {
             // Разорванное имя («на стя») должно сойтись целиком, иначе именем станет «на сто».
             if size > parts { said == whole || latin(&said) == sounds } else { like(&said) }
         })
     })
+}
+
+/// Слова после «эй», «слушай», «окей».
+fn after_lead<'a, 'b>(words: &'a [&'b str]) -> &'a [&'b str] {
+    let lead = |w: &&str| LEAD.contains(w) || matches!(*w, "хей" | "хай" | "hey" | "hi" | "ok" | "okay");
+    &words[words.iter().take_while(|w| lead(w)).count()..]
 }
 
 fn consonants(sounds: &str) -> String {
@@ -272,6 +295,8 @@ mod tests {
             ("Кортана, привет", "Cortana"), ("Cortana", "Кортана"), ("Макс, свет", "Max"), ("Чаппи, привет", "Chappie"),
             ("Вейдер, выключи", "Vader"), ("Майк, включи свет", "Mike"), ("Джо, привет", "Joe"), ("Элис, погода", "Alice"),
             ("Жарови, включи свет", "Джарвис"), ("Джарвис, жарко сегодня?", "Джарвис"),
+            ("Чар вис, включи свет", "Джарвис"), ("Ну так, Джарис, включи свет", "Джарвис"), ("Дарвин, включи свет", "Джарвис"),
+            ("Компьютер, включи свет", "Окей компьютер"), ("Друг, включи свет", "Эй друг"), ("Ну, друг, привет", "Эй друг"),
         ] {
             assert!(heard(text, phrase), "{text} / {phrase}");
         }
@@ -283,7 +308,8 @@ mod tests {
             ("Это на сто процентов правда", "Настя"), ("Нас ты не обманешь", "Настя"), ("Алексей пришёл домой", "Алекса"),
             ("Он придёт завтра", "Friday"), ("Приди домой", "Friday"), ("Фредди любит фрукты", "Friday"),
             ("Мама мыла раму", "Max"), ("Да", "Я"), ("Жара в Москве продлится до выходных", "Джарвис"),
-            ("Сегодня жарко", "Джарвис"), ("Теория Дарвина", "Джарвис"),
+            ("Сегодня жарко", "Джарвис"), ("Теория Дарвина", "Джарвис"), ("Удар в штангу", "Джарвис"),
+            ("Дар вашей семье", "Джарвис"), ("Вдруг пошёл дождь", "Эй друг"), ("Купили новый компьютер", "Окей компьютер"),
         ] {
             assert!(!heard(text, phrase), "{text} / {phrase}");
         }

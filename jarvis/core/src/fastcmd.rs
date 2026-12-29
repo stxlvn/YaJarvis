@@ -576,6 +576,12 @@ pub fn local_command(text: &str, phrase: &str) -> String {
     if cmd == "джарвис" { String::new() } else { cmd }
 }
 
+/// Перед готовой командой стоит слово, которое `local_command` выбросил: так встроенная модель пишет имя.
+pub fn misheard_name(text: &str, phrase: &str) -> bool {
+    let cmd = strip_lead(&norm_text(&command_for_phrase(text, phrase)));
+    cmd != "джарвис" && local_command(text, phrase) != cmd
+}
+
 pub fn command_after_lost_name(text: &str) -> Option<String> {
     let n = norm_text(text);
     let words: Vec<&str> = n.split_whitespace().collect();
@@ -684,6 +690,11 @@ mod tests {
         for name in ["джарвис", "Джарвис,", "жарвис", "чарвис", "jarbie", "jarwis", "jarwiz", "жармикс", "вис", "алис", "без", "з", "жар бес"] {
             assert_eq!(local_command(&format!("{name} выключи лампу"), "Джарвис"), "выключи лампу", "{name}");
             assert_eq!(local_command(&format!("{name} включи свет"), "Джарвис"), "включи свет", "{name}");
+            let text = format!("{name} включи свет");
+            assert!(misheard_name(&text, "Джарвис") || crate::addressed::heard(&text, "Джарвис"), "{name}");
+        }
+        for text in ["включи свет", "не включи свет", "какая сегодня погода", "в эфире новости", "джарвис", ""] {
+            assert!(!misheard_name(text, "Джарвис"), "{text}");
         }
         for (text, wake, want) in [
             ("включи свет", "Джарвис", "включи свет"),
