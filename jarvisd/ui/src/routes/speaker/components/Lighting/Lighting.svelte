@@ -77,6 +77,7 @@
   let aliceAnimations = $state(led.alice_animations !== false);
   let withAlice = $derived(!S.settings.standalone_no_alice);
   let lamp = $state(null);
+  let ownLamps = $state([]);
   let lightSensor = $state(null);
   let ambient = $state(null);
   let lampVersion = 0;
@@ -94,6 +95,7 @@
         try {
           const state = await api("GET", "/api/leds/lamp", undefined, { signal });
           if (version === lampVersion && saving !== "lamp") lamp = state?.lamp || null;
+          ownLamps = lamps.filter(([id]) => state?.lamps?.includes(id));
           lightSensor = !!state?.light_sensor;
           ambient = state?.ambient;
         } catch {
@@ -101,7 +103,7 @@
           ambient = null;
         }
       }
-      if (!signal.aborted && (lightSensor || supportsMusic)) timer = setTimeout(refresh, autoBrightness ? 1000 : 3000);
+      if (!signal.aborted && (lightSensor || ownLamps.length)) timer = setTimeout(refresh, autoBrightness ? 1000 : 3000);
     }
     if (available) void refresh();
     return () => { clearTimeout(timer); controller.abort(); };
@@ -162,6 +164,19 @@
       <SettingSelect id="led-auto-brightness" label="Автояркость" value={autoBrightness} disabled={!!saving}
         onchange={(next) => toggle(next, "auto_brightness", (v) => autoBrightness = v)} />
       <small>{#if autoBrightness}{ambient ? `${ambient.lux.toLocaleString("ru-RU", {maximumFractionDigits: 1})} лк · ${ambient.percent < 1 ? "минимальная яркость" : "яркость " + ambient.percent + "%"}` : "Нет показаний датчика"}{". "}{/if}{station2 ? "Подсветка подстраивается под освещение." : "Часы и подсветка подстраиваются под освещение."}</small>
+    </div>
+  {/if}
+{/snippet}
+
+{#snippet lampField()}
+  {@const single = ownLamps.length === 1}
+  {#if ownLamps.length}
+    <div class="f">
+      <label for="led-lamp">{single ? ownLamps[0][1] : "Ночник"}</label>
+      <SettingSelect id="led-lamp" label={single ? ownLamps[0][1] : "Ночник и лампы"} value={lamp || ""}
+        options={single ? [["", "Выключена"], [ownLamps[0][0], "Включена"]] : [["", "Выключен"], ...ownLamps]}
+        disabled={!!saving} onchange={(id) => setLamp(id || null)} />
+      {#if single}<small>Или скажите «включи лава-лампу». Горит, пока не выключите, во время разговора уступает место.</small>{/if}
     </div>
   {/if}
 {/snippet}
@@ -248,6 +263,7 @@
             </div>
           {/if}
         {/if}
+        {#if !supportsMusic}{@render lampField()}{/if}
       </div>
     </section>
 
@@ -311,11 +327,7 @@
                 onchange={(id) => change("music_display", { music_display: id }, () => musicDisplay = id)} />
             </div>
           {/if}
-          <div class="f">
-            <label for="led-lamp">Ночник</label>
-            <SettingSelect id="led-lamp" label="Ночник и лампы" value={lamp || ""} options={[["", "Выключен"], ...lamps]}
-              disabled={!!saving} onchange={(id) => setLamp(id || null)} />
-          </div>
+          {@render lampField()}
         </div>
       </section>
     {/if}
