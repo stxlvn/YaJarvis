@@ -1397,9 +1397,15 @@ impl St {
                 ring[i * ring.len() / crate::mini1::PIXELS].map(|v| gamma_brightness(v * k, 255) as u8)
             }));
         }
-        if !self.chans.is_empty() {
-            self.paint_sysfs_ring(&ring, brightness);
+        if self.chans.is_empty() { return; }
+        if !plum && self.idle_overlay.is_none() {
+            self.begin_idle_overlay();
+            // Алиса могла не догасить свой кадр. Без лампы индикатор тёмный, таким его и вернём.
+            for (c, saved) in self.chans.iter().zip(self.idle_overlay.iter_mut().flatten()) {
+                if c.color_idx < 3 { *saved = 0; }
+            }
         }
+        self.paint_sysfs_ring(&ring, brightness);
     }
 
     /// Кольцо понадобилось Алисе, пока горит лампа: гасим только то, что осталось от нас.
@@ -1409,12 +1415,10 @@ impl St {
             return;
         }
         if let Some(mini1) = &mut self.mini1 { mini1.release(); }
-        let Some(saved) = &mut self.idle_overlay else { return };
-        for (c, saved) in self.chans.iter_mut().zip(saved) {
-            if !c.trig.is_empty() {
-                *saved = 0;
-                write(&c.path, 0);
-            } else if c.last > 0 && read_int(&c.path) == c.last {
+        // Снимок больше не нужен: возвращать его поверх кадра Алисы или под триггер ядра нельзя.
+        if self.idle_overlay.take().is_none() { return; }
+        for c in &mut self.chans {
+            if !c.trig.is_empty() || c.last > 0 && read_int(&c.path) == c.last {
                 write(&c.path, 0);
             }
             c.last = -1;
@@ -5473,13 +5477,18 @@ mod tests {
             st.frame();
         }
         assert_eq!(lit(), 6);
-        // Микрофон выключили, и красный свет рисует прошивка.
+        // Микрофон выключили, и красный свет рисует прошивка. Лампу гасят из панели — он остаётся.
         {
             let mut st = inner.st.lock().unwrap();
             (st.muted, st.firmware) = (true, true);
             st.frame();
         }
         assert_eq!(lit(), 0);
+        std::fs::write(&hers, "255").unwrap();
+        assert!(inner.set_lamp(None));
+        inner.st.lock().unwrap().frame();
+        assert_eq!(read_int(&hers), 255);
+        assert!(inner.set_lamp(Some(Lamp::Lava)));
         {
             let mut st = inner.st.lock().unwrap();
             st.muted = false;
@@ -5502,17 +5511,23 @@ mod tests {
         inner.st.lock().unwrap().frame();
         assert_eq!(state(), "none");
         // Алиса рисует через ядро: на время её ответа триггер возвращаем, потом забираем снова.
+        let brightness = trigger.with_file_name("brightness");
         {
             let mut st = inner.st.lock().unwrap();
             st.alice_active_until = Some(Instant::now() + Duration::from_secs(60));
             st.frame();
+            assert_eq!(state(), "led_ring_fb");
+            std::fs::write(&trigger, "none [led_ring_fb] timer").unwrap();
+            // Пока кольцо у ядра, мы туда не пишем: ноль под триггером снял бы его насовсем.
+            std::fs::write(&brightness, "177").unwrap();
+            st.frame();
+            st.finish_idle_overlay();
         }
-        assert_eq!(state(), "led_ring_fb");
-        std::fs::write(&trigger, "none [led_ring_fb] timer").unwrap();
+        assert_eq!((state().as_str(), read_int(&brightness)), ("none [led_ring_fb] timer", 177));
         {
             let mut st = inner.st.lock().unwrap();
             st.alice_active_until = None;
-            st.paint_lamp(Instant::now() + Duration::from_secs(2));
+            st.frame();
         }
         assert_eq!(state(), "none");
         assert!(inner.set_lamp(None));

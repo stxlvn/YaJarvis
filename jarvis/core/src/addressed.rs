@@ -136,11 +136,11 @@ pub fn named(text: &str, phrase: &str) -> bool {
 /// ответить телевизору не так обидно, как промолчать хозяину.
 pub fn heard(text: &str, phrase: &str) -> bool {
     let (text, name) = (norm_text(text), norm_text(phrase));
+    if name == norm_text(crate::wake_profiles::DEFAULT_PHRASE) {
+        return has_name(&text);
+    }
     let words: Vec<&str> = text.split_whitespace().collect();
     let parts = name.split_whitespace().count();
-    if parts == 1 && named(&text, &name) || name == norm_text(crate::wake_profiles::DEFAULT_PHRASE) && has_name(&text) {
-        return true;
-    }
     let whole = name.replace(' ', "");
     let slack = match whole.chars().count() {
         0..=3 => 0,
@@ -148,20 +148,26 @@ pub fn heard(text: &str, phrase: &str) -> bool {
         7..=9 => 2,
         _ => 3,
     };
-    // Имя могли записать другими буквами: «Алекса» и «Alexa». Так сравнивать приходится грубее.
-    let (russian, sounds) = (cyrillic(&whole), latin(&whole));
+    // Имя могли записать другими буквами: «Фрайдей» и «Friday». Тогда сравниваем звучание и согласные.
+    let letters = |s: &str| (s.chars().any(|c| ('а'..='я').contains(&c)), s.chars().any(|c| c.is_ascii_alphabetic()));
+    let (sounds, bones) = (latin(&whole), consonants(&latin(&whole)));
     let like = |said: &str| {
-        if cyrillic(said) == russian {
-            edit_distance(said, &whole) <= slack
-        } else {
-            edit_distance(&latin(said), &sounds) <= (sounds.chars().count() / 2).min(3)
+        if letters(said) == letters(&whole) {
+            return edit_distance(said, &whole) <= slack;
         }
+        let said = latin(said);
+        edit_distance(&said, &sounds) <= slack || bones.len() > 2 && consonants(&said) == bones
     };
-    (parts.saturating_sub(1).max(1)..=parts + 1).any(|size| words.windows(size).any(|w| like(&w.concat())))
+    (parts.saturating_sub(1).max(1)..=parts + 1).any(|size| {
+        words.windows(size).map(<[&str]>::concat).any(|said| {
+            // Разорванное имя («на стя») должно сойтись целиком, иначе именем станет «на сто».
+            if size > parts { said == whole || latin(&said) == sounds } else { like(&said) }
+        })
+    })
 }
 
-fn cyrillic(word: &str) -> bool {
-    word.chars().any(|c| ('а'..='я').contains(&c))
+fn consonants(sounds: &str) -> String {
+    sounds.chars().filter(|c| !"aeiouy".contains(*c)).collect()
 }
 
 /// Как слово звучит, латиницей.
@@ -170,10 +176,16 @@ fn latin(word: &str) -> String {
         "a", "b", "v", "g", "d", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r", "s", "t", "u", "f", "h", "ts",
         "ch", "sh", "sh", "", "y", "", "e", "yu", "ya",
     ];
-    word.replace("дж", "j").chars().fold(String::new(), |mut out, c| {
+    let word = word.replace("дж", "j").replace("ch", "ч").replace("ph", "f");
+    word.chars().fold(String::new(), |mut out, c| {
         match (c as usize).checked_sub('а' as usize).and_then(|i| LETTERS.get(i)) {
             Some(sound) => out.push_str(sound),
-            None => out.push(c),
+            None => match c {
+                'c' | 'q' => out.push('k'),
+                'x' => out.push_str("ks"),
+                'w' => out.push('v'),
+                _ => out.push(c),
+            },
         }
         out
     })
@@ -252,6 +264,9 @@ mod tests {
             ("Joy, погода", "Джой"), ("Фрайдей, включи свет", "Friday"), ("Чарлис, включи свет", "Джарвис"),
             ("Jarvis, turn on the light", "Джарвис"), ("Дарвис.", "Джарвис"), ("Эй, друг, привет", "Эй друг"),
             ("Окей, компьютор, привет", "Окей компьютер"), ("Пятницу позови", "Пятница"),
+            ("OK, компьютер, включи свет", "Окей компьютер"), ("Hey, друг", "Эй друг"), ("Фридей, погода", "Friday"),
+            ("Кортана, привет", "Cortana"), ("Cortana", "Кортана"), ("Макс, свет", "Max"), ("Чаппи, привет", "Chappie"),
+            ("Вейдер, выключи", "Vader"),
         ] {
             assert!(heard(text, phrase), "{text} / {phrase}");
         }
@@ -259,7 +274,10 @@ mod tests {
             ("Часть вторая, на стене висит портрет", "Настя"), ("Он пришёл домой в восемь вечера", "Настя"),
             ("Настоящий детектив", "Настя"), ("Наступило утро", "Настя"), ("The next morning", "Настя"),
             ("Добрый вечер, в эфире новости", "Джарвис"), ("Сервис закрыт", "Алекса"), ("Он ушёл домой", "Friday"),
-            ("Старый друг лучше новых двух", "Эй друг"), ("", "Настя"), ("...", "Настя"),
+            ("Старый друг лучше новых двух", "Эй друг"), ("", "Настя"), ("...", "Настя"), ("", ""),
+            ("Это на сто процентов правда", "Настя"), ("Нас ты не обманешь", "Настя"), ("Алексей пришёл домой", "Алекса"),
+            ("Он придёт завтра", "Friday"), ("Приди домой", "Friday"), ("Фредди любит фрукты", "Friday"),
+            ("Мама мыла раму", "Max"), ("Да", "Я"),
         ] {
             assert!(!heard(text, phrase), "{text} / {phrase}");
         }
