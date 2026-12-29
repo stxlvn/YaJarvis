@@ -377,7 +377,7 @@ pub fn step_volume_fine(dir: i64) -> f64 {
     *FINE.lock().unwrap() = Some((next, applied.unwrap_or(pct)));
     log::info!("громкость колонки: {:.0}%", next * 10.0);
     drop(_write);
-    crate::multiroom::house::on_local_volume_changed((next * 10.0).round() as i64);
+    volume_changed((next * 10.0).round() as i64);
     next
 }
 
@@ -397,7 +397,7 @@ pub fn speaker_percent() -> Option<i64> {
 /// по её шкале 0..10. Возвращает выставленный процент.
 pub fn set_volume_percent(pct: i64) -> Result<i64, String> {
     let applied = apply_volume_percent(pct)?;
-    crate::multiroom::house::on_local_volume_changed(applied);
+    volume_changed(applied);
     Ok(applied)
 }
 
@@ -484,7 +484,7 @@ pub fn set_volume_level_fine(level: f64) -> Result<f64, String> {
     }
     drop(last);
     drop(_write);
-    crate::multiroom::house::on_local_volume_changed(pct);
+    volume_changed(pct);
     Ok(level)
 }
 
@@ -511,7 +511,7 @@ pub fn step_volume(dir: i64) -> i64 {
     }
     log::info!("громкость колонки: {next}");
     drop(_write);
-    crate::multiroom::house::on_local_volume_changed(next * 10);
+    volume_changed(next * 10);
     next
 }
 
@@ -523,8 +523,89 @@ pub fn update_live_volume(level_0_10: f64) {
         let pct = ((clamped * 2.0).round() * 5.0) as i64;
         let prev = LAST_LIVE_PCT.lock().unwrap().replace(pct);
         if prev.is_some_and(|old| old != pct) && !VOL.lock().unwrap().busy {
-            crate::multiroom::house::on_local_volume_changed(pct);
+            volume_changed(pct);
         }
+    }
+}
+
+/// Событие `speaker.volume` для плагинов (ставит main.rs): сам speakervol о плагинах не знает.
+static VOLUME_EVENT: OnceLock<Box<dyn Fn(i64) + Send + Sync>> = OnceLock::new();
+static VOLUME_EVENTS: Mutex<VolumeEvents> =
+    Mutex::new(VolumeEvents { sent: None, at: None, pending: None, waiting: false });
+/// Поворот колёсика даёт десятки изменений: плагину хватит одного события в секунду и итога.
+const VOLUME_EVENT_GAP: Duration = Duration::from_secs(1);
+
+pub fn set_volume_event(f: impl Fn(i64) + Send + Sync + 'static) {
+    let _ = VOLUME_EVENT.set(Box::new(f));
+}
+
+struct VolumeEvents {
+    sent: Option<i64>,
+    at: Option<Instant>,
+    pending: Option<i64>,
+    waiting: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum VolumeStep {
+    Send(i64),
+    /// Отправить итог позже, когда пройдёт пауза.
+    Wait(Duration),
+    Skip,
+}
+
+impl VolumeEvents {
+    fn change(&mut self, pct: i64, now: Instant) -> VolumeStep {
+        if self.waiting {
+            self.pending = Some(pct);
+            return VolumeStep::Skip;
+        }
+        if self.sent == Some(pct) {
+            return VolumeStep::Skip;
+        }
+        match self.at.map(|at| now.saturating_duration_since(at)) {
+            Some(gone) if gone < VOLUME_EVENT_GAP => {
+                self.pending = Some(pct);
+                self.waiting = true;
+                VolumeStep::Wait(VOLUME_EVENT_GAP - gone)
+            }
+            _ => {
+                self.sent = Some(pct);
+                self.at = Some(now);
+                VolumeStep::Send(pct)
+            }
+        }
+    }
+    fn flush(&mut self, now: Instant) -> Option<i64> {
+        self.waiting = false;
+        let pct = self.pending.take().filter(|&p| self.sent != Some(p))?;
+        self.sent = Some(pct);
+        self.at = Some(now);
+        Some(pct)
+    }
+}
+
+/// Громкость поменяли: синхронизация дома и событие плагинам. Подъём будильника и приглушение
+/// под разговор — не решение человека, о них плагины не узнают.
+fn volume_changed(pct: i64) {
+    crate::multiroom::house::on_local_volume_changed(pct);
+    let Some(emit) = VOLUME_EVENT.get() else { return };
+    if is_alarm_vol_active() || is_ducked() {
+        return;
+    }
+    let step = VOLUME_EVENTS.lock().unwrap().change(pct.clamp(0, 100), Instant::now());
+    match step {
+        VolumeStep::Send(pct) => emit(pct),
+        VolumeStep::Wait(after) => {
+            std::thread::spawn(move || {
+                std::thread::sleep(after);
+                let pct = VOLUME_EVENTS.lock().unwrap().flush(Instant::now());
+                if let Some(pct) = pct.filter(|_| !is_alarm_vol_active() && !is_ducked()) {
+                    emit(pct);
+                }
+            });
+        }
+        VolumeStep::Skip => {}
     }
 }
 
@@ -1643,7 +1724,7 @@ fn set_volume_internal(lvl: i64, refuse_alarm: bool, sync: bool) -> Result<(), S
     apply_volume_level(clamped)?;
     drop(_write);
     if sync {
-        crate::multiroom::house::on_local_volume_changed(clamped * 10);
+        volume_changed(clamped * 10);
     }
     Ok(())
 }
@@ -1676,7 +1757,7 @@ pub fn set_volume_verified(lvl: i64) -> Result<i64, String> {
             set_direct_volume(clamped)?;
         }
         drop(_write);
-        crate::multiroom::house::on_local_volume_changed(clamped * 10);
+        volume_changed(clamped * 10);
         return Ok(clamped);
     }
     let rx = {
@@ -1697,7 +1778,7 @@ pub fn set_volume_verified(lvl: i64) -> Result<i64, String> {
     let applied = rx
         .recv_timeout(Duration::from_secs(7))
         .map_err(|_| "Алиса не подтвердила смену громкости".to_string())??;
-    crate::multiroom::house::on_local_volume_changed(applied * 10);
+    volume_changed(applied * 10);
     Ok(applied)
 }
 
@@ -2047,6 +2128,28 @@ pub fn watch_night(store: Store, leds: std::sync::Arc<Leds>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volume_event_once_per_value_and_last_value_after_a_turn() {
+        let t0 = Instant::now();
+        let ms = |n| t0 + Duration::from_millis(n);
+        let mut ev = VolumeEvents { sent: None, at: None, pending: None, waiting: false };
+        assert_eq!(ev.change(50, t0), VolumeStep::Send(50));
+        assert_eq!(ev.change(50, ms(2000)), VolumeStep::Skip);
+        // Поворот колёсика: первое сразу, дальше одно ожидание, итог — последнее значение.
+        assert_eq!(ev.change(55, ms(3000)), VolumeStep::Send(55));
+        assert_eq!(ev.change(60, ms(3100)), VolumeStep::Wait(Duration::from_millis(900)));
+        assert_eq!(ev.change(70, ms(3200)), VolumeStep::Skip);
+        assert_eq!(ev.change(100, ms(3300)), VolumeStep::Skip);
+        assert_eq!(ev.flush(ms(4000)), Some(100));
+        assert_eq!(ev.change(100, ms(6000)), VolumeStep::Skip);
+        // Вернули как было за время ожидания — события нет.
+        assert_eq!(ev.change(90, ms(6100)), VolumeStep::Send(90));
+        assert!(matches!(ev.change(80, ms(6200)), VolumeStep::Wait(_)));
+        assert_eq!(ev.change(90, ms(6300)), VolumeStep::Skip);
+        assert_eq!(ev.flush(ms(7100)), None);
+        assert_eq!(ev.change(80, ms(7200)), VolumeStep::Send(80));
+    }
 
     #[test]
     fn music_rises_smoothly_after_a_dialogue() {
