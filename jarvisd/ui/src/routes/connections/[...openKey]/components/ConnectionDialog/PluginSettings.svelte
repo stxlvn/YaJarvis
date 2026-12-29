@@ -7,6 +7,7 @@
   import CardActions from "./CardActions.svelte";
   import PluginCollection from "./PluginCollection.svelte";
   import PluginNotes from "#components/PluginNotes.svelte";
+  import RichHint from "#components/RichHint.svelte";
   import { onDestroy, untrack } from "svelte";
   import { livePage, optionList } from "#state/pluginPage.svelte.js";
   import {
@@ -280,6 +281,10 @@
   {/if}
 {/snippet}
 
+{#snippet hint(field, extra = "")}
+  {#if field.hint}<small class={["rich", extra, field.tone && "tone-" + field.tone]}><RichHint text={field.hint} /></small>{/if}
+{/snippet}
+
 {#snippet inlineField(field)}
   {@const id = "pl-setting-" + field.key}
   <div class="f" class:wide={field.type === "textarea" || isCollection(field.type)}>
@@ -293,7 +298,7 @@
     {:else}
       {@render fieldControl(field, id)}
     {/if}
-    {#if field.hint}<small>{field.hint}</small>{/if}
+    {@render hint(field)}
   </div>
 {/snippet}
 
@@ -306,14 +311,14 @@
   {#if field.type === "bool"}
     <div class="f">
       <label class="sw"><input type="checkbox" data-k={field.key} data-type={field.type} bind:checked={draft[field.key]}><span class="tr"></span>{@render label()}</label>
-      {#if field.hint}<small class="muted">{field.hint}</small>{/if}
+      {@render hint(field, "muted")}
     </div>
   {:else if isCollection(field.type)}
     <div class="f wide">
       <label for={id}>{@render label()}</label>
       <PluginCollection {field} value={draft[field.key] || []} idPrefix={id}
         onchange={(next) => { draft[field.key] = next; }} />
-      {#if field.hint}<small class="muted">{field.hint}</small>{/if}
+      {@render hint(field, "muted")}
     </div>
   {:else}
     <div class="f">
@@ -330,7 +335,7 @@
       {:else}
         {@render fieldControl(field, id)}
       {/if}
-      {#if field.hint}<small class="muted">{field.hint}</small>{/if}
+      {@render hint(field, "muted")}
     </div>
   {/if}
 {/snippet}
@@ -379,7 +384,7 @@
       <div class="sec-h"><h2>Действия</h2></div>
       <div class="sec-b svc-inline">
         {#key installed.id + ":" + installed.version}
-          <CardActions id={installed.id} actions={installed.actions} dynamic={installed.provides?.includes("panel_state")} settings={installed.values} />
+          <CardActions id={installed.id} actions={installed.actions} dynamic={installed.provides?.includes("panel_state")} settings={installed.values} onDone={live.refresh} />
         {/key}
       </div>
     </section>
@@ -432,7 +437,7 @@
   {/if}
   {#if !guidedYandex && installed.running && installed.actions?.length}
     {#key installed.id + ":" + installed.version}
-      <CardActions id={installed.id} actions={installed.actions} dynamic={installed.provides?.includes("panel_state")} settings={installed.values} />
+      <CardActions id={installed.id} actions={installed.actions} dynamic={installed.provides?.includes("panel_state")} settings={installed.values} onDone={live.refresh} />
     {/key}
   {/if}
   <div class="cx-plug">

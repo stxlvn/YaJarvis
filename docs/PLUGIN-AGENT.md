@@ -345,7 +345,10 @@ page_render = function(req)
   local cities = jarvis.json.read("cities.json") or {}   -- { { "id": "msk", "name": "Москва" }, ... }
   local options = {}
   for _, c in ipairs(cities) do options[#options + 1] = { value = c.id, label = c.name } end
-  return { fields = { city = { options = options, hint = "Всего: " .. #cities } } }
+  return {
+    fields = { city = { options = options, hint = "Всего: " .. #cities .. "\nСписок: https://example.com/cities", tone = "ok" } },
+    refresh_s = 30,   -- 0.11.10+: обновлять страницу раз в 30 с
+  }
 end
 ```
 
@@ -353,9 +356,12 @@ end
 - `fields[ключ]` меняет только поля, объявленные в `settings`:
   - `options` — варианты для `select`: строки, числа или `{ value, label }`, до 500. В `plugin.json` у такого поля **не указывай** `options`, иначе ядро примет только их;
   - `label`, `hint`, `unit`, `min`, `max`, `step`, `hidden = true`;
+  - `tone` (`0.11.10+`) — цвет подсказки: `"ok"` (зелёный), `"warn"` (жёлтый), `"bad"` (красный), `"acc"` (цвет акцента). Другое значение ядро отбрасывает;
   - `value` — подставить значение в поле. Сохранит его человек кнопкой. Для `password` не действует;
   - `fields` — то же для полей внутри `table`, `repeater` и `sequence`.
 - `min` и `max` меняют только ползунок на странице. При сохранении ядро проверяет границы из `plugin.json`.
+- В подсказках (`hint`, в том числе в `plugin.json`) и в ответах действий (`0.11.10+`) работают переносы строк `\n`, а адреса `http://` и `https://` становятся ссылками. HTML и Markdown не разбираются, показываются как текст.
+- `refresh_s` (`0.11.10+`) рядом с `fields` — спрашивать страницу заново каждые N секунд, от 2 до 300. Пока вкладка панели скрыта, панель не спрашивает. Ещё панель спрашивает страницу после каждого действия из `actions`. При таком обновлении `value` не применяется, чтобы не затереть то, что человек печатает, — меняются подписи, подсказки, варианты и скрытые поля.
 - Не ходи в сеть на каждый вызов: запомни ответ и обновляй по таймеру.
 - Rust: тот же запрос `"panel.page.render"`.
 - Готовый пример, где списки зависят друг от друга: [`plugins/examples/lua-recipes`](../plugins/examples/lua-recipes).
