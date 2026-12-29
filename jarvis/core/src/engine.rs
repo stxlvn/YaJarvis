@@ -919,6 +919,8 @@ pub struct Engine {
     /// Нейросетевой детектор человеческой речи из прошивки (spotter_models/vad, как у Алисы):
     /// пока Джарвис говорит, отличает голос хозяина от остатка эха и открывает шлюз перебивания раньше.
     human_vad: std::sync::OnceLock<crate::cmdspot::CmdSpotter>,
+    /// Чему колонка научилась о собственном голосе и не пора ли ей перестать перебивать саму себя.
+    pub own_voice: crate::own_voice::Guard,
     intonation: std::sync::OnceLock<crate::cmdspot::CmdSpotter>,
     /// Необработанный микрофон: там слышно шёпот и как далеко человек.
     ear: Mutex<crate::faint::Ear>,
@@ -1067,6 +1069,30 @@ fn feed_voice(session: &dyn Session, pcm: &[i16], boost_db: i64) {
         session.feed(&boost(pcm, boost_db));
     } else {
         session.feed(pcm);
+    }
+}
+
+/// Во сколько раз детектор перебивания слышит громче, чем микрофон.
+fn detector_boost(db: i64, mic_gain: Option<f32>) -> f64 {
+    10f64.powf(db as f64 / 20.0) * f64::from(voice_input::detector_gain(mic_gain))
+}
+
+/// Детектор речи не слышит человека: звук поверх ответа, скорее всего, обрывок самого ответа.
+fn scrap_of_reply(session: &dyn Session, vad: bool, human: bool) -> bool {
+    session.needs_settled_playback() && vad && !human
+}
+
+/// Обрывок ответа (`scrap` — во сколько раз его ослабить) модель получает без усиления, иначе она примет его
+/// за реплику хозяина и ответит сама себе.
+fn feed_over_reply(session: &dyn Session, pcm: &[i16], boost_db: i64, scrap: Option<f32>) {
+    if let Some(gain) = scrap {
+        if gain < 1.0 {
+            session.feed_over_reply_unboosted(&crate::cloud_voice::louder(pcm, gain));
+        } else {
+            session.feed_over_reply_unboosted(pcm);
+        }
+    } else {
+        session.feed_over_reply(&boost(pcm, boost_db));
     }
 }
 
@@ -1254,11 +1280,17 @@ struct DialogEvents<'a> {
     started: bool,
     speaking: bool,
     ended: bool,
+    guard: Option<&'a crate::own_voice::Guard>,
 }
 
 impl<'a> DialogEvents<'a> {
     fn new(host: &'a Host, profile: &'a Profile) -> Self {
-        Self { host, profile, started: false, speaking: false, ended: false }
+        Self { host, profile, started: false, speaking: false, ended: false, guard: None }
+    }
+
+    fn guarded(mut self, guard: &'a crate::own_voice::Guard) -> Self {
+        self.guard = Some(guard);
+        self
     }
 
     fn listening(&mut self, source: &str, prob: Option<f32>, wake_phrase: Option<&str>) {
@@ -1318,6 +1350,9 @@ impl<'a> DialogEvents<'a> {
             self.speaking_end(reason != "idle" && reason != "command");
         }
         self.ended = true;
+        if let Some(guard) = self.guard {
+            guard.ended(reason, crate::own_voice::unix_now());
+        }
         if self.started {
             emit_dialog_event_for(
                 self.host,
@@ -1737,7 +1772,9 @@ impl Engine {
     ) -> Arc<Engine> {
         let gemini_pool = crate::gemini_pool::GeminiPool::load(data.join("gemini-quota.json"));
         let _ = tools.gemini_pool.set(gemini_pool.clone());
+        let own_voice = crate::own_voice::Guard::load(data.join("own-voice.json"));
         Arc::new(Engine {
+            own_voice,
             store, host, proxy, gemini_pool, mic, player, leds, journal, tools, music, listener, data, timers, bio, raw_mic, rt,
             cues: Arc::default(),
             st: Mutex::default(), reset_wake: AtomicBool::new(false),
@@ -1993,6 +2030,11 @@ impl Engine {
         }
     }
 
+    /// «Перебивать голосом» включено, и предохранитель его не приостановил.
+    fn voice_barge_in(&self) -> bool {
+        self.store.voice_barge_in() && self.own_voice.paused(crate::own_voice::unix_now()).is_none()
+    }
+
     fn human_speaking(&self) -> bool {
         self.human_until.lock().unwrap().is_some_and(|t| t > Instant::now())
     }
@@ -2180,6 +2222,7 @@ impl Engine {
                 let mut rawmic_was_online = false;
                 let mut echo_in: Vec<i16> = Vec::with_capacity(1024);
                 let mut double_talk = voice_input::DoubleTalkDetector::default();
+                let mut own_voice = voice_input::OwnVoice::default();
                 let mut barge_gain_until = None;
                 let mut withheld = voice_input::Withheld::default();
                 // Как у Алисы: слово ищем и в шумоочищенном канале BNR (телевизор, вытяжка — ему не помеха).
@@ -2277,7 +2320,7 @@ impl Engine {
                             vp.trust_firmware(firmware_clean && !e.store.echo_raw_mic());
                             vp
                         });
-                        vp.set_echo_probe(e.store.voice_barge_in());
+                        vp.set_echo_probe(e.voice_barge_in());
                         let (rgen, is_playing) = e.player.take_render(&mut render_chunk);
                         playing_voice = is_playing;
                         if rgen != last_render_gen {
@@ -2658,7 +2701,7 @@ impl Engine {
                         }
                     }
                     let playback_active = muted_input || playing_voice;
-                    let barge_enabled = e.store.voice_barge_in()
+                    let barge_enabled = e.voice_barge_in()
                         && live.as_ref().is_some_and(|session| session.voice_barge_in())
                         && !crate::bluetooth::voice_on_speaker();
                     let closing = live.as_ref().is_some_and(|session| {
@@ -2688,6 +2731,21 @@ impl Engine {
                     if live.is_none() || mic_muted || closing || !barge_enabled || !playback_active {
                         withheld.clear();
                     }
+                    own_voice.remember(e.own_voice.level());
+                    if own_voice.waiting() {
+                        match &live {
+                            Some(live) if !mic_muted && !closing && !live.dialog().muted() => {
+                                let words = live.dialog().user_turn_snapshot().since_last_user_chunk;
+                                if let Some(level) = own_voice.learn(Instant::now(), e.human_speaking(), words) {
+                                    e.own_voice.set_level(level);
+                                    log::info!("перебивание: никто не говорил, ответ прервал голос самой колонки. Такой звук больше не прерывает (порог {level:.0})");
+                                }
+                            }
+                            _ => own_voice.forget(),
+                        }
+                    }
+                    let vad = e.human_vad.get().is_some();
+                    let own_scale = || voice_input::OwnVoice::scale(e.store.mic_gain_db(), crate::speakervol::speaker_level(), vad);
                     if let Some(live) = live {
                         if let Some(whisper) = faint.whisper {
                             clean = whisper;
@@ -2723,7 +2781,8 @@ impl Engine {
                                     feed_silence(&*live, clean.len());
                                 } else {
                                     withheld.clear();
-                                    live.feed_over_reply(&boost(&clean, boost_db));
+                                    let scrap = scrap_of_reply(&*live, vad, e.human_speaking()).then(|| own_voice.hush(own_scale()));
+                                    feed_over_reply(&*live, &clean, boost_db, scrap);
                                 }
                             } else if playback_active && barge_enabled {
                                 // Музыка не входит в опорный сигнал AEC, и рядом с колонкой она похожа на голос;
@@ -2731,6 +2790,7 @@ impl Engine {
                                 let music = e.music_playing();
                                 let leaking = double_talk.echo_leaking(proc_stats);
                                 let local = live.needs_settled_playback() && !music && !leaking;
+                                let human = e.human_speaking();
                                 let gained;
                                 let detect = if local {
                                     // После AEC тихая речь может не дойти до абсолютного порога.
@@ -2743,7 +2803,9 @@ impl Engine {
                                 } else {
                                     &clean[..]
                                 };
-                                if double_talk.observe(detect, e.human_speaking(), proc_stats) {
+                                let gain = if local { detector_boost(boost_db.min(12), live.mic_gain()) } else { 1.0 };
+                                let gate = if music { 0.0 } else { own_voice.gate(own_scale(), local, human) * gain };
+                                if double_talk.observe_over(detect, gate, human, proc_stats) {
                                     let weak_cancellation = !proc_stats.converged
                                         || !proc_stats.erle_db.is_finite()
                                         || proc_stats.erle_db < 18.0;
@@ -2776,6 +2838,9 @@ impl Engine {
                                             if e.human_speaking() { ", детектор речи" } else { "" }
                                         );
                                         let now = Instant::now();
+                                        if vad && !human && !music {
+                                            own_voice.stopped(now, double_talk.loudest() / (gain * own_scale()));
+                                        }
                                         live.dialog().heard_input(now);
                                         live.dialog().confirmed_speech(now);
                                         if music {
@@ -2804,7 +2869,8 @@ impl Engine {
                                     live.feed_over_reply_unboosted(&clean);
                                 } else {
                                     withheld.clear();
-                                    live.feed_over_reply(&boost(&clean, boost_db));
+                                    let scrap = scrap_of_reply(&*live, vad, human).then(|| own_voice.hush(own_scale()));
+                                    feed_over_reply(&*live, &clean, boost_db, scrap);
                                 }
                             } else {
                                 if let Some(s) = double_talk.reset() {
@@ -5502,7 +5568,7 @@ impl Engine {
             self.st.lock().unwrap().plugin_prompt = true;
         }
         let mut speech_notified = false;
-        let mut events = DialogEvents::new(&self.host, &p);
+        let mut events = DialogEvents::new(&self.host, &p).guarded(&self.own_voice);
         let activation = (source == "слово").then_some(wake_phrase.as_str());
         if sure {
             events.listening(&source, by_word.then_some(wake_prob), activation);
@@ -5866,6 +5932,9 @@ impl Engine {
                 if *speaking {
                     *speaking = false;
                     events.speaking_end(true);
+                    if x.dialog().user_turns() > 0 {
+                        self.own_voice.cut(Instant::now());
+                    }
                 }
                 self.leds.set(Mode::Listening);
                 events.listening("interrupt", None, None);
@@ -6069,6 +6138,10 @@ impl Engine {
                 name.held.clear();
                 name.answer = None;
                 interrupt(&mut speaking, &mut events);
+            }
+            if self.own_voice.waiting() {
+                let words = x.dialog().user_turn_snapshot().since_last_user_chunk;
+                self.own_voice.watch(Instant::now(), crate::own_voice::unix_now(), self.human_speaking(), words);
             }
             if not_called_flag.load(Ordering::SeqCst) {
                 self.player.stop(true);
@@ -7821,6 +7894,7 @@ impl Engine {
     /// «Джарвис» посреди ответа: замолчать сразу, слушать новую фразу.
     fn interrupt(&self, sess: &Arc<dyn Session>, prob: f32) {
         log::info!("Джарвис: перебили словом (уверенность {prob:.2}) — замолкаю");
+        self.own_voice.excuse(Instant::now());
         sess.wake_interrupt();
         self.player.stop(true);
         let mut st = self.st.lock().unwrap();
@@ -9773,6 +9847,37 @@ mod tests {
         assert!(single_reply_drained(true, Some(ms(300))));
         assert!(!single_reply_drained(false, Some(ms(749))));
         assert!(single_reply_drained(false, Some(ms(750))));
+    }
+
+    #[test]
+    fn scraps_of_the_reply_reach_the_model_without_gain() {
+        use super::{Session, detector_boost, feed_over_reply, scrap_of_reply};
+        struct Ear { gemini: bool, dialog: crate::session::Dialog, got: std::sync::Mutex<Vec<(bool, i16)>> }
+        impl Session for Ear {
+            fn feed(&self, _pcm: &[i16]) {}
+            fn feed_over_reply(&self, pcm: &[i16]) { self.got.lock().unwrap().push((true, pcm[0])); }
+            fn feed_over_reply_unboosted(&self, pcm: &[i16]) { self.got.lock().unwrap().push((false, pcm[0])); }
+            fn needs_settled_playback(&self) -> bool { self.gemini }
+            fn take_audio(&self) -> Option<std::sync::mpsc::Receiver<Vec<i16>>> { None }
+            fn rate(&self) -> usize { super::RATE }
+            fn ready(&self, _: std::time::Duration) -> Result<(), String> { Ok(()) }
+            fn say(&self, _: &str) -> Result<(), String> { Ok(()) }
+            fn close(&self) {}
+            fn dialog(&self) -> &crate::session::Dialog { &self.dialog }
+        }
+        let heard_at = |hush: f32, gemini: bool, vad: bool, human: bool| {
+            let ear = Ear { gemini, dialog: crate::session::Dialog::new(std::sync::Arc::new(super::Journal::default()), "gemini", "test"), got: Default::default() };
+            feed_over_reply(&ear, &[100], 20, scrap_of_reply(&ear, vad, human).then_some(hush));
+            ear.got.into_inner().unwrap()
+        };
+        let heard = |gemini, vad, human| heard_at(1.0, gemini, vad, human);
+        assert_eq!(heard_at(0.5, true, true, false), [(false, 50)], "на полной громкости обрывок ещё и ослаблен");
+        assert_eq!(heard_at(0.5, true, true, true), [(true, 1000)], "человека не ослабляем");
+        assert_eq!(heard(true, true, false), [(false, 100)], "обрывок ответа без усиления");
+        assert_eq!(heard(true, true, true), [(true, 1000)], "человек говорит: с усилением");
+        assert_eq!(heard(true, false, false), [(true, 1000)], "нет детектора речи: как раньше");
+        assert_eq!(heard(false, true, false), [(true, 1000)], "другие сервисы не затронуты");
+        assert!((detector_boost(20, Some(9.0)) - 20.0).abs() < 0.01 && detector_boost(0, None) == 1.0);
     }
 
     #[test]
