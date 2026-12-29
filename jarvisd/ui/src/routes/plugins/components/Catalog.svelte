@@ -88,7 +88,7 @@
       <div class="f">
         <label for="cat-update">Обновления</label>
         <button id="cat-update" class="btn primary" type="button" disabled={!!busy} onclick={() => run("update", updateConnectionPlugins)}>{busy === "update" ? "Обновляю…" : "Обновить все"}</button>
-        <small>{#if catalog?.updates?.length}Обновятся: {catalog.updates.map((u) => u.to ? `${u.name} (${u.from} → ${u.to})` : u.name).join(", ")}.{:else}Для установленных плагинов вышли новые версии.{/if}</small>
+        <small>{#if catalog?.updates?.length}Обновятся: {catalog.updates.map((u) => u.to ? `${u.name} (${u.from} → ${u.to})` : `${u.name} (версии в каталоге нет, проверю)`).join(", ")}.{:else}Для установленных плагинов вышли новые версии.{/if}</small>
       </div>
     {/if}
     <div class="f">

@@ -36,6 +36,8 @@ jobs:
           path: build/release/
           if-no-files-found: error
   setup:
+    # Форк выпускает только файлы для обновления через панель. Установщики собирает автор.
+    if: github.repository == 'newfpv/YaJarvis'
     strategy:
       matrix:
         include:
@@ -85,6 +87,7 @@ jobs:
           if-no-files-found: error
   publish:
     needs: [station, setup]
+    if: ${{ always() && needs.station.result == 'success' && (needs.setup.result == 'success' || needs.setup.result == 'skipped') }}
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -99,9 +102,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          (cd build/release && sha256sum JarvisSetup-* >> SHA256SUMS)
+          if [ "$GITHUB_REPOSITORY" = newfpv/YaJarvis ]; then
+            (cd build/release && sha256sum JarvisSetup-* >> SHA256SUMS)
+          else
+            # install.sh и install.ps1 скачивают установщик, которого здесь нет.
+            rm -f build/release/install.sh build/release/install.ps1
+            sed -i '/ install\.\(sh\|ps1\)$/d' build/release/SHA256SUMS
+          fi
           if ! gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
             gh release create "$GITHUB_REF_NAME" build/release/* --verify-tag --title "YaJarvis ${GITHUB_REF_NAME#v}" --notes-file "docs/releases/${GITHUB_REF_NAME#v}.md"
           fi
-          sh scripts/counter-assets.sh "${GITHUB_REF_NAME#v}"
-          gh workflow run stats.yml --ref main || true
+          # Счётчик установок ведёт автор, в форках он не нужен.
+          if [ "$GITHUB_REPOSITORY" = newfpv/YaJarvis ]; then
+            sh scripts/counter-assets.sh "${GITHUB_REF_NAME#v}"
+            gh workflow run stats.yml --ref main || true
+          fi
