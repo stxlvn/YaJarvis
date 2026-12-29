@@ -16,11 +16,21 @@ RAW_SOCK=$RUN/raw_mic.sock
 CTL_SOCK=$RUN/vqe.ctl
 EMPTY_LAUNCH=$RUN/empty-launch.json
 LOG=$RUN/jarvisd.log
+BOOT_LOG=$D/boot.log
 INIT=/etc/init.d/S98jarvisd
 CLOCK_DAT=/data/quasar/data/clock_display_settings.dat
 CLOCK_BAK=$D/clock_display_settings.dat.bak
 
 mounted() { grep -q " $1 " /proc/mounts; }
+
+# Строка о запуске на /data: /tmp пропадает при перезагрузке, а по ней видно, сработал ли
+# автозапуск (#369). Файл не растёт больше 8 КБ.
+boot_note() {
+    printf '%s uptime=%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$(cut -d' ' -f1 /proc/uptime 2>/dev/null)" "$*" \
+        2>/dev/null >>"$BOOT_LOG" || return 0
+    [ "$(wc -c <"$BOOT_LOG")" -gt 8192 ] || return 0
+    tail -c 6144 "$BOOT_LOG" | sed 1d >"$BOOT_LOG.tmp" && mv -f "$BOOT_LOG.tmp" "$BOOT_LOG"
+}
 running() { [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null; }
 
 no_alice_on() {
@@ -36,7 +46,9 @@ no_alice_on() {
 start_vqe() {
     [ -x "$D/jarvis-vqe" ] || return 1
     running "$VQE_PID" && return 0
-    rm -f "$VQE_PID" "$CTL_SOCK" "$RUN/mic.sock.seen"
+    rm -f "$VQE_PID"
+    # Живой jarvis-vqe без pid-файла второй раз не запустится: его сокет не удаляем (#308).
+    pidof jarvis-vqe >/dev/null 2>&1 || rm -f "$CTL_SOCK" "$RUN/mic.sock.seen"
     LD_LIBRARY_PATH="/system/vendor/quasar/libs:/system/vendor/quasar/lib:/system/vendor/lib:/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
     start-stop-daemon -S -b -m -p "$VQE_PID" -x "$D/jarvis-vqe" -- \
         --mic-sock "$RUN/mic.sock" --raw-sock "$RAW_SOCK" --ctl-sock "$CTL_SOCK" --log "$LOG" "$@" \
@@ -211,9 +223,12 @@ start() {
     mkdir -p "$RUN"
     [ -f "$NO_ALICE" ] && [ -x "$D/jarvis-vqe" ] && ! pidof maind >/dev/null 2>&1 && no_alice_on
     running "$LOOP" && return 0
-    [ -x "$D/jarvis-supervisor" ] || [ -x "$D/jarvisd" ] || return 1
+    [ -x "$D/jarvis-supervisor" ] || [ -x "$D/jarvisd" ] || { boot_note "start: нет jarvisd"; return 1; }
     # отдельный сеанс: не умирает вместе с adb/ssh, из которых запущен
     start-stop-daemon -S -b -m -p "$LOOP" -x /bin/sh -- "$D/jarvisd.sh" loop
+    rc=$?
+    boot_note "start: код $rc"
+    return "$rc"
 }
 
 stop() {
@@ -293,8 +308,14 @@ mic_state() {
 
 case "$1" in
 boot)
-    [ -f "$D/disabled" ] && exit 0
+    if [ -f "$D/disabled" ]; then
+        boot_note "boot: автозапуск выключен"
+        exit 0
+    fi
     mkdir -p "$RUN"
+    boot_note "boot: init=$(tr '\0' ' ' 2>/dev/null <"/proc/$PPID/cmdline")" \
+        "maind=$(pidof maind >/dev/null 2>&1 && echo да || echo нет)" \
+        "no-alice=$([ -f "$NO_ALICE" ] && echo да || echo нет)"
     # Автозапуск Джарвиса оказался позже Алисы: выключаем её сейчас, иначе флаг не действует.
     if [ -f "$NO_ALICE" ] && [ -x "$D/jarvis-vqe" ] && pidof maind >/dev/null 2>&1; then
         echo "$(date) no-alice: Алиса запустилась раньше Джарвиса — перезапускаю её без профиля" >>"$LOG"
