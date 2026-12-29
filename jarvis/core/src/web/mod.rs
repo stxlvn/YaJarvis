@@ -528,18 +528,18 @@ fn kept_port(data_dir: &std::path::Path) -> Option<u16> {
     raw.trim().parse().ok().filter(|port| FALLBACK_PORTS.contains(port))
 }
 
-/// Запоминает запасной порт, только если 8080 правда занят прошивкой: при обновлении его на секунды
-/// может держать прежнее ядро. Если 8080 так никто и не занял, в следующий раз панель вернётся на него.
-async fn settle_port(data_dir: std::path::PathBuf, host: String, port: u16, waits: [std::time::Duration; 2]) {
+/// Панель впервые ушла на запасной порт. Если 8080 вскоре свободен, его держало прежнее ядро
+/// при обновлении, а не прошивка: порт забываем, и в следующий раз панель вернётся на 8080.
+async fn settle_port(data_dir: std::path::PathBuf, host: String, waits: [std::time::Duration; 2]) {
     for wait in waits {
         tokio::time::sleep(wait).await;
         if let Err(err) = tokio::net::TcpListener::bind(format!("{host}:8080")).await
             && err.kind() == std::io::ErrorKind::AddrInUse
         {
-            return remember_port(&data_dir, port, true);
+            return;
         }
     }
-    remember_port(&data_dir, port, false);
+    remember_port(&data_dir, 8080, false);
 }
 
 /// Записывает запасной порт или забывает его.
@@ -1016,13 +1016,15 @@ async fn audio_bridge_set_output(State(app): State<App>, Json(v): Json<Value>) -
 
 pub async fn serve(app: App, addr: &str, explicit: bool) -> std::io::Result<()> {
     let kept = if explicit { None } else { kept_port(&app.data_dir) };
-    let (listener, port, fallback) = bind_listener(addr, explicit, app.data_dir.join("no-alice").exists(), kept).await?;
-    if fallback {
-        let host = normalize_bind(addr).rsplit_once(':').map_or("0.0.0.0".into(), |(host, _)| host.to_string());
-        let waits = [60, 240].map(std::time::Duration::from_secs);
-        tokio::spawn(settle_port(app.data_dir.clone(), host, port, waits));
-    } else if !explicit {
-        remember_port(&app.data_dir, port, false);
+    let no_alice = app.data_dir.join("no-alice").exists();
+    let (listener, port, fallback) = bind_listener(addr, explicit, no_alice, kept).await?;
+    if !explicit {
+        remember_port(&app.data_dir, port, fallback);
+        let reserved = system_needs_8080(crate::hardware::station_model().id, no_alice, std::path::Path::new("/"));
+        if fallback && kept.is_none() && !reserved {
+            let host = normalize_bind(addr).rsplit_once(':').map_or("0.0.0.0".into(), |(host, _)| host.to_string());
+            tokio::spawn(settle_port(app.data_dir.clone(), host, [60, 240].map(std::time::Duration::from_secs)));
+        }
     }
     remote_access::restore(&app.data_dir).await;
     crate::multiroom::restore(&app).await;
@@ -1100,13 +1102,14 @@ mod tests {
         remember_port(&root, 8080, false);
         assert_eq!(kept_port(&root), None, "панель на 8080 забывает запасной порт");
 
-        // Порт запоминаем, только пока 8080 держит кто-то ещё.
+        // Порт остаётся, если 8080 держит кто-то ещё, и забывается, если заняли его лишь на время.
         let short = [std::time::Duration::from_millis(1); 2];
         if let Ok(firmware) = tokio::net::TcpListener::bind("127.0.0.1:8080").await {
-            settle_port(root.clone(), "127.0.0.1".into(), 8081, short).await;
+            remember_port(&root, 8081, true);
+            settle_port(root.clone(), "127.0.0.1".into(), short).await;
             assert_eq!(kept_port(&root), Some(8081));
             drop(firmware);
-            settle_port(root.clone(), "127.0.0.1".into(), 8081, short).await;
+            settle_port(root.clone(), "127.0.0.1".into(), short).await;
             assert_eq!(kept_port(&root), None);
         }
         std::fs::remove_dir_all(root).unwrap();

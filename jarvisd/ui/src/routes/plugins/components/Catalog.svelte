@@ -35,7 +35,9 @@
     }[sort];
     return list.sort((a, b) => by(a, b) || a.name.localeCompare(b.name, "ru"));
   });
-  // Функции — второй фильтр: работают и по всему каталогу, и внутри категории. Пока выбрана, список не прячем.
+  // Функции — второй фильтр: работают и по всему каталогу, и внутри категории. Пока выбрана, список не прячем;
+  // от поиска зависят только счётчики, иначе строка фильтров прыгала бы при вводе.
+  let hasTypes = $derived(type !== "" || availableTypes(catalog?.plugins, { source, category }).length > 1);
   let shownTypes = $derived(availableTypes((catalog?.plugins || []).filter((plugin) => matchesPlugin(plugin, query)), { source, category, type }));
   let installedCount = $derived((catalog?.plugins || []).filter((plugin) => plugin.x.inst).length);
   let loading = $derived(!catalog || (!catalog.officialReady && !catalog.officialError));
@@ -97,7 +99,7 @@
     <select class="cat-cat" aria-label="Категория" bind:value={category} onchange={() => { type = keepType(catalog?.plugins, { source, category, type }); }}>
       {#each categories as [id, name] (id)}<option value={id}>{name}</option>{/each}
     </select>
-    {#if shownTypes.length > 1 || type}
+    {#if hasTypes}
       <select class="cat-type" aria-label="Что добавляет плагин" bind:value={type}>
         <option value="">Все функции</option>
         {#each shownTypes as [id, name, count] (id)}<option value={id}>{name} · {count}</option>{/each}

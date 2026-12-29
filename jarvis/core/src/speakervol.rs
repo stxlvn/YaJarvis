@@ -530,7 +530,8 @@ pub fn update_live_volume(level_0_10: f64) {
         let pct = ((clamped * 2.0).round() * 5.0) as i64;
         let prev = LAST_LIVE_PCT.lock().unwrap().replace(pct);
         if prev.is_some_and(|old| old != pct) && !VOL.lock().unwrap().busy {
-            let service = SERVICE_VOLUME.lock().unwrap()
+            // Одна служебная запись — одно сообщение Алисы: дальше громкость меняет уже человек.
+            let service = SERVICE_VOLUME.lock().unwrap().take()
                 .is_some_and(|(own, at)| own == pct && at.elapsed() < Duration::from_secs(10));
             if service {
                 crate::multiroom::house::on_local_volume_changed(pct);

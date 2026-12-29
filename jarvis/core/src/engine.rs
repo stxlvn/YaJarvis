@@ -6996,6 +6996,20 @@ impl Engine {
         (self.say_hook())(text.to_string());
     }
 
+    /// Алису попросили включить музыку: если за отведённое время тихо, говорим об этом.
+    /// Молчим, если за это время начался другой разговор, сказали «стоп» или музыка заиграла сама.
+    pub async fn watch_alice_start(self: Arc<Self>) {
+        let epoch = self.speech_epoch.load(Ordering::SeqCst);
+        let t0 = Instant::now();
+        if self.music.wait_alice_start(crate::music::ALICE_START_WAIT).await {
+            log::info!("музыка: Алиса заиграла через {:.1} с", t0.elapsed().as_secs_f64());
+            return;
+        }
+        log::info!("музыка: просьба ушла Алисе, за {} с она не заиграла (silent=false)", crate::music::ALICE_START_WAIT.as_secs());
+        if self.talking() || self.music.playing() || self.speech_epoch.load(Ordering::SeqCst) != epoch { return; }
+        let _ = tokio::task::spawn_blocking(move || self.say_text(crate::music::ALICE_NOT_PLAYING)).await;
+    }
+
     pub async fn offer_next(self: Arc<Self>, id: String) {
         if self.talking() || self.music.playing() { return; }
         let epoch = self.speech_epoch.load(Ordering::SeqCst);

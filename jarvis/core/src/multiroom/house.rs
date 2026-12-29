@@ -1663,17 +1663,7 @@ async fn start_by_request(app: &App, aloud: bool) -> ResultMsg<String> {
     if !aloud {
         return Ok(ASKED_ALICE.into());
     }
-    let engine = app.engine.clone();
-    tokio::spawn(async move {
-        let t0 = Instant::now();
-        if engine.music.wait_alice_start(crate::music::ALICE_START_WAIT).await {
-            log::info!("музыка: Алиса заиграла через {:.1} с", t0.elapsed().as_secs_f64());
-            return;
-        }
-        log::info!("музыка: просьба ушла Алисе, за {} с она не заиграла (silent=false)",
-            crate::music::ALICE_START_WAIT.as_secs());
-        let _ = tokio::task::spawn_blocking(move || engine.say_text(crate::music::ALICE_NOT_PLAYING)).await;
-    });
+    tokio::spawn(app.engine.clone().watch_alice_start());
     Ok(String::new())
 }
 
