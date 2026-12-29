@@ -745,64 +745,6 @@ fn reset_switch_does_not_override_privacy_on_boot() {
     assert!(!boot_muted("lite", Some(false), true));
 }
 
-/// Рядом с Алисой кнопку микрофона на Мини 2 не видно: событий ввода у неё нет, а выключает и включает
-/// микрофон сама Алиса. Зато видно звук: выключили — пропал, включили — вернулся.
-#[cfg(any(target_os = "linux", test))]
-#[derive(Default)]
-pub struct SoundBack {
-    heard: bool,
-    cut: bool,
-    quiet: u32,
-    live: u32,
-}
-
-#[cfg(any(target_os = "linux", test))]
-impl SoundBack {
-    /// Столько проверок подряд, а их восемь в секунду, — уже не заминка.
-    const SURE: u32 = 8;
-    /// После запуска звук может мелькнуть, пока Алиса не вспомнит, что микрофон выключен.
-    const START: u32 = 240;
-    /// Алиса давно запустилась, а звука всё нет: микрофон выключен.
-    const BOOTED: u32 = 500;
-
-    /// Микрофон снова включили.
-    pub fn observe(&mut self, live: bool) -> bool {
-        if !live {
-            self.live = 0;
-            self.quiet += 1;
-            self.cut |= self.quiet >= if self.heard { Self::SURE } else { Self::BOOTED };
-            return false;
-        }
-        self.quiet = 0;
-        self.live += 1;
-        if self.live < (if self.cut { Self::SURE } else { Self::START }) {
-            return false;
-        }
-        let back = self.cut || !self.heard;
-        self.heard = true;
-        self.cut = false;
-        back
-    }
-}
-
-#[test]
-fn sound_that_comes_back_means_the_microphone_is_on() {
-    let run = |s: &mut SoundBack, live: bool, checks: u32| (0..checks).filter(|_| s.observe(live)).count();
-    let mut s = SoundBack::default();
-    assert_eq!(run(&mut s, false, 200), 0, "колонку включили с выключенным микрофоном");
-    assert_eq!(run(&mut s, true, 20), 0, "звук мелькнул при запуске");
-    assert_eq!(run(&mut s, false, 500), 0);
-    assert_eq!(run(&mut s, true, 10), 1, "включили кнопкой");
-    let mut started = SoundBack::default();
-    assert_eq!(run(&mut started, false, 100) + run(&mut started, true, 200), 0);
-    assert_eq!(run(&mut started, true, 1000), 1, "отметка осталась с прошлого раза, а звук идёт");
-    assert_eq!(run(&mut s, false, 4), 0);
-    assert_eq!(run(&mut s, true, 100), 0, "заминка, а не кнопка");
-    assert_eq!(run(&mut s, false, 40), 0);
-    assert_eq!(run(&mut s, true, 7), 0);
-    assert_eq!(run(&mut s, true, 100), 1, "выключили и включили");
-}
-
 /// Some Mini boards cut ADC data electrically with no evdev transition.
 /// Require a real loss of *all* raw channels, not a low volume or the VQE
 /// output. A saved mute must never clear just because the board restarted.

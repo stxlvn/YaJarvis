@@ -50,8 +50,6 @@ pub struct Mic {
     external_until: AtomicU64,
     bt_changed: AtomicU64,
     last_signal: AtomicU64,
-    /// Последний живой кадр со встроенных микрофонов, даже когда Джарвису слушать нельзя.
-    live: AtomicU64,
     /// Общее усиление (дБ) для всех подписчиков: слово, ИИ, записи для обучения.
     pub gain_db: Box<dyn Fn() -> i64 + Send + Sync>,
 }
@@ -69,7 +67,6 @@ impl Mic {
             external_until: AtomicU64::new(0),
             bt_changed: AtomicU64::new(0),
             last_signal: AtomicU64::new(0),
-            live: AtomicU64::new(0),
             gain_db,
         })
     }
@@ -94,12 +91,6 @@ impl Mic {
 
     pub(crate) fn bluetooth_changed(&self) {
         self.bt_changed.store(now_ms(), Ordering::Release);
-    }
-
-    /// Из встроенных микрофонов идёт звук. Сам звук выключенного микрофона никуда не попадает.
-    pub fn live(&self) -> bool {
-        let last = self.live.load(Ordering::Relaxed);
-        last != 0 && now_ms().saturating_sub(last) < 300
     }
 
     // Учитываем даже изменение на один отсчёт. Это проверка доставки
@@ -209,11 +200,8 @@ impl Mic {
         if self.is_external_override() {
             return;
         }
-        if pcm.windows(2).any(|s| s[0] != s[1]) {
-            self.live.store(now_ms(), Ordering::Relaxed);
-            if !self.is_muted() {
-                self.last_signal.store(now_ms(), Ordering::Relaxed);
-            }
+        if !self.is_muted() && pcm.windows(2).any(|s| s[0] != s[1]) {
+            self.last_signal.store(now_ms(), Ordering::Relaxed);
         }
         self.publish_inner(pcm);
     }
