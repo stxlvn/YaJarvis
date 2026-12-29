@@ -3754,7 +3754,7 @@ impl Engine {
 
     /// Шаг громкости колонки голосом: через Алису, если она есть, иначе напрямую, со щелчком.
     fn apply_volume_step(&self, delta: i64) {
-        if self.music.phone.playing()
+        if (self.music.phone.playing() || crate::bluetooth::media::headphones())
             && let Some(step) = self.rt.block_on(self.music.phone.volume_step(delta)) {
             step.flash(&self.leds);
             return;

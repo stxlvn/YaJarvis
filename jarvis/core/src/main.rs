@@ -965,7 +965,7 @@ async fn run(f: Flags, store: settings::Store) {
         Arc::new(move |text| {
             let (music, host) = (music.clone(), host.clone());
             Box::pin(async move {
-                if music.phone.playing()
+                if (music.phone.playing() || bluetooth::media::headphones())
                     && let Some(speakervol::VolumeAction::Step(d)) = speakervol::parse_volume_command(&text)
                 {
                     if !speakervol::claim_step(d) { return Some(String::new()); }
