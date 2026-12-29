@@ -1960,7 +1960,7 @@ impl Engine {
     /// Событие нейросетевого детектора речи: «<speech_started>» / «<speech_finished>».
     /// Сомнительное имя проверяет модель. Кому хватало ложных срабатываний, тот снизил чувствительность: ему не мешаем.
     fn checks_doubtful_name(&self) -> bool {
-        self.listener.is_default_phrase() && self.store.with(|s| s.wake_sensitivity >= 5 && s.active_profile().engine == "gemini")
+        fastcmd::norm_text(&self.listener.phrase()) == fastcmd::norm_text(crate::wake_profiles::DEFAULT_PHRASE) && self.store.with(|s| s.wake_sensitivity >= 5 && s.active_profile().engine == "gemini")
     }
 
     fn on_human_vad(&self, event: &str) {
@@ -2129,7 +2129,8 @@ impl Engine {
         let training = crate::training_io::AudioBatch::channel(&self.rt, self.host.clone());
         std::thread::Builder::new()
             .name("engine".into())
-            .stack_size(512 * 1024)
+            // Отладочной сборке нужно больше: на Linux тесты падали с переполнением стека.
+            .stack_size(if cfg!(debug_assertions) { 2 * 1024 * 1024 } else { 512 * 1024 })
             .spawn(move || {
                 let (_, rx) = e.mic.subscribe(256);
                 let mut batch = crate::training_io::AudioBatch::default();
