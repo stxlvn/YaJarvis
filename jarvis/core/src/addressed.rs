@@ -46,6 +46,12 @@ pub fn phrase_before(preroll: &[i16]) -> Option<usize> {
     (spoken >= SPEECH_FRAMES).then(|| ((end + 3) * FRAME).min(preroll.len()))
 }
 
+/// Перед именем была тишина: так зовут, а в чужом разговоре оно слышится посреди речи.
+/// Сомнительное имя засчитывают на 0,6 с позже самого слова, этот хвост не смотрим.
+pub fn after_silence(heard: &[i16]) -> bool {
+    phrase_before(&heard[..heard.len().saturating_sub(MIC_RATE as usize * 3 / 5)]).is_none()
+}
+
 /// О ком фраза с именем.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Said {

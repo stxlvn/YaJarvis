@@ -611,7 +611,12 @@ impl Doubt {
 
     /// Стоит ли спросить модель. До ответа считаем, что зря: следующая проверка через 30 с, дальше реже.
     pub fn ask(&mut self, now: Instant, best: [f32; 3]) -> bool {
-        if self.until.is_some_and(|until| now < until) || !best.iter().zip(Self::ENOUGH).any(|(prob, enough)| *prob >= enough) {
+        best.iter().zip(Self::ENOUGH).any(|(prob, enough)| *prob >= enough) && self.ask_anyway(now)
+    }
+
+    /// То же, когда имя похоже по другим признакам: его сказали шёпотом, после тишины и в тихой комнате.
+    pub fn ask_anyway(&mut self, now: Instant) -> bool {
+        if self.until.is_some_and(|until| now < until) {
             return false;
         }
         self.until = Some(now + Duration::from_secs((30 << self.strikes.min(5)).min(600)));
