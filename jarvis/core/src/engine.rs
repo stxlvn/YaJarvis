@@ -3827,7 +3827,7 @@ impl Engine {
         target: Option<crate::plugins::wake_access::Target>,
         opening: Option<PluginOpening>,
     ) -> Result<(), &'static str> {
-        let doubtful = self.doubt.lock().unwrap().take();
+        let doubtful = self.doubt.lock().unwrap().take(Instant::now());
         // Разговор плагина идёт с тем ассистентом, которого он открыл: голос его не меняет.
         let allow_voice_switch = opening.is_none() && {
             let active_id = self.store.with(|s| s.active.clone());
@@ -3929,7 +3929,8 @@ impl Engine {
             self.rt.spawn_blocking(alice::stop_conversation);
         }
         if by_word {
-            self.start_phrase_spot(phrase_audio(&clip), epoch, &wake_phrase, unsure);
+            // Пока модель не решила, звали ли нас, колонка сама без имени ничего не выполняет.
+            self.start_phrase_spot(phrase_audio(&clip), epoch, &wake_phrase, unsure || doubtful);
         }
         let raw_clip = if by_word { self.raw_mic.recent(clip.len()) } else { vec![] };
         // как у Алисы: услышал слово — сразу кольцо и разговор; проверка имени расшифровкой — по галочке
@@ -4004,12 +4005,12 @@ impl Engine {
                 } else if let Some(target) = target {
                     e.plugin_wake_turn(target, &clip, epoch);
                     None
-                } else if opening.is_none() && e.timers.is_ringing() && e.local_command_turn(&wake_phrase, epoch, wake_at, &preroll, false, unsure) {
+                } else if opening.is_none() && e.timers.is_ringing() && e.local_command_turn(&wake_phrase, epoch, wake_at, &preroll, false, unsure || doubtful) {
                     // Звонит будильник: «стоп»/«отложи» решает колонка, разговор не нужен.
                     None
                 } else {
                     // Распознаватель команд слушает параллельно: разговор и отклик не ждут его.
-                    if by_word { e.spawn_local_turn(wake_phrase.clone(), epoch, wake_at, preroll.clone(), unsure); }
+                    if by_word { e.spawn_local_turn(wake_phrase.clone(), epoch, wake_at, preroll.clone(), unsure || doubtful); }
                     let ask = |profile: &str, cue_played: bool, preroll: Vec<i16>, wake_id: Option<crate::training_io::WakeEvent>| e.converse(
                         source_label.clone(),
                         by_word,

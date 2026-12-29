@@ -966,7 +966,8 @@ pub struct Settings {
     #[serde(default)]
     pub echo_raw_mic: bool,
     /// Рядом с Алисой искать имя в тех же трёх каналах, что и она.
-    #[serde(default)]
+    /// В сборке форка включено: так имя слышно лучше, и так было до 0.11.9.
+    #[serde(default = "default_true")]
     pub alice_wake_channels: bool,
     pub smart_volume: bool,
     /// Умная громкость колонки как у Алисы: при активации подстроить громкость под шум в комнате.
@@ -1196,7 +1197,7 @@ impl Default for Settings {
             wake_sensitivity_reply: 0,
             mic_boost_db: MIC_BOOST_DB.0,
             echo_raw_mic: false,
-            alice_wake_channels: false,
+            alice_wake_channels: true,
             mic_gain_db: 0,
             smart_volume: true,
             smart_speaker_volume: false,

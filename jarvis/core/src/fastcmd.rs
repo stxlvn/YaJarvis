@@ -663,10 +663,16 @@ pub fn local_command(text: &str, phrase: &str) -> String {
     if cmd == "джарвис" { String::new() } else { cmd }
 }
 
-/// Перед готовой командой стоит слово, которое `local_command` выбросил: так встроенная модель пишет имя.
+/// Перед готовой командой стоит «Джарвис», каким его пишет встроенная модель: «вис», «з», «жар бес».
+/// Другое слово («мама, выключи свет») именем не считается.
 pub fn misheard_name(text: &str, phrase: &str) -> bool {
+    if norm_text(phrase) != norm_text(crate::wake_profiles::DEFAULT_PHRASE) {
+        return false;
+    }
     let cmd = strip_lead(&norm_text(&command_for_phrase(text, phrase)));
-    cmd != "джарвис" && local_command(text, phrase) != cmd
+    let ready = local_command(text, phrase);
+    let shard = |w: &str| name_like(w) || matches!(w, "вис" | "вес" | "виз" | "бис" | "бес" | "без" | "алис" | "з");
+    !ready.is_empty() && cmd.strip_suffix(&ready).is_some_and(|name| !name.trim().is_empty() && name.split_whitespace().all(shard))
 }
 
 pub fn command_after_lost_name(text: &str) -> Option<String> {
@@ -780,7 +786,7 @@ mod tests {
             let text = format!("{name} включи свет");
             assert!(misheard_name(&text, "Джарвис") || heard_name(&text, "Джарвис"), "{name}");
         }
-        for text in ["включи свет", "не включи свет", "какая сегодня погода", "в эфире новости", "джарвис", ""] {
+        for text in ["мама включи свет", "сейчас выключи лампу", "папа без включи свет", "включи свет", "не включи свет", "какая сегодня погода", "в эфире новости", "джарвис", ""] {
             assert!(!misheard_name(text, "Джарвис"), "{text}");
         }
         for (text, wake, want) in [

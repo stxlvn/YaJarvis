@@ -602,7 +602,7 @@ pub struct Doubt {
     until: Option<Instant>,
     /// Сколько проверок подряд оказались зря.
     strikes: u32,
-    asked: bool,
+    asked: Option<Instant>,
 }
 
 impl Doubt {
@@ -616,13 +616,13 @@ impl Doubt {
         }
         self.until = Some(now + Duration::from_secs((30 << self.strikes.min(5)).min(600)));
         self.strikes += 1;
-        self.asked = true;
+        self.asked = Some(now);
         true
     }
 
-    /// Начинающийся разговор — проверка?
-    pub fn take(&mut self) -> bool {
-        std::mem::take(&mut self.asked)
+    /// Начинающийся разговор — проверка? Не начался сразу (звонок, будильник) — вопрос снят.
+    pub fn take(&mut self, now: Instant) -> bool {
+        self.asked.take().is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(1))
     }
 
     /// Звали действительно нас.
@@ -723,9 +723,10 @@ mod tests {
         let mut d = Doubt::default();
         assert!(!d.ask(at(0), [0.3, 0.44, 0.79]), "ни один канал не дотянул");
         assert!(d.ask(at(0), [0.5, 0.1, 0.0]));
-        assert!(d.take() && !d.take(), "проверка — только этот разговор");
+        assert!(d.take(at(0)) && !d.take(at(0)), "проверка — только этот разговор");
         assert!(!d.ask(at(20), [0.6; 3]));
         assert!(d.ask(at(31), [0.1, 0.1, 0.85]));
+        assert!(!d.take(at(40)), "тот разговор так и не начался");
         assert!(!d.ask(at(80), [0.6; 3]), "две зря подряд: пауза минута");
         assert!(d.ask(at(92), [0.6; 3]));
         d.confirmed();
