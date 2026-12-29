@@ -401,6 +401,13 @@ pub fn set_volume_percent(pct: i64) -> Result<i64, String> {
     Ok(applied)
 }
 
+/// То же для «умной громкости»: громкость меняет колонка, а не человек, плагины о ней не узнают.
+pub(crate) fn set_volume_percent_quiet(pct: i64) -> Result<i64, String> {
+    let applied = apply_volume_percent(pct)?;
+    service_volume_changed(applied);
+    Ok(applied)
+}
+
 fn normalize_volume_percent(pct: i64) -> i64 {
     (pct.clamp(0, 100) as f64 / 5.0).round() as i64 * 5
 }
@@ -523,7 +530,13 @@ pub fn update_live_volume(level_0_10: f64) {
         let pct = ((clamped * 2.0).round() * 5.0) as i64;
         let prev = LAST_LIVE_PCT.lock().unwrap().replace(pct);
         if prev.is_some_and(|old| old != pct) && !VOL.lock().unwrap().busy {
-            volume_changed(pct);
+            let service = SERVICE_VOLUME.lock().unwrap()
+                .is_some_and(|(own, at)| own == pct && at.elapsed() < Duration::from_secs(10));
+            if service {
+                crate::multiroom::house::on_local_volume_changed(pct);
+            } else {
+                volume_changed(pct);
+            }
         }
     }
 }
@@ -585,12 +598,21 @@ impl VolumeEvents {
     }
 }
 
-/// Громкость поменяли: синхронизация дома и событие плагинам. Подъём будильника и приглушение
-/// под разговор — не решение человека, о них плагины не узнают.
+/// Громкость, которую колонка поставила сама. Алиса сообщит о ней чуть позже, и это тоже не человек.
+static SERVICE_VOLUME: Mutex<Option<(i64, Instant)>> = Mutex::new(None);
+
+/// Служебная запись: объявление со своей громкостью, возврат после него, «умная громкость».
+fn service_volume_changed(pct: i64) {
+    *SERVICE_VOLUME.lock().unwrap() = Some((pct, Instant::now()));
+    crate::multiroom::house::on_local_volume_changed(pct);
+}
+
+/// Громкость поменял человек: синхронизация дома и событие плагинам. Приглушение под разговор
+/// сюда не приходит, а подъём будильника пропускаем.
 fn volume_changed(pct: i64) {
     crate::multiroom::house::on_local_volume_changed(pct);
     let Some(emit) = VOLUME_EVENT.get() else { return };
-    if is_alarm_vol_active() || is_ducked() {
+    if is_alarm_vol_active() {
         return;
     }
     let step = VOLUME_EVENTS.lock().unwrap().change(pct.clamp(0, 100), Instant::now());
@@ -599,8 +621,14 @@ fn volume_changed(pct: i64) {
         VolumeStep::Wait(after) => {
             std::thread::spawn(move || {
                 std::thread::sleep(after);
-                let pct = VOLUME_EVENTS.lock().unwrap().flush(Instant::now());
-                if let Some(pct) = pct.filter(|_| !is_alarm_vol_active() && !is_ducked()) {
+                let pct = {
+                    let mut events = VOLUME_EVENTS.lock().unwrap();
+                    if is_alarm_vol_active() {
+                        events.pending = None;
+                    }
+                    events.flush(Instant::now())
+                };
+                if let Some(pct) = pct {
                     emit(pct);
                 }
             });
@@ -1707,26 +1735,25 @@ pub fn parse_volume_command(text: &str) -> Option<VolumeAction> {
 /// и без ответа голосом. Шаг засчитываем по свежей строке журнала или по сдвигу Master.
 pub fn set_alice_volume(lvl: i64) -> Result<(), String> {
     note_user_volume_change();
-    set_volume_internal(lvl, false, true)
+    set_volume_internal(lvl, false)?;
+    volume_changed(lvl.clamp(0, 10) * 10);
+    Ok(())
 }
 
 /// Служебная запись громкости (анонс HA, возврат после него): ночной режим не отменяет.
 pub(crate) fn set_alice_volume_quiet(lvl: i64) -> Result<(), String> {
-    set_volume_internal(lvl, false, true)
+    set_volume_internal(lvl, false)?;
+    service_volume_changed(lvl.clamp(0, 10) * 10);
+    Ok(())
 }
 
-fn set_volume_internal(lvl: i64, refuse_alarm: bool, sync: bool) -> Result<(), String> {
+fn set_volume_internal(lvl: i64, refuse_alarm: bool) -> Result<(), String> {
     let clamped = lvl.clamp(0, 10);
     let _write = VOLUME_WRITE.lock().unwrap();
     if refuse_alarm && is_alarm_vol_active() {
         return Err("громкость сейчас у будильника".into());
     }
-    apply_volume_level(clamped)?;
-    drop(_write);
-    if sync {
-        volume_changed(clamped * 10);
-    }
-    Ok(())
+    apply_volume_level(clamped)
 }
 
 fn mini1_direct_active() -> bool {
@@ -2097,7 +2124,7 @@ pub fn night_cap(store: &Store) {
         cap,
         is_alarm_vol_active(),
         || speaker_volume(),
-        |lvl| set_volume_internal(lvl, true, false),
+        |lvl| set_volume_internal(lvl, true),
     );
 }
 

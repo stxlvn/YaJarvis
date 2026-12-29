@@ -33,11 +33,11 @@ export function livePage(installed, draft) {
     asked = JSON.stringify([before, installed().values]);
   }
 
-  /** Следующее обновление по таймеру, если плагин его просил. На скрытой вкладке не спрашиваем. */
+  /** Следующее обновление по таймеру, если плагин его просил. На скрытой вкладке и у выключенного плагина не спрашиваем. */
   function arm() {
     clearTimeout(tick);
     const every = Number(view?.refresh_s);
-    if (every > 0) tick = setTimeout(() => (document.hidden || timer || busy ? arm() : load("", true)), every * 1000);
+    if (every > 0) tick = setTimeout(() => (document.hidden || timer || busy || !live() ? arm() : load("", true)), every * 1000);
   }
 
   async function load(changed, quiet = false) {

@@ -36,7 +36,7 @@ jobs:
           done
           gcc -O2 -Wall -Wextra -Werror -o /tmp/jarvis-bio station/jarvis_bio.c -ldl -lm
           sh station/tests/bio_models.sh
-          sh station/tests/boot-log.sh
+          sh station/tests/boot-log.sh && sh station/tests/adopt-vqe.sh
       - name: Mini 1 sound helper frees the device after a killed process
         run: sh station/tests/mini1-pcm.sh
       - run: rustup update stable

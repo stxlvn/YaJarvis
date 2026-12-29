@@ -219,6 +219,7 @@ fn lamp_state(app: &App) -> Value {
         "lamp": app.engine.leds.lamp().map(|l| l.id()),
         "light_sensor": app.engine.leds.has_light_sensor(),
         "backlight_available": app.engine.leds.has_backlight(),
+        "backlight": app.engine.leds.backlight_on(),
         "alice_owns_clock": crate::alice::alice_owns_clock(),
         "ambient": app.engine.leds.ambient_reading().map(|(lux, percent)| serde_json::json!({"lux":lux, "percent":percent})),
     })

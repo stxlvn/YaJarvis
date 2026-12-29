@@ -29,7 +29,9 @@ boot_note() {
     printf '%s uptime=%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S')" "$(cut -d' ' -f1 /proc/uptime 2>/dev/null)" "$*" \
         2>/dev/null >>"$BOOT_LOG" || return 0
     [ "$(wc -c <"$BOOT_LOG")" -gt 8192 ] || return 0
-    tail -c 6144 "$BOOT_LOG" | sed 1d >"$BOOT_LOG.tmp" && mv -f "$BOOT_LOG.tmp" "$BOOT_LOG"
+    tail -c 6144 "$BOOT_LOG" | sed 1d >"$BOOT_LOG.tmp" 2>/dev/null
+    # Хранилище заполнено: лучше длинный журнал, чем пустой.
+    if [ -s "$BOOT_LOG.tmp" ]; then mv -f "$BOOT_LOG.tmp" "$BOOT_LOG"; else rm -f "$BOOT_LOG.tmp"; fi
 }
 running() { [ -f "$1" ] && kill -0 "$(cat "$1")" 2>/dev/null; }
 
@@ -46,9 +48,8 @@ no_alice_on() {
 start_vqe() {
     [ -x "$D/jarvis-vqe" ] || return 1
     running "$VQE_PID" && return 0
-    rm -f "$VQE_PID"
-    # Живой jarvis-vqe без pid-файла второй раз не запустится: его сокет не удаляем (#308).
-    pidof jarvis-vqe >/dev/null 2>&1 || rm -f "$CTL_SOCK" "$RUN/mic.sock.seen"
+    adopt_vqe && return 0
+    rm -f "$VQE_PID" "$CTL_SOCK" "$RUN/mic.sock.seen"
     LD_LIBRARY_PATH="/system/vendor/quasar/libs:/system/vendor/quasar/lib:/system/vendor/lib:/usr/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" \
     start-stop-daemon -S -b -m -p "$VQE_PID" -x "$D/jarvis-vqe" -- \
         --mic-sock "$RUN/mic.sock" --raw-sock "$RAW_SOCK" --ctl-sock "$CTL_SOCK" --log "$LOG" "$@" \
@@ -62,6 +63,19 @@ vqe_owned() {
     [ "$vqe_exe" = "$vqe_path" ] || [ "$vqe_exe" = "$vqe_path (deleted)" ]
 }
 
+# jarvis-vqe жив, а pid-файла нет: записываем его pid. Иначе запустилась бы вторая копия, а живую
+# было бы не остановить, и её сокет пропал бы (#308).
+adopt_vqe() {
+    vqe_path=$(readlink -f "$D/jarvis-vqe") || return 1
+    for vqe_pid in $(pidof jarvis-vqe 2>/dev/null); do
+        if vqe_owned "$vqe_pid"; then
+            echo "$vqe_pid" >"$VQE_PID"
+            return 0
+        fi
+    done
+    return 1
+}
+
 vqe_allowed() {
     [ -f "$NO_ALICE" ] && [ -x "$D/jarvis-vqe" ] && [ ! -f "$D/disabled" ] &&
         [ ! -f "$D/no-mic" ] && ! pidof maind >/dev/null 2>&1
@@ -71,6 +85,7 @@ ensure_vqe() {
     vqe_allowed || return 0
     vqe_path=$(readlink -f "$D/jarvis-vqe") || return 1
     vqe_pid=$(cat "$VQE_PID" 2>/dev/null)
+    vqe_owned "$vqe_pid" || adopt_vqe
     if vqe_owned "$vqe_pid"; then
         case "$1" in
             refresh) [ "$vqe_exe" != "$vqe_path" ] || return 0 ;;

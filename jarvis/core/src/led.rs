@@ -987,6 +987,9 @@ fn clear_sysfs_boot_leds(sys: &Path) -> usize {
     done
 }
 
+/// Штатный триггер задней подсветки Станции 3.
+const AMBILIGHT_TRIGGER: &str = "ledfb-ambilight";
+
 fn midi_fb_trigger_fix(name: &str, trigger_raw: &str) -> Option<&'static str> {
     let lower = name.to_lowercase();
     if !lower.starts_with("cucumber:") && !lower.starts_with("pickle:") {
@@ -1237,6 +1240,9 @@ impl St {
                     if !t.is_empty() && t != "none" {
                         c.trig = t.into();
                         let _ = std::fs::write(&tp, "none");
+                    } else if b.split_whitespace().any(|t| t == AMBILIGHT_TRIGGER) {
+                        // Триггер забрал прошлый запуск: помним, что вернуть при выключении.
+                        c.trig = AMBILIGHT_TRIGGER.into();
                     }
                 }
             } else {
@@ -3540,6 +3546,11 @@ impl Leds {
         st.set_backlight(on)
     }
 
+    /// Включена ли задняя подсветка: её переключает и кнопка.
+    pub fn backlight_on(&self) -> bool {
+        self.inner.st.lock().unwrap().backlight
+    }
+
     /// Есть ли у колонки задняя подсветка (каналы ambilight Станции 3).
     pub fn has_backlight(&self) -> bool {
         self.inner.st.lock().unwrap().chans.iter().any(|c| is_ambilight(&c.path))
@@ -5216,6 +5227,12 @@ mod tests {
             assert_eq!((read(node, "brightness"), read(node, "trigger")), ("0".to_string(), trig.to_string()));
         }
         assert_eq!(ring(), before);
+        // Прошлый запуск вышел со включённой подсветкой и оставил триггер снятым: выключение его вернёт.
+        for (node, _) in nodes.iter().filter(|(n, _)| is_ambilight(n)) {
+            std::fs::write(node.join("trigger"), "[none] timer ledfb-ambilight").unwrap();
+        }
+        assert!(st.set_backlight(true) && !st.set_backlight(false));
+        assert_eq!(read(&dir.join("orion:red:ambilight0a"), "trigger"), "ledfb-ambilight");
         // Без задних каналов включать нечего.
         st.chans.retain(|c| !is_ambilight(&c.path));
         assert!(!st.set_backlight(true));

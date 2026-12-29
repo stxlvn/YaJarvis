@@ -213,6 +213,10 @@ const NOTES_PER_PLUGIN: usize = 5;
 const NOTES_LIMIT: usize = 40;
 const NOTE_CALLS_PER_HOUR: usize = 20;
 const NOTE_KEY_BYTES: usize = 160;
+/// Сколько записей плагинов рассказать за один вопрос: около минуты речи, остальные ждут следующего.
+/// Свои напоминания колонка рассказывает все.
+const READ_AT_ONCE: usize = 5;
+const READ_CHARS: usize = 700;
 
 fn expires(m: &Missed) -> i64 {
     m.until.unwrap_or(m.at + MISSED_FOR_S)
@@ -288,9 +292,12 @@ impl Timers {
         for item in &mut items {
             item.volume = item.effective_volume();
         }
-        let missed = std::fs::read(path.with_file_name(missed_file(&path))).ok()
-            .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+        let read = |name: String| -> Vec<Missed> {
+            std::fs::read(path.with_file_name(name)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        };
+        let mut missed = read(missed_file(&path));
+        missed.extend(read(notes_file(&path)));
+        missed.sort_by_key(|m| m.at);
         Arc::new(Self {
             stopwatch: Default::default(),
             missed: Mutex::new(missed),
@@ -389,12 +396,20 @@ impl Timers {
         asks_missed(text) || (asks_news(text) && self.missed.lock().unwrap().iter().any(|m| now < expires(m)))
     }
 
+    /// Уведомления плагинов лежат отдельно: прежняя версия после отката прочитала бы их
+    /// как объявления самой колонки.
     fn save_missed(&self, list: &[Missed]) {
-        let path = self.path.with_file_name(missed_file(&self.path));
-        let result = serde_json::to_vec(list).map_err(std::io::Error::other)
-            .and_then(|bytes| crate::settings::write_atomic(&path, &bytes, 0o600));
-        if let Err(e) = result {
-            log::warn!("пропущенное: не сохранил: {e}");
+        let (notes, own): (Vec<&Missed>, Vec<&Missed>) = list.iter().partition(|m| m.source.is_some());
+        for (name, part) in [(missed_file(&self.path), own), (notes_file(&self.path), notes)] {
+            let path = self.path.with_file_name(name);
+            if part.is_empty() && !path.exists() {
+                continue;
+            }
+            let result = serde_json::to_vec(&part).map_err(std::io::Error::other)
+                .and_then(|bytes| crate::settings::write_atomic(&path, &bytes, 0o600));
+            if let Err(e) = result {
+                log::warn!("пропущенное: не сохранил: {e}");
+            }
         }
     }
 
@@ -406,18 +421,29 @@ impl Timers {
             return None;
         }
         let now_s = now.timestamp().as_second();
-        let list = {
+        let (list, left) = {
             let mut list = self.missed.lock().unwrap();
             if news && !list.iter().any(|m| now_s < expires(m)) {
                 return None;
             }
-            let taken = std::mem::take(&mut *list);
-            if !taken.is_empty() {
+            let before = list.len();
+            list.retain(|m| now_s < expires(m));
+            let (mut notes, mut chars) = (0, 0);
+            let (taken, rest): (Vec<_>, Vec<_>) = list.drain(..).partition(|m| {
+                if m.source.is_none() {
+                    return true;
+                }
+                notes += 1;
+                chars += m.text.chars().count();
+                notes == 1 || (notes <= READ_AT_ONCE && chars <= READ_CHARS)
+            });
+            *list = rest;
+            if before != list.len() {
                 self.save_missed(&list);
             }
-            taken
+            (taken, list.len())
         };
-        let lines = list.iter().filter(|m| now_s < expires(m)).map(|m| {
+        let lines = list.iter().map(|m| {
             let when = jiff::Timestamp::from_second(m.at).ok().map(|t| t.to_zoned(now.time_zone().clone()));
             let when = when.map_or_else(String::new, |t| {
                 let day = match (now.date() - t.date()).get_days() {
@@ -436,11 +462,12 @@ impl Timers {
             };
             format!("{when}{kind}: {}.", m.text.trim_end_matches(['.', '!', ' ']))
         }).collect::<Vec<_>>();
-        Some(match (lines.is_empty(), news) {
-            (true, _) => "Вы ничего не пропустили.".into(),
-            (false, true) => format!("Вот что нового. {}", lines.join(" ")),
-            (false, false) => format!("Вот что вы пропустили. {}", lines.join(" ")),
-        })
+        if lines.is_empty() {
+            return Some("Вы ничего не пропустили.".into());
+        }
+        let start = if news { "Вот что нового." } else { "Вот что вы пропустили." };
+        let more = if left > 0 { format!(" Осталось ещё {left}: спросите ещё раз.") } else { String::new() };
+        Some(format!("{start} {}{more}", lines.join(" ")))
     }
 
     /// Откуда узнавать, включены ли повторы. Не задано — выключены.
@@ -1655,6 +1682,11 @@ fn missed_file(schedule: &Path) -> String {
     format!("{stem}-missed.json")
 }
 
+fn notes_file(schedule: &Path) -> String {
+    let stem = schedule.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    format!("{stem}-notes.json")
+}
+
 const MONTHS_OF: [&str; 12] = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
     "сентября", "октября", "ноября", "декабря"];
 
@@ -2719,7 +2751,22 @@ mod tests {
         assert_eq!(t.add_note("books", "Аудиокниги", "ещё", None, None, now + 3600), Ok(true));
         let reply = t.missed_reply("что я пропустил", &z).unwrap();
         assert_eq!(reply.matches("плагин «Аудиокниги»").count(), NOTES_PER_PLUGIN, "{reply}");
+        // Длинный список читаем частями, а прежняя версия уведомлений плагинов не увидит.
+        for i in 0..4 {
+            t.add_note("a", "А", &format!("{i}{}", "я".repeat(290)), None, None, now).unwrap();
+            t.add_note("b", "Б", &format!("коротко {i}"), None, None, now).unwrap();
+        }
+        assert!(!p.with_file_name(missed_file(&p)).exists()
+            || std::fs::read_to_string(p.with_file_name(missed_file(&p))).unwrap() == "[]");
+        let mut parts = 0;
+        while let Some(reply) = t.missed_reply("что нового", &z) {
+            parts += 1;
+            assert_eq!(reply.contains("спросите ещё раз"), t.answers("что нового", now), "{reply}");
+            assert!(parts < 9);
+        }
+        assert!(parts > 1);
         let _ = std::fs::remove_file(p.with_file_name(missed_file(&p)));
+        let _ = std::fs::remove_file(p.with_file_name(notes_file(&p)));
         let _ = std::fs::remove_file(p);
     }
 

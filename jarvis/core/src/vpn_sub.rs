@@ -418,12 +418,13 @@ fn stub_refusal(text: &str, sent_hwid: bool) -> String {
         format!("Провайдер прислал заглушку вместо серверов: «{text}»")
     };
     let lower = text.to_lowercase();
-    let account = [
-        "истек", "истёк", "законч", "отключ", "заблок", "лимит", "трафик", "оплат", "продл",
-        "expired", "disabled", "limit", "traffic",
-    ]
-    .iter()
-    .any(|word| lower.contains(word));
+    let has = |words: &[&str]| words.iter().any(|word| lower.contains(word));
+    // «Превышен лимит устройств» — это как раз про HWID, а не про оплату.
+    let account = !has(&["устройств", "device", "hwid"])
+        && has(&[
+            "истек", "истёк", "законч", "отключ", "заблок", "лимит", "трафик", "оплат", "продл",
+            "expired", "disabled", "limit", "traffic",
+        ]);
     if account {
         format!("{said}. Проверьте подписку в личном кабинете провайдера.")
     } else if sent_hwid {
@@ -465,7 +466,8 @@ async fn fetch_as_clients(
         };
         first.get_or_insert(err);
     }
-    if let Some(text) = stub {
+    // Другому приложению могли ответить точнее, например что серверов vless в подписке нет.
+    if let Some(text) = stub && first.as_ref().is_none_or(|e| rejected_client(e)) {
         return Err((false, stub_refusal(text.trim(), headers.is_some())));
     }
     Err((false, refusal(&first.unwrap_or_default(), headers.is_some())))
@@ -1583,6 +1585,10 @@ vless://22222222-2222-2222-2222-222222222222@fi.example.org:8443?type=ws&securit
                 if h.contains_key("x-hwid") { REAL.to_string() } else { STUB.to_string() }
             }))
             .route("/sub/stub", get(|| async { STUB.to_string() }))
+            .route("/sub/other", get(|h: HeaderMap| async move {
+                let ua = h.get("user-agent").and_then(|v| v.to_str().ok()).unwrap_or("");
+                if ua.starts_with("v2rayNG/") { "trojan://p@vpn1.example.org:443#A".to_string() } else { STUB.to_string() }
+            }))
             .route("/sub/expired", get(|| async {
                 "vless://00000000-0000-0000-0000-000000000000@0.0.0.0:1#%D0%9F%D0%BE%D0%B4%D0%BF%D0%B8%D1%81%D0%BA%D0%B0%20%D0%B8%D1%81%D1%82%D0%B5%D0%BA%D0%BB%D0%B0".to_string()
             }));
@@ -1605,6 +1611,13 @@ vless://22222222-2222-2222-2222-222222222222@fi.example.org:8443?type=ws&securit
         // Текст провайдера о сроке: HWID тут ни при чём.
         let err = fetch_subscription(&url("expired"), &proxy, None).await.unwrap_err();
         assert!(err.contains("«Подписка истекла»") && !err.contains("HWID"), "{err}");
+        // Одному приложению — заглушка, другому — точная причина: показываем её, а не совет про HWID.
+        let err = fetch_subscription(&url("other"), &proxy, None).await.unwrap_err();
+        assert!(err.contains("другие протоколы") && !err.contains("заглушк"), "{err}");
+        // Лимит устройств — это про HWID, а не про оплату.
+        assert!(stub_refusal("Превышен лимит устройств", true).contains("список устройств"));
+        assert!(stub_refusal("Device limit reached", false).contains("HWID"));
+        assert!(!stub_refusal("Лимит трафика исчерпан", false).contains("HWID"));
         srv.abort();
         let _ = std::fs::remove_dir_all(dir);
     }

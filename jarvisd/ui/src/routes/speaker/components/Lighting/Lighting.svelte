@@ -110,13 +110,15 @@
           lampsKnown = true;
           lightSensor = !!state?.light_sensor;
           hasBacklight = !!state?.backlight_available;
+          // Подсветку переключает и кнопка на колонке.
+          if (version === lampVersion && !saving) backlight = !!state?.backlight;
           ambient = state?.ambient;
         } catch {
           lightSensor ??= false;
           ambient = null;
         }
       }
-      if (!signal.aborted && (!lampsKnown || lightSensor || ownLamps.length)) timer = setTimeout(refresh, autoBrightness ? 1000 : 3000);
+      if (!signal.aborted && (!lampsKnown || lightSensor || hasBacklight || ownLamps.length)) timer = setTimeout(refresh, autoBrightness ? 1000 : 3000);
     }
     if (available) void refresh();
     return () => { clearTimeout(timer); controller.abort(); };

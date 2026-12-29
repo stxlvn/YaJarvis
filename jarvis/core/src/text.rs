@@ -80,7 +80,7 @@ impl Engine {
             if crate::bluetooth::asks_status(command) {
                 return Ok(crate::bluetooth::status_reply().await);
             }
-            if let Some(answer)=crate::multiroom::house::command_with_transcript(command, text).await{return Ok(answer)}
+            if let Some(answer)=crate::multiroom::house::typed_command(command, text).await{return Ok(answer)}
             if let Some(answer) = crate::delayed::handle(command, &s.now()) {
                 return Ok(answer);
             }

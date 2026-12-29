@@ -38,6 +38,6 @@ test("соседние поля с одним row идут одной строк
   const keys = (list) => settingRows(list).map((r) => r.fields.map((f) => f.key));
   assert.deepEqual(keys(fields), [["persona", "account", "linked"], ["note"], ["a"], ["b"]]);
   assert.deepEqual(keys(mergeFields(fields, { account: { hidden: true } })), [["persona", "linked"], ["note"], ["a"], ["b"]]);
-  assert.deepEqual(settingRows(fields).map((r) => r.key), ["persona", "note", "a", "b"]);
+  assert.deepEqual(settingRows(fields).map((r) => r.key), ["row:link", "note", "row:x", "row:y"]);
   assert.deepEqual(settingRows([]), []);
 });

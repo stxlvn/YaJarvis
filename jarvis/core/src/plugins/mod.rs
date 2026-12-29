@@ -2511,6 +2511,7 @@ impl Host {
         }
         if !on && was {
             self.stop(id).await;
+            let _ = (self.hooks.notify)(id, "", Note::Forget);
         }
         Ok(())
     }

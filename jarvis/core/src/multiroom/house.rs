@@ -1650,26 +1650,31 @@ pub(crate) async fn start_from_panel(app: &App) -> ResultMsg<()> {
 
 const MUSIC_ON: &str = "Музыка включена.";
 
-/// «Включи музыку» голосом. Алиса слышит просьбу вслух, как свою команду, а
-/// «Музыка включена» говорим, только когда она правда заиграла.
-async fn start_by_voice(app: &App) -> ResultMsg<String> {
-    let music = &app.engine.music;
-    if !music.start_default_as(&app.plugins, true).await? {
+/// Пометка в журнале и ответ в переписке, когда просьба ушла Алисе.
+pub const ASKED_ALICE: &str = "Попросил Алису включить музыку.";
+
+/// «Включи музыку». Если музыку включает Алиса, на просьбу голосом ответ пустой: Алиса слышит её как
+/// свою команду и отвечает сама. Разговор на это время не держим, а если музыка так и не заиграла,
+/// говорим об этом отдельно (#159).
+async fn start_by_request(app: &App, aloud: bool) -> ResultMsg<String> {
+    if !app.engine.music.start_default_as(&app.plugins, aloud).await? {
         return Ok(MUSIC_ON.into());
     }
-    let t0 = Instant::now();
-    let started = music.wait_alice_start(crate::music::ALICE_START_WAIT).await;
-    if started {
-        log::info!("музыка: Алиса заиграла через {:.1} с", t0.elapsed().as_secs_f64());
-    } else {
+    if !aloud {
+        return Ok(ASKED_ALICE.into());
+    }
+    let engine = app.engine.clone();
+    tokio::spawn(async move {
+        let t0 = Instant::now();
+        if engine.music.wait_alice_start(crate::music::ALICE_START_WAIT).await {
+            log::info!("музыка: Алиса заиграла через {:.1} с", t0.elapsed().as_secs_f64());
+            return;
+        }
         log::info!("музыка: просьба ушла Алисе, за {} с она не заиграла (silent=false)",
             crate::music::ALICE_START_WAIT.as_secs());
-    }
-    Ok(alice_start_reply(started).into())
-}
-
-fn alice_start_reply(started: bool) -> &'static str {
-    if started { MUSIC_ON } else { crate::music::ALICE_NOT_PLAYING }
+        let _ = tokio::task::spawn_blocking(move || engine.say_text(crate::music::ALICE_NOT_PLAYING)).await;
+    });
+    Ok(String::new())
 }
 
 async fn play_at(app: &App, p: &Peer, together: bool, query: &str) -> ResultMsg<String> {
@@ -3052,7 +3057,17 @@ pub async fn command(text: &str) -> Option<String> {
     command_with_transcript(text, text).await
 }
 
+/// Просьба голосом. Пустой ответ — говорить нечего: просьбу выполняет и отвечает на неё Алиса.
 pub async fn command_with_transcript(text: &str, raw: &str) -> Option<String> {
+    run_command(text, raw, true).await
+}
+
+/// Та же просьба из переписки: вслух на колонке ничего не звучит.
+pub async fn typed_command(text: &str, raw: &str) -> Option<String> {
+    run_command(text, raw, false).await
+}
+
+async fn run_command(text: &str, raw: &str, aloud: bool) -> Option<String> {
     if let Some(cmd)=voice::local(&voice::clean(text)) {
         return Some(voice::apply(&app()?,cmd).await.unwrap_or_else(|e|e));
     }
@@ -3063,7 +3078,7 @@ pub async fn command_with_transcript(text: &str, raw: &str) -> Option<String> {
             return Some(BUSY.into());
         }
         let result = if source.is_empty() {
-            start_by_voice(&app).await
+            start_by_request(&app, aloud).await
         } else {
             let query = match source {
                 "youtube" => "Популярные музыкальные хиты",
@@ -3310,13 +3325,6 @@ mod tests {
             "добавь музыку в очередь", "не включай музыку", "включи музыку и расскажи сказку"] {
             assert_eq!(plain_music(cmd), None);
         }
-    }
-
-    #[test]
-    fn alice_start_reply_is_honest() {
-        // #159: просьба ушла Алисе, но музыки нет — так и говорим.
-        assert_eq!(alice_start_reply(true), "Музыка включена.");
-        assert_eq!(alice_start_reply(false), "Попросил Алису, но музыка пока не играет.");
     }
 
     #[test]

@@ -292,7 +292,7 @@
     <div class="plg-cells">
       {#each cells as field (field.key)}
         {@const id = "pl-setting-" + field.key}
-        <div class="plg-cell" class:check={field.type === "bool"}>
+        <div class="plg-cell" class:plg-bool={field.type === "bool"}>
           {#if field.type === "bool"}
             <label class="plg-check"><input {id} type="checkbox" data-k={field.key} data-type={field.type} bind:checked={draft[field.key]}>{field.label || field.key}{neededFor(field, draft) ? " *" : ""}</label>
           {:else}
@@ -368,7 +368,7 @@
       <div class="sec-b">
         {#if live.error}<p class="note bad" role="status">{live.error}</p>{/if}
         {#each settingRows(topFields) as item (item.key)}
-          {#if item.fields.length > 1}
+          {#if item.row}
             {@render rowField(item.fields)}
           {:else}
             {@const field = item.fields[0]}
@@ -383,7 +383,7 @@
             <summary>{group.name} ({group.fields.length})</summary>
             <div class="sec-b plg-spoiler-body">
               {#each settingRows(group.fields) as item (item.key)}
-                {#if item.fields.length > 1}{@render rowField(item.fields)}{:else}{@render inlineField(item.fields[0])}{/if}
+                {#if item.row}{@render rowField(item.fields)}{:else}{@render inlineField(item.fields[0])}{/if}
               {/each}
             </div>
           </details>
@@ -429,14 +429,14 @@
   {#if visible.length}
     <div class="cn-body plg-form">
       {#each settingRows(topFields) as item (item.key)}
-        {#if item.fields.length > 1}{@render rowField(item.fields)}{:else}{@render dialogField(item.fields[0])}{/if}
+        {#if item.row}{@render rowField(item.fields)}{:else}{@render dialogField(item.fields[0])}{/if}
       {/each}
       {#each sectionGroups as group (group.name)}
         <details>
           <summary>{group.name} ({group.fields.length})</summary>
           <div class="inner">
             {#each settingRows(group.fields) as item (item.key)}
-              {#if item.fields.length > 1}{@render rowField(item.fields)}{:else}{@render dialogField(item.fields[0])}{/if}
+              {#if item.row}{@render rowField(item.fields)}{:else}{@render dialogField(item.fields[0])}{/if}
             {/each}
           </div>
         </details>
@@ -519,7 +519,7 @@
     flex: 1 1 140px;
     min-width: 0;
   }
-  .plg-cell.check {
+  .plg-cell.plg-bool {
     flex: 0 1 auto;
   }
   .plg-cell > label {

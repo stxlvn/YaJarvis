@@ -36,7 +36,7 @@
     return list.sort((a, b) => by(a, b) || a.name.localeCompare(b.name, "ru"));
   });
   // Функции — второй фильтр: работают и по всему каталогу, и внутри категории. Пока выбрана, список не прячем.
-  let shownTypes = $derived(availableTypes(catalog?.plugins, { source, category, type }));
+  let shownTypes = $derived(availableTypes((catalog?.plugins || []).filter((plugin) => matchesPlugin(plugin, query)), { source, category, type }));
   let installedCount = $derived((catalog?.plugins || []).filter((plugin) => plugin.x.inst).length);
   let loading = $derived(!catalog || (!catalog.officialReady && !catalog.officialError));
 
@@ -154,8 +154,8 @@
 </section>
 
 <style>
-  .cat-bar {display:grid;gap:10px;margin:0 0 22px}
-  .cat-tools {display:grid;grid-template-columns:minmax(0,1fr);grid-auto-flow:column;grid-auto-columns:auto;gap:8px}
+  .cat-bar {display:grid;gap:10px;margin:0 0 22px;container-type:inline-size}
+  .cat-tools {display:grid;grid-template-columns:minmax(160px,1fr);grid-auto-flow:column;grid-auto-columns:auto;gap:8px}
   .cat-tools select {padding:0 32px 0 12px;text-align:left;text-align-last:left;width:auto;max-width:220px;height:var(--pref-h,34px);min-height:var(--pref-h,34px);border-radius:var(--pref-r,8px);font-size:13.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .cat-sources {margin:0;width:fit-content;max-width:100%;flex-wrap:wrap;border-radius:var(--pref-r,8px)}
   .cat-sources button {height:calc(var(--pref-h,34px) - 6px);min-height:0;padding:0 12px;border-radius:calc(var(--pref-r,8px) - 2px);font-size:13px}
@@ -176,11 +176,11 @@
   .cat-install:hover:not(:disabled) {border-color:var(--acc);color:var(--acc-ink)}
   @media (min-width:861px) {
     :global(#view.pinned-page) .cat-bar {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin-bottom:24px}
-    :global(#view.pinned-page) .cat-tools {flex:1 1 400px;max-width:860px}
+    :global(#view.pinned-page) .cat-tools {flex:1 1 min(740px,100%);max-width:860px}
     :global(#view.pinned-page) .cat-row {padding:15px 0}
   }
   /* Узко для четырёх полей в ряд: поиск и сортировка сверху, категория и функция под ними — две ровные строки. */
-  @media (max-width:860px) {
+  @container (max-width:740px) {
     .cat-tools {grid-template-columns:repeat(2,minmax(0,1fr));grid-auto-flow:row}
     .cat-search {grid-area:1/1}
     .cat-sort {grid-area:1/2}

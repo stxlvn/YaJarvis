@@ -251,10 +251,10 @@ fn default_query(provider: &str) -> &'static str {
     }
 }
 
-/// Сколько ждать музыку Алисы после просьбы голосом. Она сначала отвечает, потом
-/// включает, а на медленных моделях с запасом.
-pub(crate) const ALICE_START_WAIT: Duration = Duration::from_secs(8);
-pub(crate) const ALICE_NOT_PLAYING: &str = "Попросил Алису, но музыка пока не играет.";
+/// Сколько ждать музыку Алисы после просьбы голосом: она сначала отвечает, потом включает.
+pub(crate) const ALICE_START_WAIT: Duration = Duration::from_secs(12);
+/// О том, что музыка играет, мы знаем только из журналов Алисы, поэтому не утверждаем, что её нет.
+pub(crate) const ALICE_NOT_PLAYING: &str = "Попросил Алису, но музыки пока не слышно.";
 
 /// true, как только playing() сработал; false, если за window так и не сработал.
 pub(crate) async fn wait_until(window: Duration, playing: impl Fn() -> bool) -> bool {

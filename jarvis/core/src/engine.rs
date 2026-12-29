@@ -3343,7 +3343,8 @@ impl Engine {
             return true;
         }
         let (local,now,button_only)=self.store.with(|s|(s.native_timers||s.standalone_no_alice,s.now(),s.alarm_button_only));
-        if !alarm && let Some(reply)=self.timers.missed_reply(&cmd,&now) {
+        // «Что нового» здесь не берём: эту фразу мог занять плагин, его спросят дальше.
+        if !alarm && crate::timers::asks_missed(&cmd) && let Some(reply)=self.timers.missed_reply(&cmd,&now) {
             self.journal.note("пропущенное", &text, &reply);
             self.speak_local(&reply);
             return true;
@@ -6629,6 +6630,8 @@ impl Engine {
         if crate::multiroom::house::matches(&cmd) {
             quiet();
             if let Some(answer)=self.rt.block_on(crate::multiroom::house::command_with_transcript(&cmd, text)){
+                // Пустой ответ: просьба ушла Алисе, она ответит сама.
+                if answer.is_empty() { note("колонки", crate::multiroom::house::ASKED_ALICE); return HandleResult::Done; }
                 note("колонки",&answer);
                 if answer.ends_with('?') { return HandleResult::Clarify(answer); }
                 return HandleResult::DoneSay(answer);
