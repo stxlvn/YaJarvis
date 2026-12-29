@@ -18,3 +18,14 @@ export function mergeFields(declared, live) {
     return [next];
   });
 }
+
+/** Соседние видимые поля с одним `row` — одна строка. Скрытые уже убраны, их место занимает следующее поле. */
+export function settingRows(fields) {
+  const out = [];
+  for (const field of fields) {
+    const last = out.at(-1);
+    if (field.row && last?.row === field.row) last.fields.push(field);
+    else out.push({ key: field.key, row: field.row || "", fields: [field] });
+  }
+  return out;
+}

@@ -10,6 +10,7 @@
   import RichHint from "#components/RichHint.svelte";
   import { onDestroy, untrack } from "svelte";
   import { livePage, optionList } from "#state/pluginPage.svelte.js";
+  import { settingRows } from "#helpers/pluginOptions.js";
   import {
     installConnectionPlugin, openRelatedService, removeConnectionPlugin, saveConnectionPlugin,
     setConnectionPluginEnabled, updateConnectionPlugin,
@@ -285,6 +286,26 @@
   {#if field.hint}<small class={["rich", extra, field.tone && "tone-" + field.tone]}><RichHint text={field.hint} /></small>{/if}
 {/snippet}
 
+{#snippet rowField(cells)}
+  <!-- Несколько простых полей в одну строку (row). На узком экране переносятся. -->
+  <div class="f plg-row">
+    <div class="plg-cells">
+      {#each cells as field (field.key)}
+        {@const id = "pl-setting-" + field.key}
+        <div class="plg-cell" class:check={field.type === "bool"}>
+          {#if field.type === "bool"}
+            <label class="plg-check"><input {id} type="checkbox" data-k={field.key} data-type={field.type} bind:checked={draft[field.key]}>{field.label || field.key}{neededFor(field, draft) ? " *" : ""}</label>
+          {:else}
+            <label for={id}>{field.label || field.key}{neededFor(field, draft) ? " *" : ""}</label>
+            {@render fieldControl(field, id)}
+          {/if}
+        </div>
+      {/each}
+    </div>
+    {#each cells as field (field.key)}{@render hint(field, "muted")}{/each}
+  </div>
+{/snippet}
+
 {#snippet inlineField(field)}
   {@const id = "pl-setting-" + field.key}
   <div class="f" class:wide={field.type === "textarea" || isCollection(field.type)}>
@@ -346,18 +367,23 @@
       <div class="sec-h"><h2>Настройки</h2></div>
       <div class="sec-b">
         {#if live.error}<p class="note bad" role="status">{live.error}</p>{/if}
-        {#each topFields as field (field.key)}
-          {@render inlineField(field)}
-          {#if installed?.id === "youtube" && installed.enabled && field.key === "uncensored_enabled" && draft[field.key]}
-            <YouTubeReplacements />
+        {#each settingRows(topFields) as item (item.key)}
+          {#if item.fields.length > 1}
+            {@render rowField(item.fields)}
+          {:else}
+            {@const field = item.fields[0]}
+            {@render inlineField(field)}
+            {#if installed?.id === "youtube" && installed.enabled && field.key === "uncensored_enabled" && draft[field.key]}
+              <YouTubeReplacements />
+            {/if}
           {/if}
         {/each}
         {#each sectionGroups as group (group.name)}
           <details class="plg-spoiler">
             <summary>{group.name} ({group.fields.length})</summary>
             <div class="sec-b plg-spoiler-body">
-              {#each group.fields as field (field.key)}
-                {@render inlineField(field)}
+              {#each settingRows(group.fields) as item (item.key)}
+                {#if item.fields.length > 1}{@render rowField(item.fields)}{:else}{@render inlineField(item.fields[0])}{/if}
               {/each}
             </div>
           </details>
@@ -402,15 +428,15 @@
   <p class="cn-about">{training !== undefined ? "Меняет фразу активации или дообучает «Джарвис» по вашим записям." : plugin.description || ""}</p>
   {#if visible.length}
     <div class="cn-body plg-form">
-      {#each topFields as field (field.key)}
-        {@render dialogField(field)}
+      {#each settingRows(topFields) as item (item.key)}
+        {#if item.fields.length > 1}{@render rowField(item.fields)}{:else}{@render dialogField(item.fields[0])}{/if}
       {/each}
       {#each sectionGroups as group (group.name)}
         <details>
           <summary>{group.name} ({group.fields.length})</summary>
           <div class="inner">
-            {#each group.fields as field (field.key)}
-              {@render dialogField(field)}
+            {#each settingRows(group.fields) as item (item.key)}
+              {#if item.fields.length > 1}{@render rowField(item.fields)}{:else}{@render dialogField(item.fields[0])}{/if}
             {/each}
           </div>
         </details>
@@ -479,5 +505,40 @@
     border-top: var(--pref-line, 1px solid var(--line));
     max-width: none;
     padding: 0;
+  }
+  /* Поля строки делят ширину, галочка занимает сколько нужно. Не влезли — переносятся. */
+  .plg-cells {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 10px 12px;
+  }
+  .plg-cell {
+    display: grid;
+    gap: 6px;
+    flex: 1 1 140px;
+    min-width: 0;
+  }
+  .plg-cell.check {
+    flex: 0 1 auto;
+  }
+  .plg-cell > label {
+    color: var(--fg2);
+    font-size: 13px;
+  }
+  .plg-cell > .plg-check {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 36px;
+    color: var(--fg);
+    font-size: 14px;
+    cursor: pointer;
+  }
+  .plg-check input {
+    width: 18px;
+    height: 18px;
+    margin: 0;
+    accent-color: var(--acc-ink);
   }
 </style>
