@@ -182,18 +182,54 @@ struct State {
     retries: std::collections::HashMap<String, u8>,
 }
 
-/// Напоминание или объявление, которое колонка промолчала («не беспокоить», ночь).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// Напоминание или объявление, которое колонка промолчала («не беспокоить», ночь),
+/// или уведомление плагина (`jarvis.notify`), которое ждёт вопроса «что нового».
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Missed {
     pub at: i64,
     pub reminder: bool,
     pub text: String,
+    /// id плагина; у записей самого ядра пусто.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_name: Option<String>,
+    /// Ключ плагина: запись с тем же ключом заменяет старую.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// Хранить до этого времени; без срока — двое суток.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub until: Option<i64>,
 }
 
 /// Сколько пропущенного хранить и как долго.
 const MISSED_LIMIT: usize = 20;
 const MISSED_FOR_S: i64 = 48 * 3600;
 const MISSED_TEXT_CHARS: usize = 300;
+/// Уведомления плагинов: по умолчанию неделя, от часа до 30 дней; у плагина до пяти записей, всего до сорока.
+const NOTE_TTL_S: i64 = 7 * 86400;
+const NOTE_TTL_RANGE: (i64, i64) = (3600, 30 * 86400);
+const NOTES_PER_PLUGIN: usize = 5;
+const NOTES_LIMIT: usize = 40;
+const NOTE_CALLS_PER_HOUR: usize = 20;
+const NOTE_KEY_BYTES: usize = 160;
+
+fn expires(m: &Missed) -> i64 {
+    m.until.unwrap_or(m.at + MISSED_FOR_S)
+}
+
+/// Своих записей ядра не больше MISSED_LIMIT, всего не больше NOTES_LIMIT.
+/// Лишнее уходит с самых старых, записи ядра — последними.
+fn trim_missed(list: &mut Vec<Missed>) {
+    while list.iter().filter(|m| m.source.is_none()).count() > MISSED_LIMIT {
+        let at = list.iter().position(|m| m.source.is_none()).unwrap_or(0);
+        list.remove(at);
+    }
+    while list.len() > NOTES_LIMIT {
+        let at = list.iter().position(|m| m.source.is_some()).unwrap_or(0);
+        list.remove(at);
+    }
+}
 
 pub type OnReminder = Box<dyn Fn(Item) + Send + Sync>;
 
@@ -202,6 +238,8 @@ pub struct Timers {
     path: PathBuf,
     st: Mutex<State>,
     missed: Mutex<Vec<Missed>>,
+    /// Когда плагины оставляли уведомления за последний час: не дать завалить список.
+    note_calls: Mutex<std::collections::HashMap<String, Vec<i64>>>,
     on_reminder: OnceLock<OnReminder>,
     /// Включены ли повторы невыключенного будильника (настройка `alarm_repeat`).
     repeat_alarms: OnceLock<Box<dyn Fn() -> bool + Send + Sync>>,
@@ -256,6 +294,7 @@ impl Timers {
         Arc::new(Self {
             stopwatch: Default::default(),
             missed: Mutex::new(missed),
+            note_calls: Default::default(),
             path,
             st: Mutex::new(State { items, ringing: None, preview: None, clock_requested: None, retries: Default::default() }),
             on_reminder: OnceLock::new(),
@@ -270,11 +309,84 @@ impl Timers {
             return;
         }
         let mut list = self.missed.lock().unwrap();
-        list.retain(|m| now - m.at < MISSED_FOR_S && !(m.reminder == reminder && m.text == text));
-        list.push(Missed { at: now, reminder, text });
-        let extra = list.len().saturating_sub(MISSED_LIMIT);
-        list.drain(..extra);
+        list.retain(|m| now < expires(m) && !(m.source.is_none() && m.reminder == reminder && m.text == text));
+        list.push(Missed { at: now, reminder, text, ..Default::default() });
+        trim_missed(&mut list);
         self.save_missed(&list);
+    }
+
+    /// Уведомление плагина: колонка молчит и ждёт вопроса «что нового» до срока.
+    /// `Ok(true)` — запись новая, `Ok(false)` — такая уже была. Ошибка — короткая причина для плагина.
+    pub fn add_note(&self, plugin: &str, name: &str, text: &str, key: Option<&str>, ttl_s: Option<i64>, now: i64)
+        -> Result<bool, &'static str> {
+        let text = text.trim();
+        if text.is_empty() {
+            return Err("empty");
+        }
+        if text.chars().count() > MISSED_TEXT_CHARS {
+            return Err("too_long");
+        }
+        if key.is_some_and(|k| k.trim().is_empty() || k.len() > NOTE_KEY_BYTES) {
+            return Err("invalid_id");
+        }
+        {
+            let mut calls = self.note_calls.lock().unwrap();
+            let calls = calls.entry(plugin.to_string()).or_default();
+            calls.retain(|t| now - t < 3600);
+            if calls.len() >= NOTE_CALLS_PER_HOUR {
+                return Err("rate_limited");
+            }
+            calls.push(now);
+        }
+        let ttl = ttl_s.unwrap_or(NOTE_TTL_S).clamp(NOTE_TTL_RANGE.0, NOTE_TTL_RANGE.1);
+        let name: String = name.trim().chars().take(60).collect();
+        let mine = |m: &Missed| m.source.as_deref() == Some(plugin);
+        let mut list = self.missed.lock().unwrap();
+        let fresh = !list.iter().any(|m| mine(m) && m.text == text && now < expires(m));
+        list.retain(|m| now < expires(m) && !(mine(m) && (m.text == text || (key.is_some() && m.key.as_deref() == key))));
+        if list.iter().filter(|&m| mine(m)).count() >= NOTES_PER_PLUGIN
+            && let Some(at) = list.iter().position(|m| mine(m))
+        {
+            list.remove(at);
+        }
+        list.push(Missed {
+            at: now,
+            reminder: false,
+            text: text.to_string(),
+            source: Some(plugin.to_string()),
+            source_name: Some(if name.is_empty() { plugin.to_string() } else { name }),
+            key: key.map(str::to_string),
+            until: Some(now + ttl),
+        });
+        trim_missed(&mut list);
+        self.save_missed(&list);
+        Ok(fresh)
+    }
+
+    /// Убрать уведомление плагина по ключу. `false` — такого нет.
+    pub fn cancel_note(&self, plugin: &str, key: &str) -> bool {
+        self.drop_notes(|m| m.source.as_deref() == Some(plugin) && m.key.as_deref() == Some(key))
+    }
+
+    /// Плагин удалён: его уведомления больше не нужны.
+    pub fn drop_source(&self, plugin: &str) -> bool {
+        self.drop_notes(|m| m.source.as_deref() == Some(plugin))
+    }
+
+    fn drop_notes(&self, gone: impl Fn(&Missed) -> bool) -> bool {
+        let mut list = self.missed.lock().unwrap();
+        let before = list.len();
+        list.retain(|m| !gone(m));
+        let found = list.len() != before;
+        if found {
+            self.save_missed(&list);
+        }
+        found
+    }
+
+    /// Ответит ли `missed_reply` на эту фразу: «что нового» — только когда есть что сказать.
+    pub fn answers(&self, text: &str, now: i64) -> bool {
+        asks_missed(text) || (asks_news(text) && self.missed.lock().unwrap().iter().any(|m| now < expires(m)))
     }
 
     fn save_missed(&self, list: &[Missed]) {
@@ -286,34 +398,49 @@ impl Timers {
         }
     }
 
-    /// Ответ на «что я пропустил»; отданное забывается. `None` — спрашивают не об этом.
+    /// Ответ на «что я пропустил» и «что нового»; отданное забывается. `None` — спрашивают не об этом.
+    /// «Что нового» без записей — обычный вопрос ассистенту.
     pub fn missed_reply(&self, text: &str, now: &jiff::Zoned) -> Option<String> {
-        if !asks_missed(text) {
+        let news = !asks_missed(text) && asks_news(text);
+        if !news && !asks_missed(text) {
             return None;
         }
         let now_s = now.timestamp().as_second();
         let list = {
             let mut list = self.missed.lock().unwrap();
+            if news && !list.iter().any(|m| now_s < expires(m)) {
+                return None;
+            }
             let taken = std::mem::take(&mut *list);
             if !taken.is_empty() {
                 self.save_missed(&list);
             }
             taken
         };
-        let lines = list.iter().filter(|m| now_s - m.at < MISSED_FOR_S).map(|m| {
+        let lines = list.iter().filter(|m| now_s < expires(m)).map(|m| {
             let when = jiff::Timestamp::from_second(m.at).ok().map(|t| t.to_zoned(now.time_zone().clone()));
             let when = when.map_or_else(String::new, |t| {
                 let day = match (now.date() - t.date()).get_days() {
-                    0 => "",
-                    1 => "вчера ",
-                    _ => "позавчера ",
+                    0 => String::new(),
+                    1 => "вчера ".into(),
+                    2 => "позавчера ".into(),
+                    _ => format!("{} {} ", t.day(), MONTHS_OF[(t.month() as usize).clamp(1, 12) - 1]),
                 };
                 format!("{day}в {:02}:{:02} ", t.hour(), t.minute())
             });
-            let kind = if m.reminder { "напоминание" } else { "объявление" };
+            // Слово «плагин» добавляет ядро: плагин с именем «Напоминание» не выдаст себя за своё напоминание колонки.
+            let kind = match (&m.source, &m.source_name) {
+                (Some(id), name) => format!("плагин «{}»", name.as_deref().unwrap_or(id.as_str())),
+                (None, _) if m.reminder => "напоминание".into(),
+                (None, _) => "объявление".into(),
+            };
             format!("{when}{kind}: {}.", m.text.trim_end_matches(['.', '!', ' ']))
         }).collect::<Vec<_>>();
-        Some(if lines.is_empty() { "Вы ничего не пропустили.".into() } else { format!("Вот что вы пропустили. {}", lines.join(" ")) })
+        Some(match (lines.is_empty(), news) {
+            (true, _) => "Вы ничего не пропустили.".into(),
+            (false, true) => format!("Вот что нового. {}", lines.join(" ")),
+            (false, false) => format!("Вот что вы пропустили. {}", lines.join(" ")),
+        })
     }
 
     /// Откуда узнавать, включены ли повторы. Не задано — выключены.
@@ -1528,8 +1655,11 @@ fn missed_file(schedule: &Path) -> String {
     format!("{stem}-missed.json")
 }
 
-/// «Что я пропустил?» — только целая фраза, с обычными концовками.
-pub fn asks_missed(text: &str) -> bool {
+const MONTHS_OF: [&str; 12] = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа",
+    "сентября", "октября", "ноября", "декабря"];
+
+/// Фраза без обращения, «пожалуйста» и обычных концовок.
+fn bare_question(text: &str) -> String {
     let n = norm(text);
     let mut n = n.as_str();
     for prefix in ["джарвис ", "алиса ", "яндекс ", "а ", "ну ", "скажи ", "расскажи "] {
@@ -1538,7 +1668,18 @@ pub fn asks_missed(text: &str) -> bool {
     for suffix in [" пожалуйста", " пока спал", " пока спала", " пока меня не было", " за ночь"] {
         n = n.strip_suffix(suffix).unwrap_or(n);
     }
-    matches!(n, "что я пропустил" | "что я пропустила" | "что мы пропустили" | "что пропущено" | "что я тут пропустил"
+    n.to_string()
+}
+
+/// «Что нового?» — только целая фраза. Без «какие новости»: это вопрос о новостях в мире.
+pub fn asks_news(text: &str) -> bool {
+    matches!(bare_question(text).as_str(), "что нового" | "что новенького" | "есть что нибудь новое")
+}
+
+/// «Что я пропустил?» — только целая фраза, с обычными концовками.
+pub fn asks_missed(text: &str) -> bool {
+    let n = bare_question(text);
+    matches!(n.as_str(), "что я пропустил" | "что я пропустила" | "что мы пропустили" | "что пропущено" | "что я тут пропустил"
         | "пропущенные напоминания" | "пропущенные объявления" | "пропущенные сообщения" | "есть пропущенные" | "есть ли пропущенные")
 }
 
@@ -2526,6 +2667,58 @@ mod tests {
         let reply = t.missed_reply("пропущенные объявления", &z).unwrap();
         assert_eq!(reply.matches("объявление:").count(), MISSED_LIMIT);
         assert!(!reply.contains("номер 0."), "{reply}");
+        let _ = std::fs::remove_file(p.with_file_name(missed_file(&p)));
+        let _ = std::fs::remove_file(p);
+    }
+
+    #[test]
+    fn plugin_notes_wait_for_what_is_new() {
+        let p = std::env::temp_dir().join(format!("notes-{}.json", rand_hex(6)));
+        let t = Timers::open(&p);
+        let z = test_now();
+        let now = z.timestamp().as_second();
+        // Пусто: «что нового» уходит ассистенту, «что я пропустил» отвечает сама колонка.
+        assert!(!t.answers("Джарвис, что нового?", now));
+        assert_eq!(t.missed_reply("что нового", &z), None);
+        assert_eq!(t.missed_reply("какие новости", &z), None);
+        assert_eq!(t.missed_reply("что я пропустил", &z).unwrap(), "Вы ничего не пропустили.");
+        assert_eq!(t.add_note("books", "Аудиокниги", "  ", None, None, now), Err("empty"));
+        assert_eq!(t.add_note("books", "Аудиокниги", &"я".repeat(301), None, None, now), Err("too_long"));
+        assert_eq!(t.add_note("books", "Аудиокниги", "x", Some(""), None, now), Err("invalid_id"));
+        let week_ago = now - 6 * 86400;
+        assert_eq!(t.add_note("books", "Аудиокниги", "Вышла новая глава.", Some("ch"), None, week_ago), Ok(true));
+        assert_eq!(t.add_note("books", "Аудиокниги", "Вышла новая глава.", Some("ch"), None, week_ago), Ok(false));
+        assert_eq!(t.add_note("books", "Аудиокниги", "Вышла глава 7.", Some("ch"), None, week_ago), Ok(true), "тот же ключ заменяет");
+        assert_eq!(t.add_note("short", "", "Короткая", None, Some(60), now - 2 * 3600), Ok(true), "срок не меньше часа");
+        assert_eq!(t.add_note("gone", "Ушёл", "Удалят", None, None, now), Ok(true));
+        assert!(t.drop_source("gone") && !t.drop_source("gone"));
+        // Своя запись ядра не стирает недельную запись плагина.
+        t.add_missed(true, "Позвонить маме", now);
+        assert!(t.answers("что новенького", now));
+        // переживает перезапуск; старый файл без новых полей тоже читается
+        let t = Timers::open(&p);
+        let reply = t.missed_reply("Джарвис, что нового?", &z).unwrap();
+        assert!(reply.starts_with("Вот что нового."), "{reply}");
+        assert!(reply.contains("в 10:00 плагин «Аудиокниги»: Вышла глава 7."), "{reply}");
+        assert!(reply.contains("22 ноября"), "{reply}");
+        assert!(!reply.contains("новая глава") && !reply.contains("Короткая"), "{reply}");
+        assert!(reply.contains("напоминание: Позвонить маме."), "{reply}");
+        assert_eq!(t.missed_reply("что нового", &z), None, "рассказано один раз");
+        let old: Vec<Missed> = serde_json::from_str(r#"[{"at":1,"reminder":true,"text":"старое"}]"#).unwrap();
+        assert_eq!(old[0], Missed { at: 1, reminder: true, text: "старое".into(), ..Default::default() });
+        // Ключ отменяет, у плагина не больше пяти записей, а звать часто нельзя.
+        assert_eq!(t.add_note("books", "Аудиокниги", "Отменят", Some("x"), None, now), Ok(true));
+        assert!(t.cancel_note("books", "x") && !t.cancel_note("books", "x") && !t.cancel_note("other", "ch"));
+        for i in 0..7 {
+            t.add_note("books", "Аудиокниги", &format!("глава {i}"), None, None, now).unwrap();
+        }
+        for i in 0..12 {
+            t.add_note("books", "Аудиокниги", &format!("лишнее {i}"), None, None, now).unwrap();
+        }
+        assert_eq!(t.add_note("books", "Аудиокниги", "ещё", None, None, now), Err("rate_limited"));
+        assert_eq!(t.add_note("books", "Аудиокниги", "ещё", None, None, now + 3600), Ok(true));
+        let reply = t.missed_reply("что я пропустил", &z).unwrap();
+        assert_eq!(reply.matches("плагин «Аудиокниги»").count(), NOTES_PER_PLUGIN, "{reply}");
         let _ = std::fs::remove_file(p.with_file_name(missed_file(&p)));
         let _ = std::fs::remove_file(p);
     }

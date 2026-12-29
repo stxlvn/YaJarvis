@@ -6710,7 +6710,7 @@ impl Engine {
             return HandleResult::DoneSay(answer);
         }
         let s_snap = self.store.get();
-        if crate::timers::asks_missed(&cmd) && x.dialog().claim_local_schedule()
+        if self.timers.answers(&cmd, s_snap.now().timestamp().as_second()) && x.dialog().claim_local_schedule()
             && let Some(answer) = self.timers.missed_reply(&cmd, &s_snap.now()) {
             quiet();
             note("пропущенное", &answer);

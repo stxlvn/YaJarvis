@@ -39,7 +39,7 @@
     - есть `command` / `voice_command` -> нужен `"commands"` в `permissions`;
     - есть `on_event` -> нужен `"events"` в `permissions`;
     - есть `jarvis.fetch` -> нужен `"network"` в `permissions` и домены/CIDR в `network_allow` (важно: `*.example.com` НЕ включает корневой `example.com`, при необходимости укажи оба; CIDR работает только для IP-литералов и не резолвит DNS);
-    - есть `jarvis.store` -> нужен `"storage"`, `jarvis.timers` -> `"timers"`, `jarvis.say` -> `"say"`;
+    - есть `jarvis.store` -> нужен `"storage"`, `jarvis.timers` -> `"timers"`, `jarvis.say` и `jarvis.notify` -> `"say"`;
     - есть `jarvis.plugins` -> нужен `"plugins"`, `jarvis.music.spectrum` -> `"spectrum"`, `jarvis.udp` -> `"udp"` + адреса в `network_allow` (`0.11.2+`);
     - строгий паритет `provides`: `"llm"` <-> `chat`, `"stt"` <-> `transcribe`, `"tts"` <-> `speak`, `"music"` <-> `music` (если указал в `provides`, обязан экспортировать функцию, и наоборот).
 12. **NEVER** перехватывай в `command(text)` слишком широкие подстроки (например `text:find("погода")` перехватит фразу `"переведи слово погода"`). Если фраза не ваша, возвращай `nil` (Lua) или `Ok(Value::Null)` (Rust).
@@ -234,6 +234,13 @@
     - `"dialog.ended"` (`reason`: `"stop"|"idle"|"alice"|"false_wake"|"command"|"error"`)
   - `"say"`: `jarvis.say(text)` (до 600 символов).
     - `jarvis.sound("gong.mp3")` (`0.11.9+`) -> `true` или `false, reason`: сыграть звук из папки плагина. MP3, WAV или Ogg Opus, файл до 1 МБ, звучит не дольше 30 с. `reason`: `"busy"` — идёт разговор, звонок или будильник; `"quiet"` — ночной режим.
+    - Отложенные уведомления (`0.11.10+`): `jarvis.notify(text, { id = "ch-7", ttl_days = 7 })` -> `true` или `false, reason`. Колонка ничего не говорит сразу, а хранит запись до срока, в том числе после перезагрузки. Пример: вышла новая глава аудиокниги. На «что нового» или «что я пропустил» Джарвис зачитает запись один раз, с именем плагина из `plugin.json`, и забудет её. Колонка сама не заговорит: запись ждёт вопроса «что нового» до срока. Тот же вопрос в чате панели тоже зачитывает записи.
+      - `text` — 1–300 символов. `id` (1–160 байт, необязательно): запись с тем же `id` заменяет старую. Без `id` одинаковый текст не повторяется. `ttl_days` — от 1 часа до 30 дней, по умолчанию 7.
+      - У плагина хранится до 5 записей, самые старые уходят первыми. Не чаще 20 вызовов в час.
+      - `reason`: `"empty"`, `"too_long"`, `"invalid_id"`, `"rate_limited"`, `"stopped"`, `"unavailable"`.
+      - `jarvis.notify_cancel(id)` -> `true|false`: убрать запись, например когда глава уже прослушана.
+      - На колонках, где есть такой сигнал, новая запись коротко отмечается тихим знаком подсветки. Ночью и в «Не беспокоить» знака нет. Записи плагина стираются при его удалении.
+      - На старых версиях проверяй `if jarvis.notify then ... end`.
   - Уборка перед удалением (`0.11.6+`): если в возвращённой таблице есть `on_uninstall = function() ... end`, ядро вызовет её, когда пользователь удаляет плагин (до 5 с). Здесь можно отозвать токен на сервере. Всё, что лежит в `jarvis.store`, и папку плагина ядро сотрёт само. Обновление, переустановка из файла и выключение плагина эту функцию не вызывают, данные остаются. Rust-плагин с `api: 2` получает запрос `uninstall`.
   - `"dialog"` (`0.11.6+`): закончить разговор с ассистентом, например когда плагин включил книгу или радио и микрофон больше не нужен.
     - `jarvis.dialog.close()` -> `true|false`: ассистент договорит текущий ответ, и разговор закроется. `false` — разговора сейчас нет.
@@ -457,6 +464,7 @@ strip = true
   - `host.plugins().await` -> список, `host.call_plugin("id", "tool", json!({...}), 15000).await` -> `{ ok, result | error+code, request_id, ms }` (право `plugins`);
   - `host.spectrum().await` -> то же, что `jarvis.music.spectrum()` (право `spectrum`);
   - `host.call("say", json!({"text": "..."}), dur)` (право `say`);
+  - `host.call("notify.add", json!({"text": "Вышла новая глава", "id": "ch-7", "ttl_s": 604800}), dur)` -> `{ "ok": true }` или `{ "ok": false, "reason": "..." }` и `host.call("notify.cancel", json!({"id": "ch-7"}), dur)` -> `true|false` (право `say`, `0.11.10+`, при `init.info["notify"] == true`). Срок `ttl_s` в секундах, остальное как у `jarvis.notify` в Lua;
   - `host.call("dialog.close", json!({"now": false}), dur)` и `host.call("dialog.active", json!({}), dur)` -> `true|false` (право `dialog`, `0.11.6+`);
   - `host.call("dialog.start", json!({"text": "Как прошёл день?"}), dur)` -> `{ "ok": true }` или `{ "ok": false, "reason": "..." }` (право `dialog.start` и согласие в панели, причины отказа те же, что у `jarvis.dialog.start` в Lua).
   - Для инструкций передай `json!({"text": "Как прошёл день?", "prompt": "Говори коротко и с юмором."})` и запроси отдельное право `dialog.prompt`.

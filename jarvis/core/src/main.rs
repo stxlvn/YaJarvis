@@ -458,7 +458,7 @@ fn info(store: &settings::Store) -> Value {
     store.with(|s| {
         let p = s.active_profile();
         json!({"city": s.city, "timezone": s.timezone, "room": s.speaker_room, "language": s.language,
-               "model": hardware::station_model().id, "assistant": p.name, "dialog_prompt": true, "dialog_rephrase": true, "dialog_cancel_announcement": true})
+               "model": hardware::station_model().id, "assistant": p.name, "dialog_prompt": true, "dialog_rephrase": true, "dialog_cancel_announcement": true, "notify": true})
     })
 }
 
@@ -486,6 +486,8 @@ async fn run(f: Flags, store: settings::Store) {
         speakervol::set_duck_depth(move || st.with(|s| s.alice_duck_db) as f64);
         speakervol::recover_stale_duck();
     }
+    // Раньше плагинов: они могут оставить уведомление сразу при запуске.
+    let timers = timers::Timers::open(f.data.join("timers.json"));
     let host_cell: Arc<std::sync::OnceLock<std::sync::Weak<plugins::Host>>> = Arc::default();
     let engine_cell: Arc<std::sync::OnceLock<std::sync::Weak<engine::Engine>>> = Arc::default();
     let svc = {
@@ -533,6 +535,22 @@ async fn run(f: Flags, store: settings::Store) {
                     if let Some(e) = cell.get().and_then(std::sync::Weak::upgrade) {
                         let _ = std::thread::Builder::new().name("say".into()).stack_size(512 * 1024).spawn(move || e.say_text(&text));
                     }
+                })
+            },
+            notify: {
+                let (timers, st) = (timers.clone(), store.clone());
+                Box::new(move |plugin, name, note| match note {
+                    plugins::Note::Add { text, key, ttl_s } => {
+                        let fresh = timers.add_note(plugin, name, text, key, ttl_s, st.now().timestamp().as_second())?;
+                        // Тихий знак, что есть новое: только на новую запись, не ночью и не в «Не беспокоить».
+                        if fresh && !st.with(|s| s.dnd()) && !st.is_night() {
+                            led::station_event("notification_passive");
+                        }
+                        log::info!("плагин {plugin}: оставил уведомление");
+                        Ok(fresh)
+                    }
+                    plugins::Note::Cancel(key) => Ok(timers.cancel_note(plugin, key)),
+                    plugins::Note::Forget => Ok(timers.drop_source(plugin)),
                 })
             },
             rephrase: {
@@ -755,8 +773,7 @@ async fn run(f: Flags, store: settings::Store) {
         leds.set_display_events(led_midi::load_events(&led_midi::events_dir(&f.data)));
         leds.fire("boot");
     }
-    log::info!("запуск: подсветка готова, загружаю таймеры");
-    let timers = timers::Timers::open(f.data.join("timers.json"));
+    log::info!("запуск: подсветка готова");
     {
         // Пока идёт таймер, дисплей вместо часов показывает отсчёт: ММ:СС, от часа — Ч:ММ.
         let (t, st_clock) = (timers.clone(), store.clone());

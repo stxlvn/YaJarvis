@@ -62,7 +62,7 @@ fn describe(right: &str, rust: bool) -> Option<(&'static str, Level, &'static st
         "tools" => ("tools", Info, "Новые умения ассистента", "Ассистент сможет вызывать функции плагина"),
         "commands" => ("commands", Warn, "Ваши команды", "Видит текст каждой фразы, сказанной Джарвису, и может выполнить её сам"),
         "events" => ("events", Warn, "Ход разговора", "Узнаёт, когда вы говорите с ассистентом, и может получить текст ваших фраз"),
-        "say" => ("say", Warn, "Голос колонки", "Может говорить вслух и включать свои звуки"),
+        "say" => ("say", Warn, "Голос колонки", "Может говорить вслух, включать свои звуки и оставлять уведомления до вопроса «что нового»"),
         "network" if rust => ("network", Warn, "Интернет", "Обменивается данными с сайтами. Адреса колонка не ограничивает"),
         "network" => ("network", Warn, "Интернет", "Обменивается данными только с этими адресами"),
         "udp" => ("udp", Warn, "Устройства в домашней сети", "Отправляет им сообщения напрямую"),
@@ -232,7 +232,7 @@ fn tokens(code: &str) -> Vec<Token<'_>> {
 fn needed(first: &str, second: Option<&str>) -> Option<&'static str> {
     Some(match (first, second) {
         ("fetch" | "fetch_async" | "online", _) => "network",
-        ("say" | "sound", _) => "say",
+        ("say" | "sound" | "notify" | "notify_cancel", _) => "say",
         ("store", _) => "storage",
         ("timers", _) => "timers",
         ("ask", _) => "ask",
@@ -310,6 +310,7 @@ const TRACES: &[(&str, Level, &str, &str, &[&str])] = &[
 const CALLS: &[(&str, &str)] = &[
     ("plugins.call", "plugins"), ("dialog.start", "dialog.start"), ("dialog.listen", "dialog.listen"),
     ("dialog.announce", "say"), ("dialog.rephrase", "dialog.rephrase"), ("led.rgb.set", "led.rgb"),
+    ("notify.add", "say"), ("notify.cancel", "say"),
 ];
 
 /// Адреса из библиотек и документации, к работе плагина отношения не имеют.
@@ -501,6 +502,18 @@ mod tests {
             ("readme.txt", b"jarvis.ask('')"),
         ]);
         assert_eq!(ids(&report.found), ["undeclared.spectrum", "undeclared.timers", "undeclared.udp"]);
+    }
+
+    #[test]
+    fn notes_need_the_voice_permission() {
+        let lua = manifest("lua", &[]);
+        let code = "jarvis.notify('Вышла глава', {id = 'ch'})";
+        assert_eq!(ids(&scan(&lua, &[("main.lua", code.as_bytes())]).found), ["undeclared.say"]);
+        assert!(scan(&manifest("lua", &["say"]), &[("main.lua", code.as_bytes())]).found.is_empty());
+        let rust = manifest("rust", &[]);
+        assert_eq!(ids(&scan(&rust, &[("demo", b"\0notify.cancel\0".as_slice())]).found), ["undeclared.say"]);
+        // Обычное слово notify в программе ни о чём не говорит.
+        assert!(scan(&rust, &[("demo", b"\0notify_one\0notify\0".as_slice())]).found.is_empty());
     }
 
     #[test]
