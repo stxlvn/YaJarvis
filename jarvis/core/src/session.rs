@@ -392,6 +392,7 @@ impl Dialog {
     }
 
     /// Claim a timer command before touching storage. Both paths use this lock.
+
     pub fn claim_local_schedule(&self) -> bool {
         let mut st = self.st.lock().unwrap();
         // An unrelated action (e.g. show_mood) does not own the schedule.

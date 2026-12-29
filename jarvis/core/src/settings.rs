@@ -984,8 +984,8 @@ pub struct Settings {
     /// Слово `wake_profile` уже назначено ассистенту (раньше оно срабатывало и без этого).
     pub wake_profile_bound: bool,
     /// Какому ассистенту его назначила колонка. Пусто — человек добавил слово сам, и смена «активной фразы» его не уберёт.
-    /// `None` — назначила версия 0.11.8.4 или 0.11.8.5, она этого ещё не записывала.
-    pub wake_profile_owner: Option<String>,
+    #[serde(deserialize_with = "nd")]
+    pub wake_profile_owner: String,
     pub wake_check: bool,
     pub wake_sensitivity: i64,
     /// Ноль означает общую чувствительность.
@@ -1222,7 +1222,7 @@ impl Default for Settings {
             voice_error_alice: true,
             wake_profile: String::new(),
             wake_profile_bound: false,
-            wake_profile_owner: None,
+            wake_profile_owner: String::new(),
             wake_check: false,
             wake_sensitivity: 5,
             wake_sensitivity_music: 0,
@@ -2465,6 +2465,13 @@ mod tests {
         assert!(!s.alice_music_enabled());
         s.music_source.clear();
         assert!(s.alice_music_enabled());
+    }
+
+    /// Так поле записывала неофициальная сборка 0.11.8.6: с ошибкой здесь ядро не запустится.
+    #[test]
+    fn null_wake_profile_owner_is_read_as_empty() {
+        let s: Settings = serde_json::from_str(r#"{"wake_profile_owner": null}"#).unwrap();
+        assert_eq!(s.wake_profile_owner, "");
     }
 
     #[test]

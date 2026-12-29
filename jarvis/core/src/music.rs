@@ -3758,7 +3758,7 @@ mod tests {
     async fn alice_start_wait_ends_when_music_starts_or_after_the_window() {
         use super::*;
         use std::sync::atomic::{AtomicBool, Ordering};
-        // #159: «Музыка включена» только если Алиса правда заиграла.
+        // #159: ждём музыку Алисы не дольше окна и выходим сразу, как она заиграла.
         let playing = Arc::new(AtomicBool::new(false));
         let flag = playing.clone();
         tokio::spawn(async move {

@@ -1768,7 +1768,7 @@ pub fn spawn_supervisor(store: crate::settings::Store, mic: Arc<crate::audio::Mi
                 {
                     RUNTIME.write().unwrap().output_icon = Some((mac, dev.icon));
                     if voice_on_speaker() {
-                        log::info!("bluetooth: ответы звучат из внешней колонки, перебить их можно словом активации");
+                        log::info!("bluetooth: ответы звучат из внешней колонки, прерывают их только «стоп» и имя");
                     }
                 }
                 drop(_guard);

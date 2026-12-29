@@ -620,7 +620,8 @@ impl Classic {
             self.dialog.annotate("колонки",if answer.is_empty(){crate::multiroom::house::ASKED_ALICE}else{&answer});
             if !answer.is_empty(){self.speak(context,&answer,generation).await?;}
             self.dialog.finish_turn("");
-            if self.dialog.user_turns()==1 && !answer.ends_with('?') { self.dialog.request_close(); }
+            // Отвечает Алиса: слушать её как человека нельзя.
+            if answer.is_empty() || self.dialog.user_turns()==1 && !answer.ends_with('?') { self.dialog.request_close(); }
             return Ok(())
         }
         if let Some(answer) = crate::delayed::handle(command, &context.settings.now()) {

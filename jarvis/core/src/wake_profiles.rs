@@ -241,8 +241,8 @@ pub fn select(data: &Path, id: &str, store: &Store) -> Result<(), String> {
             let before = std::mem::replace(&mut s.wake_profile, id.into());
             if before != id {
                 // Прежнюю «активную фразу» новая заменяет. Слова, которые человек добавил сам, не трогаем.
-                let (owner, key) = (s.wake_profile_owner.take(), format!("profile:{before}"));
-                if let Some(p) = s.profiles.iter_mut().find(|p| Some(&p.id) == owner.as_ref()) {
+                let (owner, key) = (std::mem::take(&mut s.wake_profile_owner), format!("profile:{before}"));
+                if let Some(p) = s.profiles.iter_mut().find(|p| p.id == owner) {
                     p.wake_words.retain(|w| *w != key);
                 }
             }
@@ -266,26 +266,17 @@ fn own_phrase(data: &Path, id: &str) -> Option<String> {
 /// Своё слово принадлежит ассистенту, как и остальные: его видно в настройках, и там же его выключают.
 fn bind(s: &mut crate::settings::Settings, own: Option<String>) {
     s.wake_profile_bound = true;
-    s.wake_profile_owner = Some(String::new());
     if let Some(key) = own.filter(|key| !s.has_profile_wake(key))
         && let Some(p) = active(s)
     {
         p.wake_words.push(key);
-        s.wake_profile_owner = Some(s.active.clone());
+        s.wake_profile_owner = s.active.clone();
     }
 }
 
 /// Один раз для старых настроек: слово, выбранное только в «Обучении слова», отдаём текущему ассистенту.
 pub fn bind_selected(data: &Path, store: &Store) -> std::io::Result<()> {
     let (id, bound) = store.with(|s| (s.wake_profile.clone(), s.wake_profile_bound));
-    if bound && store.with(|s| s.wake_profile_owner.is_none()) {
-        let key = format!("profile:{id}");
-        return store.update(|s| {
-            let owner = s.profiles.iter().find(|p| p.wake_words.contains(&key)).map(|p| p.id.clone());
-            s.wake_profile_owner = Some(owner.unwrap_or_default());
-            Ok(())
-        });
-    }
     if bound || id.is_empty() {
         return Ok(());
     }
@@ -379,23 +370,12 @@ mod tests {
         assert!(listener.take_reload(&root, &store, true).is_some());
         assert_eq!(listener.phrase(), DEFAULT_PHRASE);
 
-        // Слово назначила 0.11.8.5: чьё оно, узнаём при первом запуске, и новая фраза его заменяет.
-        select(&root, &first.id, &store).unwrap();
-        store.update(|s| {
-            s.wake_profile_owner = None;
-            Ok::<(), std::io::Error>(())
-        }).unwrap();
-        bind_selected(&root, &store).unwrap();
-        select(&root, "", &store).unwrap();
-        assert!(!store.with(|s| s.has_profile_wake(&bound_key)));
-
         // Слово, которое человек добавил ассистенту сам, смена «активной фразы» не убирает.
         store.update(|s| {
             s.profiles[0].wake_words.push(bound_key.clone());
             Ok::<(), std::io::Error>(())
         }).unwrap();
         select(&root, &first.id, &store).unwrap();
-        bind_selected(&root, &store).unwrap(); // и после перезапуска
         select(&root, "", &store).unwrap();
         assert!(store.with(|s| s.profiles[0].wake_words.contains(&bound_key)));
 

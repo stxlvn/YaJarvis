@@ -2190,7 +2190,7 @@ struct LampWatch {
 }
 
 impl LampWatch {
-    /// `set` вернёт false, если лампу показать пока нельзя: попробуем через минуту.
+    /// `set` вернёт false, если такой лампы на колонке нет: попробуем через минуту.
     fn step(&mut self, inside: Option<bool>, wanted: Lamp, current: Option<Lamp>, mut set: impl FnMut(Option<Lamp>) -> bool) {
         let ours = self.lit.is_some() && current == self.lit;
         let done = match (self.inside == Some(true), inside) {
@@ -2247,6 +2247,16 @@ mod tests {
     }
 
     #[test]
+    fn music_rises_smoothly_after_a_dialogue() {
+        let at = |ms| rising_pct(48, 72, Duration::from_millis(ms));
+        assert_eq!((at(0), at(700), at(1400), at(5000)), (48, 60, 72, 72));
+        // Миди: 60 дБ на 100% шкалы. Ни один шаг не громче полутора децибел.
+        for ms in (0..1400).step_by(80) {
+            assert!(((at(ms + 80) - at(ms)) as f64) * 0.6 <= 1.5, "{ms} мс");
+        }
+    }
+
+    #[test]
     fn volume_event_once_per_value_and_last_value_after_a_turn() {
         let t0 = Instant::now();
         let ms = |n| t0 + Duration::from_millis(n);
@@ -2266,16 +2276,6 @@ mod tests {
         assert_eq!(ev.change(90, ms(6300)), VolumeStep::Skip);
         assert_eq!(ev.flush(ms(7100)), None);
         assert_eq!(ev.change(80, ms(7200)), VolumeStep::Send(80));
-    }
-
-    #[test]
-    fn music_rises_smoothly_after_a_dialogue() {
-        let at = |ms| rising_pct(48, 72, Duration::from_millis(ms));
-        assert_eq!((at(0), at(700), at(1400), at(5000)), (48, 60, 72, 72));
-        // Миди: 60 дБ на 100% шкалы. Ни один шаг не громче полутора децибел.
-        for ms in (0..1400).step_by(80) {
-            assert!(((at(ms + 80) - at(ms)) as f64) * 0.6 <= 1.5, "{ms} мс");
-        }
     }
 
     // /etc/asound.conf Станции Миди

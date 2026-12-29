@@ -528,7 +528,7 @@ fn kept_port(data_dir: &std::path::Path) -> Option<u16> {
     raw.trim().parse().ok().filter(|port| FALLBACK_PORTS.contains(port))
 }
 
-/// Панель впервые ушла на запасной порт. Если 8080 вскоре свободен, его держало прежнее ядро
+/// Панель на запасном порту. Если 8080 вскоре свободен, его держало прежнее ядро
 /// при обновлении, а не прошивка: порт забываем, и в следующий раз панель вернётся на 8080.
 async fn settle_port(data_dir: std::path::PathBuf, host: String, waits: [std::time::Duration; 2]) {
     for wait in waits {
@@ -1021,7 +1021,8 @@ pub async fn serve(app: App, addr: &str, explicit: bool) -> std::io::Result<()> 
     if !explicit {
         remember_port(&app.data_dir, port, fallback);
         let reserved = system_needs_8080(crate::hardware::station_model().id, no_alice, std::path::Path::new("/"));
-        if fallback && kept.is_none() && !reserved {
+        // Проверяем при каждом запуске: в прошлый раз колонку могли перезагрузить раньше срока.
+        if fallback && !reserved {
             let host = normalize_bind(addr).rsplit_once(':').map_or("0.0.0.0".into(), |(host, _)| host.to_string());
             tokio::spawn(settle_port(app.data_dir.clone(), host, [60, 240].map(std::time::Duration::from_secs)));
         }

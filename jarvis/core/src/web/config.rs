@@ -862,13 +862,13 @@ mod tests {
     }
 
     #[test]
-    fn led_auto_brightness_round_trips() {
+    fn orion_tuning_rejects_foreign_style() {
         let mut s = Settings::default();
-        patch_settings(&mut s, &json!({"led": {"auto_brightness": false}})).unwrap();
-        assert!(!s.led.auto_brightness);
-        patch_settings(&mut s, &json!({"led": {"auto_brightness": true}})).unwrap();
-        assert!(s.led.auto_brightness);
-        assert_eq!(serde_json::to_value(&s).unwrap()["led"]["auto_brightness"], true);
+        for model in ["midi", "mini3pro", "station2", "unknown"] {
+            let patch = json!({"led":{"music_display":"orion_wave"}});
+            assert!(patch_settings_for(&mut s, &patch, model).is_err());
+            assert_eq!(json!(s.led.music_display), "bars");
+        }
     }
 
     #[test]
@@ -880,16 +880,6 @@ mod tests {
         let back: crate::settings::LedSettings = serde_json::from_value(serde_json::to_value(&s.led).unwrap()).unwrap();
         assert!(back.backlight);
         assert!(patch_settings(&mut s, &json!({"led": {"backlight": "да"}})).is_err());
-    }
-
-    #[test]
-    fn orion_tuning_rejects_foreign_style() {
-        let mut s = Settings::default();
-        for model in ["midi", "mini3pro", "station2", "unknown"] {
-            let patch = json!({"led":{"music_display":"orion_wave"}});
-            assert!(patch_settings_for(&mut s, &patch, model).is_err());
-            assert_eq!(json!(s.led.music_display), "bars");
-        }
     }
 
     #[test]

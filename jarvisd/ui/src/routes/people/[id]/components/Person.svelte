@@ -321,7 +321,7 @@
           <SettingSelect id="person-recognize" label="Узнавать по голосу" value={person.recognize !== false} disabled={!!busy} onchange={setRecognize} />
         </div>
         <div class="f">
-          <label for="person-say-name">Называть по имени в начале ответа {@html tip("Так видно, что колонка узнала вас. Только при уверенном узнавании и только в первом ответе разговора. Работает в ответах ИИ; быстрые команды и плагины отвечают без имени.")}</label>
+          <label for="person-say-name">Называть по имени в начале ответа {@html tip("Так видно, что колонка узнала вас. Только при уверенном узнавании и только в первом ответе разговора. Работает в ответах ИИ. Быстрые команды и команды плагинов отвечают без имени.")}</label>
           <SettingSelect id="person-say-name" label="Называть по имени в начале ответа" value={!!person.say_name} disabled={!!busy || person.recognize === false} onchange={setSayName} />
         </div>
         <div class="f">

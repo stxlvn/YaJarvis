@@ -2015,12 +2015,12 @@ impl Engine {
         self.last_profile.lock().unwrap().clone()
     }
 
-    /// Событие нейросетевого детектора речи: «<speech_started>» / «<speech_finished>».
     /// Сомнительное имя проверяет модель. Кому хватало ложных срабатываний, тот снизил чувствительность: ему не мешаем.
     fn checks_doubtful_name(&self) -> bool {
         fastcmd::norm_text(&self.listener.phrase()) == fastcmd::norm_text(crate::wake_profiles::DEFAULT_PHRASE) && self.store.with(|s| s.wake_sensitivity >= 5 && s.active_profile().engine == "gemini")
     }
 
+    /// Событие нейросетевого детектора речи: «<speech_started>» / «<speech_finished>».
     fn on_human_vad(&self, event: &str) {
         let mut until = self.human_until.lock().unwrap();
         if event.contains("started") {
@@ -3417,7 +3417,7 @@ impl Engine {
             return true;
         }
         let (local,now,button_only)=self.store.with(|s|(s.native_timers||s.standalone_no_alice,s.now(),s.alarm_button_only));
-        // «Что нового» здесь не берём: эту фразу мог занять плагин, его спросят дальше.
+        // «Что нового» здесь не берём: на это отвечаем в разговоре, если записи есть, а без них фраза уходит дальше.
         if !alarm && crate::timers::asks_missed(&cmd) && let Some(reply)=self.timers.missed_reply(&cmd,&now) {
             self.journal.note("пропущенное", &text, &reply);
             self.speak_local(&reply);
@@ -3499,8 +3499,7 @@ impl Engine {
         Some(answer)
     }
 
-    /// «Стоп» услышала Алиса, бывает, на несколько секунд раньше нас. Заканчиваем разговор сразу: на тех же
-    /// часах она уже рисует свою паузу.
+    /// Алиса, бывает, слышит «стоп» на несколько секунд раньше нас и уже показывает паузу. Заканчиваем разговор сразу.
     fn alice_heard_stop(self: &Arc<Self>, line: &str) {
         let Some((_, said)) = line.split_once("Command phrase spotted: ") else { return };
         if fastcmd::norm_text(said) != "стоп" || !self.talking() {
@@ -7091,7 +7090,7 @@ impl Engine {
             log::info!("музыка: Алиса заиграла через {:.1} с", t0.elapsed().as_secs_f64());
             return;
         }
-        log::info!("музыка: просьба ушла Алисе, за {} с она не заиграла (silent=false)", crate::music::ALICE_START_WAIT.as_secs());
+        log::info!("музыка: просьба ушла Алисе, за {} с она не заиграла", crate::music::ALICE_START_WAIT.as_secs());
         if self.talking() || self.music.playing() || self.speech_epoch.load(Ordering::SeqCst) != epoch { return; }
         let _ = tokio::task::spawn_blocking(move || self.say_text(crate::music::ALICE_NOT_PLAYING)).await;
     }
