@@ -349,9 +349,12 @@ mod tests {
         hear(&mut ear, &voice, false, true);
         question.hear((1, 20), &ear, false);
         for _ in 0..4 { hear(&mut ear, &whisper(60.0), false, true); }
-        assert!(ear.level().is_some(), "шорох неотличим от шёпота");
+        assert_eq!(ear.meter.whispering(false), Some(true), "шорох неотличим от шёпота");
         question.hear((1, 21), &ear, false);
         assert_eq!(question.whisper(1, &ear).0, None, "точка в расшифровке пришла позже");
+        // Колонка ответила, следующий вопрос — новая реплика.
+        ear.hear(&[9000; 320], true, false, false, true);
+        hear(&mut ear, &whisper(60.0), false, true);
         question.hear((2, 5), &ear, false);
         assert!(question.whisper(2, &ear).0.is_some(), "следующий вопрос правда шёпотом");
         hear(&mut ear, &voice, false, true);
