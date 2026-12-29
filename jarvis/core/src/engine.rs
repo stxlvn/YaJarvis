@@ -1214,6 +1214,12 @@ fn hides_answer_echo(barge_enabled: bool, answer_sounds: bool) -> bool {
     !barge_enabled && answer_sounds
 }
 
+/// Голое «дальше» без музыки (и без паузы) — «продолжай рассказ», а не следующий трек:
+/// музыкальный плагин ответил бы «Очередь закончилась» и оборвал разговор (#461).
+fn bare_next_stays_in_talk(cmd: &str, music_playing: bool, music_paused: bool) -> bool {
+    !music_playing && !music_paused && fastcmd::norm_text(cmd) == "дальше"
+}
+
 /// Копия звука с усилением db (с ограничением по краям шкалы).
 pub fn boost(pcm: &[i16], db: i64) -> Vec<i16> {
     if db <= 0 {
@@ -6775,6 +6781,9 @@ impl Engine {
             note("музыка", &answer);
             return HandleResult::DoneSay(answer);
         }
+        if bare_next_stays_in_talk(&cmd, self.music_playing(), self.music.paused_recently()) {
+            return HandleResult::Pass;
+        }
         let speaker = rt.block_on(speaker_slot.wait(Duration::from_millis(600)));
         let (outcome, by) = rt.block_on(async {
             tokio::time::timeout(
@@ -8802,6 +8811,14 @@ mod tests {
             assert!(detector.observe(&quiet_speech, true, 0));
         }
         assert!(!detector.observe(&background, true, 0));
+    }
+
+    #[test]
+    fn bare_next_without_music_continues_the_talk() {
+        assert!(super::bare_next_stays_in_talk("Дальше.", false, false));
+        assert!(!super::bare_next_stays_in_talk("Дальше.", true, false), "при музыке — следующий трек");
+        assert!(!super::bare_next_stays_in_talk("дальше", false, true), "на паузе — тоже про музыку");
+        assert!(!super::bare_next_stays_in_talk("следующий трек", false, false));
     }
 
     #[test]
