@@ -31,3 +31,13 @@ test("у каждой настройки есть название раздел�
     assert.ok(found?.section, label);
   }
 });
+
+test("настройку, которой на этой колонке нет, поиск не предлагает", () => {
+  const labels = (has) => findSettings("шифрование dns", "/profiles/p1", has).map((s) => s.label);
+  assert.ok(labels({ dns: true, dnsCrypt: true }).includes("Шифрование DNS"));
+  assert.ok(!labels({ dns: true, dnsCrypt: false }).includes("Шифрование DNS"));
+  // Пока панель не знает, что умеет колонка, ничего не прячем.
+  assert.ok(labels(undefined).includes("Шифрование DNS"));
+  assert.ok(!findSettings("задняя подсветка", "", { backlight: false }).length);
+  assert.equal(findSettings("задняя подсветка", "", { backlight: true })[0].label, "Задняя подсветка");
+});
