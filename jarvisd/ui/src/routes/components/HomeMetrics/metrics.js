@@ -9,7 +9,7 @@ function storage({ disk_total_mb: total, disk_free_mb: free } = {}, points) {
   const big = total >= 2048;
   const size = (mb) => (big ? Math.round(mb / 102.4) / 10 : mb);
   return {
-    id: "disk", label: "ПЗУ", value: total && free != null ? size(total - free) : null, unit: big ? "ГБ" : "МБ",
+    id: "disk", label: "Хранилище", value: total && free != null ? size(total - free) : null, unit: big ? "ГБ" : "МБ",
     total: total ? size(total) : null,
     series: points.map((p) => (total && p.disk ? total - p.disk : null)),
   };
@@ -29,7 +29,7 @@ export function readMetrics(system = {}, points = []) {
       series: points.map((p) => p.temp || null),
     },
     {
-      id: "mem", label: "ОЗУ", value: used, unit: "МБ", total: mem_total_mb,
+      id: "mem", label: "Память", value: used, unit: "МБ", total: mem_total_mb,
       series: points.map((p) => p.mem),
     },
     storage(system, points),
