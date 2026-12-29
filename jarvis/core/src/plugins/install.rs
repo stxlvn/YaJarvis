@@ -286,6 +286,17 @@ pub fn free_mb(dir: &Path) -> u64 {
     0
 }
 
+/// После установки на колонке должно остаться место для настроек и журнала.
+const SPARE_MB: u64 = 2;
+
+/// Не хватает места под плагин: что сказать владельцу. `free` 0 — измерить не удалось, ставим.
+fn no_room(free: u64, bytes: u64) -> Option<String> {
+    let size = (bytes >> 20) + 1;
+    let needed = size + SPARE_MB;
+    (free > 0 && free < needed).then(|| format!(
+        "не хватает места в хранилище колонки: свободно {free} МБ, а нужно {needed} МБ ({size} МБ займёт плагин, {SPARE_MB} МБ остаётся про запас). Удалите ненужный плагин или свои звуки"))
+}
+
 struct TempFile(std::path::PathBuf);
 impl Drop for TempFile {
     fn drop(&mut self) {
@@ -544,9 +555,8 @@ impl Host {
         } else {
             None
         };
-        let free = free_mb(&self.data_dir);
-        if free > 0 && free < (plan.total_hint >> 20) + 3 {
-            return Err(format!("мало места на колонке: свободно {free} МБ, плагину нужно {} МБ", (plan.total_hint >> 20) + 1));
+        if let Some(why) = no_room(free_mb(&self.data_dir), plan.total_hint) {
+            return Err(why);
         }
         let dst = self.dir().join(&m.id);
         let tmp = self.dir().join(format!("{}.tmp", m.id));
@@ -1026,6 +1036,16 @@ pub(super) mod tests {
         // Незнакомую версию без GitHub не проверить: говорим об этом прямо и называем ту, что поставится.
         let error = is_original(&vpn("0.5.0"), "jarvis-plugin-arm64.zip", &ours, &known, nowhere).await.unwrap_err();
         assert!(error.contains("GitHub") && error.contains("0.4.0"), "{error}");
+    }
+
+    /// #457: «свободно 4 МБ, плагину нужно 3 МБ» — и отказ. Теперь названо всё, что нужно на самом деле.
+    #[test]
+    fn low_space_message_counts_the_reserve() {
+        let mb = |n: u64| n << 20;
+        let why = no_room(4, mb(2) + 5).unwrap();
+        assert!(why.contains("свободно 4 МБ, а нужно 5 МБ (3 МБ займёт плагин, 2 МБ остаётся про запас)"), "{why}");
+        assert_eq!(no_room(5, mb(2) + 5), None);
+        assert_eq!(no_room(0, mb(50)), None, "измерить не удалось");
     }
 
     #[test]
