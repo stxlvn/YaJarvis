@@ -2863,7 +2863,8 @@ impl Engine {
         };
         if cancelled() { return !parallel; }
         if text.is_empty() { return false; }
-        if unsure && !crate::addressed::heard(&text, wake) {
+        // Звонящий будильник «стоп» выключает и без имени.
+        if unsure && !alarm && !crate::addressed::heard(&text, wake) {
             log::info!("Джарвис: колонка распознала фразу без имени, команду не выполняю");
             return false;
         }
@@ -4998,7 +4999,8 @@ impl Engine {
                 }
                 None => out.recv_timeout(Duration::from_millis(20)),
             };
-            if name.pending() && matches!(received, Err(RecvTimeoutError::Disconnected)) {
+            // Придержанный ответ дослушиваем и после того, как движок закрылся.
+            if (name.pending() || closed && speaking) && matches!(received, Err(RecvTimeoutError::Disconnected)) {
                 closed = true;
                 received = Err(RecvTimeoutError::Timeout);
             }

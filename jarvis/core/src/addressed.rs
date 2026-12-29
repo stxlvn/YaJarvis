@@ -136,10 +136,13 @@ pub fn named(text: &str, phrase: &str) -> bool {
 /// ответить телевизору не так обидно, как промолчать хозяину.
 pub fn heard(text: &str, phrase: &str) -> bool {
     let (text, name) = (norm_text(text), norm_text(phrase));
+    let mut words: Vec<&str> = text.split_whitespace().collect();
     if name == norm_text(crate::wake_profiles::DEFAULT_PHRASE) {
-        return has_name(&text);
+        // Прогноз погоды по телевизору — частая причина срабатывания.
+        words.retain(|w| !matches!(*w, "жара" | "жары" | "жаре" | "жару" | "жарой")
+            && !["жарк", "жарит", "жарю", "жарен", "дарвин"].iter().any(|hot| w.starts_with(hot)));
+        return has_name(&words.join(" "));
     }
-    let words: Vec<&str> = text.split_whitespace().collect();
     let parts = name.split_whitespace().count();
     let whole = name.replace(' ', "");
     let slack = match whole.chars().count() {
@@ -156,7 +159,7 @@ pub fn heard(text: &str, phrase: &str) -> bool {
             return edit_distance(said, &whole) <= slack;
         }
         let said = latin(said);
-        edit_distance(&said, &sounds) <= slack || bones.len() > 2 && consonants(&said) == bones
+        edit_distance(&said, &sounds) <= slack + 1 || bones.len() > 1 && consonants(&said) == bones
     };
     (parts.saturating_sub(1).max(1)..=parts + 1).any(|size| {
         words.windows(size).map(<[&str]>::concat).any(|said| {
@@ -176,7 +179,8 @@ fn latin(word: &str) -> String {
         "a", "b", "v", "g", "d", "e", "zh", "z", "i", "y", "k", "l", "m", "n", "o", "p", "r", "s", "t", "u", "f", "h", "ts",
         "ch", "sh", "sh", "", "y", "", "e", "yu", "ya",
     ];
-    let word = word.replace("дж", "j").replace("ch", "ч").replace("ph", "f");
+    let word = word.replace("дж", "j").replace("ch", "ч").replace("ph", "f")
+        .replace("ce", "se").replace("ci", "si").replace("cy", "sy");
     word.chars().fold(String::new(), |mut out, c| {
         match (c as usize).checked_sub('а' as usize).and_then(|i| LETTERS.get(i)) {
             Some(sound) => out.push_str(sound),
@@ -266,7 +270,8 @@ mod tests {
             ("Окей, компьютор, привет", "Окей компьютер"), ("Пятницу позови", "Пятница"),
             ("OK, компьютер, включи свет", "Окей компьютер"), ("Hey, друг", "Эй друг"), ("Фридей, погода", "Friday"),
             ("Кортана, привет", "Cortana"), ("Cortana", "Кортана"), ("Макс, свет", "Max"), ("Чаппи, привет", "Chappie"),
-            ("Вейдер, выключи", "Vader"),
+            ("Вейдер, выключи", "Vader"), ("Майк, включи свет", "Mike"), ("Джо, привет", "Joe"), ("Элис, погода", "Alice"),
+            ("Жарови, включи свет", "Джарвис"), ("Джарвис, жарко сегодня?", "Джарвис"),
         ] {
             assert!(heard(text, phrase), "{text} / {phrase}");
         }
@@ -277,7 +282,8 @@ mod tests {
             ("Старый друг лучше новых двух", "Эй друг"), ("", "Настя"), ("...", "Настя"), ("", ""),
             ("Это на сто процентов правда", "Настя"), ("Нас ты не обманешь", "Настя"), ("Алексей пришёл домой", "Алекса"),
             ("Он придёт завтра", "Friday"), ("Приди домой", "Friday"), ("Фредди любит фрукты", "Friday"),
-            ("Мама мыла раму", "Max"), ("Да", "Я"),
+            ("Мама мыла раму", "Max"), ("Да", "Я"), ("Жара в Москве продлится до выходных", "Джарвис"),
+            ("Сегодня жарко", "Джарвис"), ("Теория Дарвина", "Джарвис"),
         ] {
             assert!(!heard(text, phrase), "{text} / {phrase}");
         }
