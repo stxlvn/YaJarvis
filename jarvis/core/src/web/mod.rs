@@ -34,6 +34,7 @@ mod fonts;
 mod icon_packs;
 mod panel;
 mod theme_catalog;
+mod theme_style;
 mod plugins;
 mod remote_access;
 mod standalone;
@@ -355,6 +356,7 @@ pub fn router(app: App) -> Router {
         .route("/api/panel/themes/catalog", get(theme_catalog::catalog_get))
         .route("/api/panel/themes/install", post(theme_catalog::catalog_install))
         .route("/api/panel/themes/active", put(panel::theme_activate))
+        .route("/api/panel/themes/preview", post(panel::theme_preview))
         .route("/api/panel/themes/import", post(panel::theme_import).layer(DefaultBodyLimit::max(panel::THEME_ZIP_MAX + 1)))
         .route("/api/panel/themes/{id}/export", get(panel::theme_export))
         .route(

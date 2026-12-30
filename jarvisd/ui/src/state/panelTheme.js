@@ -86,6 +86,33 @@ export async function activateTheme(id, { overrides, resetOverrides = false } = 
   return res;
 }
 
+// Примерка: стили несохранённой темы лежат отдельным листом, а листок включённой темы на это время выключен.
+let trial = null;
+let trialTurn = 0;
+
+export async function tryTheme(payload) {
+  const turn = ++trialTurn;
+  const { css } = await api("POST", "/api/panel/themes/preview", payload);
+  if (turn !== trialTurn) return;
+  trial ??= new CSSStyleSheet();
+  trial.replaceSync(css);
+  if (!document.adoptedStyleSheets.includes(trial)) document.adoptedStyleSheets = [...document.adoptedStyleSheets, trial];
+  const link = document.getElementById("jarvis-theme-css");
+  if (link) link.disabled = true;
+  syncMetaColors();
+  syncGoogleFont();
+}
+
+export function endThemeTrial() {
+  trialTurn++;
+  if (!trial || !document.adoptedStyleSheets.includes(trial)) return;
+  document.adoptedStyleSheets = document.adoptedStyleSheets.filter((sheet) => sheet !== trial);
+  const link = document.getElementById("jarvis-theme-css");
+  if (link) link.disabled = false;
+  syncMetaColors();
+  syncGoogleFont();
+}
+
 export async function saveCustomTheme(payload) {
   const res = await api("POST", "/api/panel/themes", payload);
   if (payload.activate !== false) {

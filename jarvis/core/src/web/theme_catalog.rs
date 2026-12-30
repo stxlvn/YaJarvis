@@ -1,5 +1,5 @@
 //! Онлайн-каталог тем: официальный индекс (`themes/index.json`) и репозитории сообщества GitHub с темой `yajarvis-theme`.
-use super::{App, Tree, bad, panel::{self, ThemeOrigin}, reply};
+use super::{App, Tree, bad, panel::{self, ThemeOrigin}, reply, theme_style::ThemeStyle};
 use crate::plugins::catalog::{github_api, github_web, valid_repo};
 use axum::{
     extract::{Query, State},
@@ -197,6 +197,7 @@ async fn fetch_community_themes() -> Result<Vec<Value>, String> {
                 "updated": updated,
                 "scheme": scheme,
                 "preview": preview,
+                "style": meta.as_ref().map(|m| ThemeStyle::from_json(&m["style"])),
                 "screenshots": screenshots,
                 "official": false,
             }))
