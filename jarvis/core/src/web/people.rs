@@ -100,6 +100,10 @@ pub async fn settings(State(app): State<App>, Path(id): Path<String>, b: Bytes) 
         say_name: Option<bool>,
         #[serde(default)]
         character: Option<String>,
+        #[serde(default)]
+        child: Option<bool>,
+        #[serde(default)]
+        child_volume: Option<u8>,
     }
     let Some(req) = body::<Req>(&b) else { return bad("пустой запрос") };
     if let Some(enabled) = req.memory {
@@ -135,6 +139,15 @@ pub async fn settings(State(app): State<App>, Path(id): Path<String>, b: Bytes) 
             return bad(e);
         }
         log::info!("люди: характер для человека {} в панели", if character.is_empty() { "сброшен" } else { "выбран" });
+    }
+    if req.child.is_some() || req.child_volume.is_some() {
+        if let Err(e) = app.bio.set_child(&id, req.child, req.child_volume) {
+            return bad(e);
+        }
+        match req.child {
+            Some(on) => log::info!("люди: детский режим {} в панели", if on { "включён" } else { "выключен" }),
+            None => log::info!("люди: предел громкости ребёнка изменён в панели"),
+        }
     }
     reply(StatusCode::OK, json!({"ok": true}))
 }
