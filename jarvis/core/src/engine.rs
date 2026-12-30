@@ -1788,11 +1788,14 @@ struct DialogEvents<'a> {
     speaking: bool,
     ended: bool,
     guard: Option<&'a crate::own_voice::Guard>,
+    /// Для сводки «Как дела у колонки»: был ли ответ голосом и промолчал ли, решив, что говорят не с ним.
+    spoke: bool,
+    not_for_me: bool,
 }
 
 impl<'a> DialogEvents<'a> {
     fn new(host: &'a Host, profile: &'a Profile) -> Self {
-        Self { host, profile, started: false, speaking: false, ended: false, guard: None }
+        Self { host, profile, started: false, speaking: false, ended: false, guard: None, spoke: false, not_for_me: false }
     }
 
     fn guarded(mut self, guard: &'a crate::own_voice::Guard) -> Self {
@@ -1833,6 +1836,9 @@ impl<'a> DialogEvents<'a> {
         }
         self.started = true;
         self.speaking = true;
+        if !std::mem::replace(&mut self.spoke, true) {
+            crate::health::first_sound(crate::lat::age());
+        }
         emit_dialog_event_for(self.host, "dialog.speaking_start", self.profile, serde_json::json!({}));
     }
 
@@ -1849,10 +1855,21 @@ impl<'a> DialogEvents<'a> {
         );
     }
 
+    /// Плагинам это обычное ложное срабатывание, в сводке — отдельный исход.
+    fn ended_not_for_me(&mut self) {
+        self.not_for_me = true;
+        self.ended("false_wake");
+    }
+
+    fn health<'r>(&self, reason: &'r str) -> crate::health::Dialog<'r> {
+        crate::health::Dialog { reason, spoke: self.spoke, not_for_me: self.not_for_me }
+    }
+
     fn ended(&mut self, reason: &str) {
         if self.ended {
             return;
         }
+        crate::health::dialog_ended(self.health(reason));
         if self.speaking {
             self.speaking_end(reason != "idle" && reason != "command");
         }
@@ -3155,6 +3172,7 @@ impl Engine {
                                 let voice = if ear.voiced() { "голосом" } else if ear.whispered() { "шёпотом" } else { "неясно как" };
                                 format!("{voice}, {}", if ear.after_silence() { "после тишины" } else { "посреди речи" })
                             };
+                            crate::health::near_miss();
                             log::info!("слово активации: почти услышал имя (основной {main:.2}, без фона {second:.2}, усиленный {lifted:.2}, в комнате {room}, {how})");
                             let music = e.music_playing();
                             if whispers && (music || !far_paused) && e.checks_doubtful_name() {
@@ -6840,7 +6858,7 @@ impl Engine {
                 } else {
                     log::info!("Джарвис: {} — молчу (внутри фразы: {in_phrase}, по тексту: {first_said:?})",
                         if misheard { "имя послышалось" } else { "говорили о нём, а не с ним" });
-                    events.ended("false_wake");
+                    if misheard { events.ended("false_wake") } else { events.ended_not_for_me() }
                     whisper_talk.empty();
                     x.dialog().annotate("ложное срабатывание", "");
                 }
@@ -12538,12 +12556,21 @@ end}"#).unwrap();
             events.thinking(Some("привет"));
             events.speaking_start();
             events.speaking_end(false);
+            assert_eq!(events.health("stop"), crate::health::Dialog { reason: "stop", spoke: true, not_for_me: false });
             events.ended("stop");
+        }
+        {
+            // Промолчал, решив, что говорят не с ним: плагин видит прежнее false_wake, сводка — отдельный исход.
+            let mut events = super::DialogEvents::new(&host, &profile);
+            events.listening("слово", None, None);
+            events.ended_not_for_me();
+            assert_eq!(events.health("false_wake"), crate::health::Dialog { reason: "false_wake", spoke: false, not_for_me: true });
         }
         let log = host.call_tool("read_events", "{}").await.unwrap();
         assert_eq!(
             log,
-            "dialog.listening:слово:Орион|dialog.listening:ready|dialog.thinking:привет|dialog.speaking_start:|dialog.speaking_end:false|dialog.ended:stop"
+            "dialog.listening:слово:Орион|dialog.listening:ready|dialog.thinking:привет|dialog.speaking_start:|dialog.speaking_end:false|dialog.ended:stop\
+             |dialog.listening:слово|dialog.ended:false_wake"
         );
         host.stop_all().await;
         let _ = std::fs::remove_dir_all(dir);
