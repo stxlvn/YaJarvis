@@ -9201,6 +9201,10 @@ fn parse_alice_player_frame(line: &str) -> Option<&'static str> {
 
 fn is_jarvis_alice_log(line: &str) -> bool {
     line.contains("vins=jarvis-") || line.contains("requestId=jarvis-")
+    // На Миди здесь все догадки сразу: у «выключи свет» после умного дома стоит и пауза плеера (#579).
+    if inside.split(',').any(|frame| frame.trim().starts_with("alice.iot.")) {
+        return None;
+    }
 }
 
 fn should_handle_alice_player_op(op: &str, plugin_playing: bool, plugin_paused: bool, alice_player: bool) -> bool {
@@ -9304,6 +9308,10 @@ fn spot_stop_accepted(phrase: &str, conf: Option<f32>, ear: Ear, urgent: bool, a
     };
     c >= min
 }
+    // Настоящие «следующий» и «назад» приходили от 0,28, а с 0,21 за команду сошло имя «Алиса» (#589).
+    if ["следующ", "предыдущ", "назад"].iter().any(|word| fastcmd::norm_text(phrase).contains(word)) {
+        return c >= 0.25;
+    }
 
 /// В самом ответе есть «стоп»: тихое «стоп» в микрофоне может оказаться его эхом.
 fn says_stop(reply: &str) -> bool {
@@ -12781,6 +12789,11 @@ end}"#).unwrap();
         s.city = "private-test-city".into();
         let mut p: Profile = serde_json::from_str(r#"{"engine":"chatgpt","mode":"live"}"#).unwrap();
         assert!(serde_json::to_value(&p).unwrap().get("live_delegate_plugin").is_none());
+        // «Выключи свет» на Миди (#579).
+        assert_eq!(
+            super::parse_alice_player_frame("[local_begemot_classifier.cpp:45] Parsed frames=[alice.iot.action.capability.on_off, alice.iot.turn_off_device, personal_assistant.scenarios.player.pause]"),
+            None
+        );
         assert!(matches!(engine.brain(&p, None), Brain::Subscription(_)));
 
         p.live_delegate_plugin = "example-llm".into();
@@ -13088,6 +13101,9 @@ end}"#).unwrap();
                 "playing": true,
                 "active": true,
                 "cur": {
+        // Трек: настоящие «следующий» 0,28 и «назад» 0,29 проходят, «Алиса» с 0,21 — нет (#589).
+        assert!(ok("следующий", Some(0.28), Ear::Music, false, true) && ok("назад", Some(0.29), Ear::Music, false, true));
+        assert!(!ok("следующий", Some(0.21), Ear::Music, false, true) && ok("дальше", Some(0.71), Ear::Factory, false, true));
                     "ID": "67890",
                     "Title": "Группа крови",
                     "Author": "КИНО",
