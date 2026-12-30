@@ -1070,10 +1070,28 @@ pub fn only_no_schedule_action(text: &str) -> bool {
     keeps_schedule(text) && !asks_any(text, &["включи", "выключи", "сделай", "найди", "расскажи", "открой", "закрой", "покажи"])
 }
 
+re!(RESET_THEME, concat!(r"^(?:пожалуйста )?(?:сбрось (?:тему|оформление)|(?:верни|поставь|включи) ",
+    r"(?:(?:обычную|стандартную) тему|(?:обычное|стандартное) оформление))(?: панели)?(?: пожалуйста)?$"));
+
+/// «Сбрось тему»: вернуть панели стандартный вид. Только целая фраза: тему разговора это не трогает.
+pub fn resets_theme(text: &str) -> bool {
+    RESET_THEME.is_match(&norm_text(text))
+}
+
 pub fn wake_confusion(text: &str) -> bool {
     let n = norm_text(text);
     matches!(n.split_whitespace().next(), Some("жара" | "жарюсь" | "жарится" | "жарю"))
         && !n.split_whitespace().any(|w| matches!(w, "джарвис" | "jarvis"))
+}
+
+#[test]
+fn theme_is_reset_only_by_a_whole_phrase() {
+    for text in ["Сбрось тему", "сбрось тему панели, пожалуйста", "Верни обычную тему", "поставь стандартное оформление панели"] {
+        assert!(resets_theme(text), "{text}");
+    }
+    for text in ["сбрось тему разговора", "смени тему", "верни тему", "включи тему из «Игры престолов»", "сбрось таймер"] {
+        assert!(!resets_theme(text), "{text}");
+    }
 }
 
 #[test]

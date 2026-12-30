@@ -2,6 +2,7 @@
 import { ask } from "#helpers/ask.js";
 import { api, toast } from "#helpers/core.js";
 import { fontHref } from "#helpers/fonts.js";
+import { keepStyles } from "#helpers/keepStyles.js";
 import { reload } from "#state/panelState.js";
 
 let appliedRevision = -1;
@@ -179,11 +180,20 @@ export async function installCatalogTheme(item, activate = true) {
     title: `У темы «${name}» есть свои стили`,
     text: "Сейчас поставлены цвета, обои, шрифт и иконки. Свои стили меняют саму панель: могут спрятать кнопку или подменить надпись. "
       + "Загружать что-то с чужих сайтов они не могут. Подключайте, если доверяете автору темы.\n\n"
-      + "Если панель станет неудобной, откройте /themes?plain — она покажется без темы.",
+      + "Не понравятся — отключатся сами: через 20 секунд панель вернёт всё как было, если вы не нажмёте «Оставить». "
+      + "Позже хватит сказать «Джарвис, сбрось тему».",
     ok: "Подключить стили",
     no: "Только цвета",
     danger: true, // по случайному Enter останутся только цвета
-  })) res = await install(true);
+  })) {
+    res = await install(true);
+    if (!await keepStyles(name)) {
+      const off = await api("DELETE", `/api/panel/themes/${encodeURIComponent(res.theme.id)}/css`);
+      forceReloadThemeCss(off.revision);
+      await reload().catch(() => {});
+      res = { ...res, css_skipped: true };
+    }
+  }
   toast(res.css_skipped ? `Тема «${name}» установлена без своих стилей` : res.warning || `Тема «${name}» установлена`,
     !res.css_skipped && Boolean(res.warning));
   return res;

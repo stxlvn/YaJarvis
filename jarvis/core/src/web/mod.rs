@@ -363,6 +363,7 @@ pub fn router(app: App) -> Router {
                 .delete(panel::theme_wallpaper_delete)
                 .layer(DefaultBodyLimit::max(panel::THEME_BG_MAX + 1)),
         )
+        .route("/api/panel/themes/{id}/css", delete(panel::theme_css_off))
         .route("/api/panel/themes/{id}", delete(panel::theme_delete))
         .route("/api/panel/themes/{id}/delete", post(panel::theme_delete))
         .route(

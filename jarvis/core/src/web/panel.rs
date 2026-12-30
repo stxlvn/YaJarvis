@@ -1425,6 +1425,33 @@ pub async fn theme_delete(State(app): State<App>, Path(id): Path<String>) -> Res
     reply(StatusCode::OK, json!({ "ok": true, "revision": rev }))
 }
 
+/// Отключить свой CSS темы: цвета, обои, шрифт и иконки остаются.
+pub async fn theme_css_off(State(app): State<App>, Path(id): Path<String>) -> Response {
+    if let Err(e) = remove_theme_css(&app.data_dir, &id) {
+        return bad(e);
+    }
+    let mut rev = 0u64;
+    let saved = app.store.update(|s| {
+        s.panel.theme.revision = s.panel.theme.revision.saturating_add(1);
+        rev = s.panel.theme.revision;
+        Ok::<(), std::io::Error>(())
+    });
+    match saved {
+        Ok::<(), std::io::Error>(()) => reply(StatusCode::OK, json!({ "ok": true, "revision": rev })),
+        Err(e) => bad(e.to_string()),
+    }
+}
+
+fn remove_theme_css(data_dir: &FsPath, id: &str) -> Result<(), String> {
+    if !valid_id(id) || is_builtin_id(id) {
+        return Err("У встроенной темы нет своих стилей".into());
+    }
+    match fs::remove_file(themes_root(data_dir).join(id).join("custom.css")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(format!("Не удалось отключить стили темы: {e}")),
+        _ => Ok(()),
+    }
+}
+
 pub async fn home_get(State(app): State<App>) -> Response {
     let home = app.store.with(|s| s.panel.home.clone());
     reply(StatusCode::OK, json!(home))
@@ -1825,6 +1852,23 @@ mod tests {
         assert!(!own.custom_css.is_empty());
         assert!(drop_foreign_css(&mut foreign, ThemeOrigin::Community).unwrap().contains("CSS"));
         assert!(foreign.custom_css.is_empty());
+    }
+
+    #[test]
+    fn theme_css_can_be_switched_off_alone() {
+        let dir = temp_dir("css-off");
+        let theme = ThemeManifest {
+            id: "retro".into(), name: "Ретро".into(), custom_css: ".card { display: none; }".into(),
+            vars: BTreeMap::from([("--acc".to_string(), "#123456".to_string())]), ..Default::default()
+        };
+        save_custom_theme(&dir, theme, None).unwrap();
+        assert!(!find_theme(&dir, "retro").unwrap().0.custom_css.is_empty());
+        remove_theme_css(&dir, "retro").unwrap();
+        let left = find_theme(&dir, "retro").unwrap().0;
+        assert!(left.custom_css.is_empty() && left.vars["--acc"] == "#123456");
+        assert!(remove_theme_css(&dir, "retro").is_ok(), "повторно — не ошибка");
+        assert!(remove_theme_css(&dir, "default").is_err() && remove_theme_css(&dir, "../x").is_err());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
