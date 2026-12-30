@@ -338,12 +338,12 @@ impl MusicSink {
     }
 
     pub(crate) fn resolve(data: &Path) -> Self {
-        resolve_music_sink(data, crate::hardware::is_android())
+        resolve_music_sink(data, crate::pc_sound::aaudio_available())
     }
 }
 
-pub(crate) fn resolve_music_sink(data: &Path, is_android: bool) -> MusicSink {
-    if is_android
+pub(crate) fn resolve_music_sink(data: &Path, aaudio: bool) -> MusicSink {
+    if aaudio
         && let Some(bin) = crate::pc_sound::aaudio_helper(data)
     {
         return MusicSink::AndroidStereo(bin);

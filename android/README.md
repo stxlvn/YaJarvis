@@ -13,6 +13,8 @@ sh android/build.sh
 sh android/pack-rev5.sh /path/to/jarvisd-arm64 ../max-preview
 ```
 
+`build.sh` собирает и `android-pcm-arm64` — вывод звука для Станции 1 (Android 6, OpenSL ES), исходник `station/android-pcm.c` из [PR #138 от Xandir150](https://github.com/newfpv/YaJarvis/pull/138) и [PR #294 от Nicornru](https://github.com/newfpv/YaJarvis/pull/294). В `station-android-arm64.zip` он лежит под именем `android-pcm`, а на колонку установщик ставит его как `data/mini1-pcm`: по этому имени проигрыватель ищет ядро.
+
 ## Проверки на компьютере
 
 Для проверки без колонки нужны Python 3 и компилятор C. Команды запускаются из корня репозитория. Тесты используют синтетические данные и локальные сокеты.

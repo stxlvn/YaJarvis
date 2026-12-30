@@ -592,6 +592,12 @@ impl PriorityArbitrator {
 
 /* ---- Вывод звука ---- */
 
+/// Есть ли в системе AAudio (Android 8 и новее). На Станции 1 (Android 6) его нет: `aaudio-sink`,
+/// оставшийся от ручной установки, закрывается сразу после запуска, и музыка молчит.
+pub(crate) fn aaudio_available() -> bool {
+    crate::hardware::is_android() && Path::new("/system/lib64/libaaudio.so").is_file()
+}
+
 pub(crate) fn aaudio_helper(data: &Path) -> Option<PathBuf> {
     data.join("aaudio-sink")
         .is_file()
@@ -630,6 +636,7 @@ impl RealSink {
     fn open(data: &Path) -> Result<Self, String> {
         let bt_pcm = crate::bluetooth::output_pcm_for(crate::bluetooth::AudioRole::Music);
         if bt_pcm.is_none()
+            && aaudio_available()
             && let Some(bin) = aaudio_helper(data)
         {
             let mut cmd = tokio::process::Command::new(bin);

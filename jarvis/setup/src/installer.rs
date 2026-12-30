@@ -70,7 +70,7 @@ const ANDROID_REQUIRED: &[&str] = &[
     "vqe-bridge",
     "max-rev5.sh",
 ];
-const ANDROID_OPTIONAL: &[&str] = &["spotcmd"];
+const ANDROID_OPTIONAL: &[&str] = &["spotcmd", "android-pcm"];
 const PANEL_PORTS: &[u16] = &[8080, 8088, 8081, 8090];
 const STOP_OLD_JARVIS_SH: &str = r#"if [ -x "$d/jarvisd.sh" ]; then
     pids=""
@@ -1369,7 +1369,7 @@ fn classify_android(
     }
     if root && has_maind {
         notes.push(
-            "Экспериментальная установка для Станции 1 (Android 6): ядро, кольцо I2C, биометрия jarvis-bio, dns-stub и Bionic spotcmd."
+            "Экспериментальная установка для Станции 1 (Android 6): ядро, кольцо I2C, вывод звука, биометрия jarvis-bio, dns-stub и Bionic spotcmd."
                 .into(),
         );
         return AndroidClassification {
@@ -2293,6 +2293,7 @@ fn android_files_for_mode(mode: &str, has_aaudio: bool) -> Vec<&'static str> {
             "wake_oww.bin",
             "dns-stub",
             "spotcmd",
+            "android-pcm",
         ],
         "max-rev5" => vec![
             "jarvisd",
@@ -2389,11 +2390,17 @@ done"#
     } else {
         ""
     };
-    let spotcmd_block = if mode == "station1-root" {
+    let station1_block = if mode == "station1-root" {
         r#"if [ -f "$s/spotcmd" ]; then
     cp -f "$s/spotcmd" "$data/spotcmd.new"
     chmod 755 "$data/spotcmd.new"
     mv -f "$data/spotcmd.new" "$data/spotcmd"
+fi
+# Проигрыватель через OpenSL ES: aplay и AAudio на Android 6 нет, а ядро ищет его под именем mini1-pcm.
+if [ -f "$s/android-pcm" ]; then
+    cp -f "$s/android-pcm" "$data/mini1-pcm.new"
+    chmod 755 "$data/mini1-pcm.new"
+    mv -f "$data/mini1-pcm.new" "$data/mini1-pcm"
 fi"#
     } else {
         ""
@@ -2425,7 +2432,7 @@ for m in wake.bin oww.bin wake_oww.bin; do
 done
 {audio_block}
 {max_block}
-{spotcmd_block}
+{station1_block}
 {backup_block}
 {seed_block}
 rm -f "$s/seed.json"
@@ -2560,6 +2567,9 @@ async fn stage_install_android(
     backup: Option<&StagedBackup>,
 ) -> Result<String, String> {
     let wanted = android_files_for_mode(&sp.android_mode, sp.has_aaudio);
+    if sp.android_mode == "station1-root" && !sums.contains_key("android-pcm") {
+        app.log("В пакете нет android-pcm: на Станции 1 не будет голоса и музыки Джарвиса");
+    }
     for name in wanted {
         let Some(digest) = sums.get(name) else {
             continue;
@@ -3792,6 +3802,14 @@ mod mic_and_script_tests {
         let no_mic = android_install_script("/data/local/tmp/s", "max-root", false, true, false, false);
         assert!(!no_mic.contains("max-mic.sh\" on"));
         assert!(!no_mic.contains("$data/seed.json"));
+
+        assert!(!no_mic.contains("android-pcm"));
+
+        // Станция 1: проигрыватель ставится под именем, которое ищет ядро.
+        let st1 = android_install_script("/data/local/tmp/s", "station1-root", false, false, false, false);
+        assert!(android_files_for_mode("station1-root", false).contains(&"android-pcm"));
+        assert!(st1.contains("mv -f \"$data/mini1-pcm.new\" \"$data/mini1-pcm\""));
+        assert!(!st1.contains("aaudio-sink"));
 
         let rev5 = android_install_script("/data/local/tmp/s", "max-rev5", false, true, false, false);
         assert!(rev5.contains("/data/local/tmp/yj-rev5"));

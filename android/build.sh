@@ -37,4 +37,9 @@ fi
 "$NDK_CLANG" -O2 -Wall -Wextra -Wl,-z,max-page-size=4096 \
     -o "$DIR/aaudio-sink-arm64" "$DIR/aaudio_sink.c" -ldl
 
-echo "Built $DIR/vqe-bridge-arm64 and $DIR/aaudio-sink-arm64"
+# Станция 1: Android 6 (API 23), AAudio там нет, звук выводится через OpenSL ES.
+# В station-android-arm64.zip файл кладётся под именем android-pcm.
+"$NDK_CLANG" --target=aarch64-linux-android23 -O2 -Wall -Wextra -s \
+    -o "$DIR/android-pcm-arm64" "$DIR/../station/android-pcm.c" -lOpenSLES
+
+echo "Built $DIR/vqe-bridge-arm64, $DIR/aaudio-sink-arm64 and $DIR/android-pcm-arm64"
