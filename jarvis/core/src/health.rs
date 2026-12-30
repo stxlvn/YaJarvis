@@ -143,7 +143,7 @@ pub fn advice(s: &Summary) -> Vec<Tip> {
     let mut tips = Vec::new();
     let false_wakes = share(c.false_wake);
     if false_wakes {
-        tips.push(Tip { id: "false_wake", text: "Часто просыпается зря. Понизьте чувствительность слова активации.",
+        tips.push(Tip { id: "false_wake", text: "Часто просыпается зря. Понизьте чувствительность слова активации. Меньше 5 — имя издалека и шёпотом будет слышно хуже.",
             link: "/speaker#wake", label: "Чувствительность", tab: "" });
     }
     if share(c.not_for_me) {

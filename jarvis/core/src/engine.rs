@@ -2578,7 +2578,7 @@ impl Engine {
 
     /// Сомнительное имя проверяет модель. Кому хватало ложных срабатываний, тот снизил чувствительность: ему не мешаем.
     fn checks_doubtful_name(&self) -> bool {
-        fastcmd::norm_text(&self.listener.phrase()) == fastcmd::norm_text(crate::wake_profiles::DEFAULT_PHRASE) && self.store.with(|s| s.wake_sensitivity >= 5 && s.active_profile().engine == "gemini")
+        fastcmd::norm_text(&self.listener.phrase()) == fastcmd::norm_text(crate::wake_profiles::DEFAULT_PHRASE) && self.store.with(|s| s.wake_sensitivity >= crate::wake::Doubt::FROM_SENSITIVITY && s.active_profile().engine == "gemini")
     }
 
     /// Событие нейросетевого детектора речи: «<speech_started>» / «<speech_finished>».
@@ -3187,7 +3187,7 @@ impl Engine {
                         }
                         if let Some(best) = whispered_name.missed(now, prob, hit.is_some()) && whispered() {
                             // Пока имя звучало, было не ясно, что это шёпот: засчитываем, когда договорили.
-                            let faint = trusted && sensitivity >= 5 && best >= crate::whisper::Name::FAINT && quiet && e.checks_doubtful_name()
+                            let faint = trusted && best >= crate::whisper::Name::FAINT && quiet && e.checks_doubtful_name()
                                 && e.ear.lock().unwrap().after_silence() && e.doubt.lock().unwrap().ask_whispered(now);
                             if !trusted {
                                 if best >= enough { skip(best) }
