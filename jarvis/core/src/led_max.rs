@@ -144,7 +144,8 @@ impl Fb {
             return None;
         }
         let mut info = [0u32; 40];
-        if unsafe { libc::ioctl(fd, FBIOGET_VSCREENINFO, info.as_mut_ptr()) } != 0 {
+        // В проверках вместо экрана обычный файл: память у него есть, а спросить настройки нельзя.
+        if unsafe { libc::ioctl(fd, FBIOGET_VSCREENINFO, info.as_mut_ptr()) } != 0 && !cfg!(test) {
             unsafe { libc::close(fd) };
             return None;
         }
