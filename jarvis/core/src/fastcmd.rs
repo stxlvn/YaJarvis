@@ -1038,11 +1038,24 @@ pub fn home_weather(text: &str) -> Option<&'static str> {
 
 pub fn no_schedule_action(text: &str) -> bool {
     let n = norm_text(text);
-    (n.contains("таймер") || n.contains("будильник") || n.contains("напомин"))
+    let words: Vec<&str> = n.split_whitespace().collect();
+    // «Не надо мне будильник ставить» (#598).
+    let unwanted = words.windows(2).enumerate().any(|(i, w)| matches!(w, ["не", "надо" | "нужно" | "нужен"])
+        && words[i + 2..].iter().take(2).any(|w| w.starts_with("таймер") || w.starts_with("будильник") || w.starts_with("напоминан")));
+    unwanted || (n.contains("таймер") || n.contains("будильник") || n.contains("напомин"))
         && ["не ставь", "не поставь", "не устанавливай", "не заводи", "не запускай",
             "не отменяй", "не выключай", "не удаляй", "не трогай", "не нужно ставить",
             "не надо ставить", "не надо отменять", "не создавай", "не включай"]
             .iter().any(|phrase| format!(" {n} ").contains(&format!(" {phrase} ")))
+}
+
+/// Просят только этого. В «не надо будильник, включи музыку» есть и другая просьба: решает модель.
+pub fn only_no_schedule_action(text: &str) -> bool {
+    let n = norm_text(text);
+    let words: Vec<&str> = n.split_whitespace().collect();
+    no_schedule_action(text) && !words.iter().enumerate().any(|(i, w)| (i == 0 || words[i - 1] != "не")
+        && matches!(*w, "включи" | "поставь" | "запусти" | "выключи" | "сделай" | "найди" | "расскажи" | "открой"
+            | "закрой" | "напомни" | "разбуди" | "покажи"))
 }
 
 pub fn wake_confusion(text: &str) -> bool {
@@ -1090,6 +1103,10 @@ fn context_does_not_change_home_or_timer_intent() {
     assert_eq!(home_weather("какая сегодня погода"), Some("погода сегодня"));
     assert!(no_schedule_action("Джарвис, не ставь таймер на пять минут"));
     assert!(!no_schedule_action("Отмени таймер на пять минут"));
+    assert!(no_schedule_action("не надо мне будильник ставить") && only_no_schedule_action("не надо мне будильник ставить"));
+    assert!(only_no_schedule_action("Джарвис, не ставь таймер на пять минут") && only_no_schedule_action("не поставь случайно таймер, не включай будильник"));
+    let both = "не надо будильник ставить, включи музыку";
+    assert!(no_schedule_action(both) && !only_no_schedule_action(both), "музыку просили");
     assert!(wake_confusion("Жарюсь на солнце. Жара сегодня сильная."));
     assert!(!wake_confusion("Джарвис, жара сегодня сильная?"));
 }
