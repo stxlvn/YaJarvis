@@ -443,7 +443,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("jarvis-vpn-{}", crate::settings::rand_hex(6)));
         let plugin = dir.join("plugins").join("my-vpn");
         std::fs::create_dir_all(&plugin).unwrap();
-        std::fs::write(plugin.join("plugin.json"), json!({"id":"my-vpn","name":"VPN","version":"1","kind":"lua","main":"main.lua"}).to_string()).unwrap();
+        std::fs::write(plugin.join("plugin.json"), json!({
+            "id":"my-vpn", "name":"VPN", "version":"1", "category":"other", "kind":"lua", "main":"main.lua"
+        }).to_string()).unwrap();
         std::fs::write(plugin.join("main.lua"), "return {}").unwrap();
         let store = Store::open(dir.join("settings.json")).unwrap();
         store.update(|s| -> Result<(), std::io::Error> {
@@ -453,6 +455,7 @@ mod tests {
         }).unwrap();
         let host = Host::new(dir.clone(), crate::plugins::Hooks::default());
         host.load().await;
+        assert_eq!(host.running().len(), 1, "тесту нужен запущенный плагин");
         // Манифест с "vpn" принимается только от официального плагина, здесь важен сам перезапуск.
         host.inner.lock().unwrap().plugins.get_mut("my-vpn").unwrap().manifest.provides = vec!["vpn".into()];
         host.set_enabled("my-vpn", true).await.unwrap();
@@ -463,6 +466,7 @@ mod tests {
         for on in [false, true] {
             proxy.st.write().unwrap().tun = Some(Tunnel { socks: "127.0.0.1:1080".into(), user: "u".into(), pass: "p".into(), ..Default::default() });
             host.set_enabled("my-vpn", on).await.unwrap();
+            assert_eq!(host.running().len(), usize::from(on));
             tokio::time::sleep(Duration::from_millis(200)).await;
             assert!(matches!(proxy.route("openai"), Route::Blocked(_)), "ядро держит старый адрес туннеля, плагин включён: {on}");
         }

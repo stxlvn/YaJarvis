@@ -560,9 +560,14 @@ impl Host {
         }
         let dst = self.dir().join(&m.id);
         let tmp = self.dir().join(format!("{}.tmp", m.id));
+        let bak = self.dir().join(format!("{}.old", m.id));
         // распаковка (модели Vosk — десятки МБ на флеш) не должна занимать воркер рантайма
         crate::blocking::block_in_place(|| {
-            let _ = std::fs::remove_dir_all(&tmp);
+            // При неудачном откате в .old и .tmp ещё лежат единственные копии данных.
+            if !dst.try_exists().map_err(|e| e.to_string())? && bak.try_exists().map_err(|e| e.to_string())? {
+                return Err("Не удалось вернуть предыдущую версию плагина. Проверьте накопитель и перезапустите Джарвиса.".into());
+            }
+            crate::blocking::remove_dir_all_if_exists(&tmp).map_err(|e| e.to_string())?;
             std::fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
             unpack_plan_to_dir(&mut zr, &plan, &tmp).inspect_err(|_| {
                 let _ = std::fs::remove_dir_all(&tmp);
@@ -573,7 +578,6 @@ impl Host {
             let _ = std::fs::remove_dir_all(&tmp);
             return Err(INSTALL_DEFERRED.into());
         }
-        let bak = self.dir().join(format!("{}.old", m.id));
         crate::blocking::block_in_place(|| crate::blocking::remove_dir_all_if_exists(&bak)).map_err(|e| e.to_string())?;
         if had {
             self.stop(&m.id).await;
@@ -1084,6 +1088,27 @@ pub(super) mod tests {
     }
     fn owner(approved: &str) -> Access<'_> { Access::Owner { approved, ask: false } }
     fn row(host: &Host) -> serde_json::Value { host.list().into_iter().find(|p| p["id"] == "dice").unwrap_or_default() }
+
+    // Если возврат пакета не удался, новая установка обязана сохранить обе части копии до восстановления.
+    #[tokio::test]
+    async fn retry_keeps_an_unrecovered_package_and_its_staged_data() {
+        let (host, dir) = owner_host();
+        let old = dir.join("plugins/dice.old");
+        let tmp = dir.join("plugins/dice.tmp");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(tmp.join("data")).unwrap();
+        std::fs::write(old.join("plugin.json"), b"{").unwrap();
+        std::fs::write(tmp.join("data/item"), b"saved").unwrap();
+        let zip = dice("2.0", &[], &[]);
+        assert!(host.upload(&zip, &digest(&zip)).await.is_err());
+        assert_eq!(std::fs::read(old.join("plugin.json")).unwrap(), b"{");
+        assert_eq!(std::fs::read(tmp.join("data/item")).unwrap(), b"saved");
+        host.scan_clean().await;
+        assert!(host.upload(&zip, &digest(&zip)).await.unwrap().changed);
+        assert_eq!(std::fs::read(dir.join("plugins/dice/data/item")).unwrap(), b"saved");
+        host.stop_all().await;
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[tokio::test]
     async fn a_file_is_not_installed_until_the_owner_agrees_to_this_very_archive() {
