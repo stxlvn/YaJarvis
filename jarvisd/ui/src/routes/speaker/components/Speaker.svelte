@@ -451,6 +451,8 @@
     </select>
     {#if dnsBackend === "none"}
       <small>Штатный Unbound на этой модели не найден — настройка DNS недоступна.</small>
+    {:else if dnsBackend === "android" && state.dns?.own}
+      <small>DNS только для Джарвиса и плагинов: без root системный DNS Android не меняется. Пусто — автоматически от сети. Только IP-адреса.</small>
     {:else if dnsBackend === "android"}
       <small>Системный DNS Android. Пусто — автоматически от сети; пустое поле и режим «Автоматически» возвращают DNS от Wi-Fi. Только IP-адреса.</small>
     {:else if dnsMode === "dhcp"}

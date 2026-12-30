@@ -40,7 +40,7 @@ impl Official {
             .await
             .map_err(|error| error.to_string())?;
         let (mut child, mut group) = Group::spawn(
-            Command::new(exe)
+            Command::new(crate::android_dns::plugin_exe(&exe, &data))
                 .current_dir(data)
                 .env_clear()
                 .stdin(Stdio::piped())

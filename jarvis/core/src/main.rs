@@ -3,6 +3,7 @@
 #![recursion_limit = "512"]
 
 mod alice;
+mod android_dns;
 mod alice_music;
 mod android_players;
 mod blocking;
@@ -446,6 +447,9 @@ fn main() {
     if std::env::args().nth(1).as_deref() == Some("logs-export") {
         print!("{}", logkeep::export(&f.data, &web::diagnostics::log_path(&f.data, "")));
         return;
+    }
+    if std::env::args().nth(1).is_none_or(|a| a.starts_with('-')) {
+        android_dns::start(&f.data);
     }
     sounds::system::init(&f.data);
     // проверка слова на колонке без микрофона: jarvis wake-check -data /data/opt/jarvisd файл.wav…

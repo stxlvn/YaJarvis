@@ -232,7 +232,7 @@ pub fn info(data_dir: &std::path::Path) -> serde_json::Value {
     let mut out = serde_json::json!({"backend": "android", "dot": false});
     #[cfg(target_os = "linux")]
     let mut out = if crate::hardware::is_android() {
-        serde_json::json!({"backend": "android", "dot": false})
+        serde_json::json!({"backend": "android", "dot": false, "own": crate::android_dns::active()})
     } else {
         static DOT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let unbound = unbound_available();
@@ -1623,7 +1623,9 @@ mod android {
     fn sync_stub(data_dir: &Path, custom: &[String], network: &[String]) -> Result<(), String> {
         let path = stub_file(data_dir);
         let current = fs::read_to_string(&path).ok();
-        match stub_text(custom, network, current.clone()) {
+        let text = stub_text(custom, network, current.clone());
+        crate::android_dns::update(text.as_deref()).map_err(|e| format!("не удалось сохранить DNS: {e}"))?;
+        match text {
             text if text == current => Ok(()),
             Some(text) => atomic_write(&path, text.as_bytes(), 0o644),
             None => fs::remove_file(&path).map_err(|e| format!("не удалось убрать {}: {e}", path.display())),
@@ -1681,6 +1683,10 @@ mod android {
             return sync_stub(data_dir, &[], &network);
         }
         let list: Vec<String> = want_servers.iter().map(|e| e.ip.to_string()).collect();
+        if crate::android_dns::active() {
+            // Без root системный DNS не меняется: выбор действует на Джарвиса, а Алиса остаётся на DNS сети.
+            return sync_stub(data_dir, &list, &[]);
+        }
         let net = match android_network()? {
             Some(n) => n,
             None => return sync_stub(data_dir, &list, &[]),
