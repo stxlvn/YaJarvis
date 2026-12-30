@@ -38,13 +38,19 @@ impl Playout {
         Self::from(Duration::from_millis(LEARNED.load(Ordering::Relaxed)))
     }
 
+    /// Начать с уровня `level`. Уменьшиться на шаг можно сразу: короткие разговоры иначе держали бы его вечно.
     fn from(level: Duration) -> Self {
         let level = level.clamp(MIN, MAX);
-        Self { target: level, floor: level, start: level, clean: 0, calm: 0, last: None, dry: false, underruns: 0, pauses: 0 }
+        Self { target: level, floor: level.saturating_sub(DECAY).max(MIN), start: level, clean: 0, calm: 0, last: None, dry: false, underruns: 0, pauses: 0 }
     }
 
     pub fn remember(&self) {
-        LEARNED.store(self.target.as_millis() as u64, Ordering::Relaxed);
+        LEARNED.store(self.lesson().as_millis() as u64, Ordering::Relaxed);
+    }
+
+    /// Уровень для следующего разговора: без опозданий — чуть ниже, чтобы запас возвращался к обычному.
+    fn lesson(&self) -> Duration {
+        if self.underruns > 0 { self.target } else { self.target.min(self.start.saturating_sub(DECAY / 2)).max(MIN) }
     }
 
     pub fn target(&self) -> Duration {
@@ -173,6 +179,17 @@ mod tests {
         talk(&mut p, 30_000, 30_001, ms(0));
         assert_eq!(p.target(), MIN, "десять минут без опозданий");
         assert!((MIN..=MAX).contains(&Playout::from(ms(900)).target()));
+    }
+
+    #[test]
+    fn short_talks_bring_the_reserve_back_too() {
+        let (mut level, mut talks) = (MAX, 0);
+        while level > MIN {
+            let mut p = Playout::from(level);
+            talk(&mut p, 250, 251, ms(0));
+            (level, talks) = (p.lesson(), talks + 1);
+        }
+        assert!((6..=12).contains(&talks), "ответов по пять секунд: {talks}");
     }
 
     #[test]
