@@ -75,6 +75,9 @@ impl Engine {
             if let Some(action) = self.timers.stopwatch.command(command) {
                 return Ok(self.timers.stopwatch.apply(action));
             }
+            if fastcmd::restarts_self(command) {
+                return Ok(self.restart_soon().into());
+            }
             if fastcmd::resets_theme(command) {
                 return Ok(self.store.reset_panel_theme().into());
             }

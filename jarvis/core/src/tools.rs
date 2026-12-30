@@ -22,7 +22,7 @@ const WINDOW_NOT_FOR_ME: &str = " После твоего ответа коло�
 /// Детский разговор: только эти инструменты. Остального, в том числе инструментов плагинов, у модели нет.
 const CHILD_TOOLS: &[&str] = &[
     "set_speaker_volume", "get_speaker_volume", "get_battery_status", "music_control", "play_music", "schedule",
-    "set_lamp", "show_eyes", "show_mood", "end_conversation", "not_for_me", "get_context",
+    "set_lamp", "show_eyes", "show_mood", "end_conversation", "not_for_me", "get_context", "get_time",
 ];
 const CHILD_DENIED: &str = "Это нельзя по детскому режиму. Ничего не выполняй, предложи позвать взрослого.";
 const CHILD_NOTE: &str = "\n\nС тобой говорит ребёнок. Говори простыми словами, без страшного и взрослых тем. Про покупки, адреса, пароли и деньги отвечай: «спроси у взрослых». Сказку рассказывай охотно.";
@@ -1089,9 +1089,8 @@ impl Tools {
             defs.push(def("recall_conversation"));
             defs.push(def("edit_memory"));
         }
-        if self.store.with(|s| s.context.dynamic_via_tool) {
-            defs.push(def("get_context"));
-        }
+        // Время из инструкций стареет, а без него модель выдумывает и час, и день недели (#515).
+        defs.push(def(if self.store.with(|s| s.context.dynamic_via_tool) { "get_context" } else { "get_time" }));
         if self.has_active_wake_review() {
             defs.push(def("review_current_wake"));
         }
@@ -1275,6 +1274,9 @@ impl Tools {
             };
         }
         let field = |k: &str| a.get(k).and_then(Value::as_str).unwrap_or("").trim().to_string();
+        if name == "get_time" {
+            return self.time_context();
+        }
         if name == "get_context" {
             let section = field("section");
             let time = self.time_context();
@@ -2414,7 +2416,7 @@ mod tests {
 
     #[test]
     fn defs_load() {
-        for n in ["get_battery_status", "home_assistant", "xiaomi_home", "smart_life", "alice_command", "smart_home", "recall_conversation", "edit_memory", "get_context", "review_current_wake", "not_for_me", "end_conversation", "schedule", "bluetooth", "show_mood", "show_eyes", "set_lamp", "delayed_action"] {
+        for n in ["get_battery_status", "home_assistant", "xiaomi_home", "smart_life", "alice_command", "smart_home", "recall_conversation", "edit_memory", "get_context", "get_time", "review_current_wake", "not_for_me", "end_conversation", "schedule", "bluetooth", "show_mood", "show_eyes", "set_lamp", "delayed_action"] {
             assert_eq!(super::def(n)["name"], n, "{n}");
         }
         // Вопрос о громкости не должен её менять (#417): у чтения нет параметров, у установки уровень обязателен.
@@ -3097,6 +3099,8 @@ mod tests {
         let default_ctx = tools.context().await;
         assert!(default_ctx.contains("Сейчас "));
         assert!(!tools.definitions().await.iter().any(|d| d["name"] == "get_context"));
+        assert!(tools.definitions().await.iter().any(|d| d["name"] == "get_time"));
+        assert!(tools.call("get_time", "{}").await.starts_with("Сейчас "));
 
         store
             .update(|s| -> std::io::Result<()> {
