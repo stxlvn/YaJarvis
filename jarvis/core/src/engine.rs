@@ -452,6 +452,23 @@ fn should_wake_interrupt(
     wake_prob >= WAKE_INTERRUPT_MIN_PROB
 }
 
+/// Какие имена проверяет модель. Проверять она умеет только «Джарвис» и только у Gemini.
+#[derive(Debug, PartialEq)]
+struct NameChecks {
+    /// Имя, которое услышал только усиленный микрофон. Проверка убирает лишние срабатывания, поэтому
+    /// от чувствительности не зависит: раньше при 4 и ниже такое имя звало сразу (Мини 2, 31.12).
+    far: bool,
+    /// Имя, до порога не дотянувшее. Эта проверка добавляет срабатывания: кто снизил чувствительность, просит о меньшем.
+    doubtful: bool,
+}
+
+impl NameChecks {
+    fn of(phrase: &str, engine: &str, sensitivity: i64) -> Self {
+        let far = engine == "gemini" && fastcmd::norm_text(phrase) == fastcmd::norm_text(crate::wake_profiles::DEFAULT_PHRASE);
+        Self { far, doubtful: far && sensitivity >= crate::wake::Doubt::FROM_SENSITIVITY }
+    }
+}
+
 /// Что делать с именем, которое услышал только усиленный микрофон.
 #[derive(Debug, PartialEq)]
 enum FarName {
@@ -2639,9 +2656,8 @@ impl Engine {
         self.last_profile.lock().unwrap().clone()
     }
 
-    /// Сомнительное имя проверяет модель. Кому хватало ложных срабатываний, тот снизил чувствительность: ему не мешаем.
-    fn checks_doubtful_name(&self) -> bool {
-        fastcmd::norm_text(&self.listener.phrase()) == fastcmd::norm_text(crate::wake_profiles::DEFAULT_PHRASE) && self.store.with(|s| s.wake_sensitivity >= crate::wake::Doubt::FROM_SENSITIVITY && s.active_profile().engine == "gemini")
+    fn name_checks(&self) -> NameChecks {
+        NameChecks::of(&self.listener.phrase(), &self.store.with(|s| s.active_profile().engine.clone()), self.store.wake_sensitivity())
     }
 
     /// Событие нейросетевого детектора речи: «<speech_started>» / «<speech_finished>».
@@ -3202,7 +3218,7 @@ impl Engine {
                                     // молча и без отклика; после пустой проверки такие имена на время не принимаем.
                                     let heard = format!("Джарвис: слово «{}» услышано только в усиленном микрофоне (уверенность {:.2}, основной {prob:.2})", h.phrase, h.prob);
                                     // Слова других ассистентов модель активного не проверяет: они зовут как раньше.
-                                    match far_name(h.is_default && e.checks_doubtful_name(), || e.doubt.lock().unwrap().ask_far(now)) {
+                                    match far_name(h.is_default && e.name_checks().far, || e.doubt.lock().unwrap().ask_far(now)) {
                                         FarName::Wake => {
                                             log::info!("{heard}");
                                             hit = Some(h);
@@ -3250,7 +3266,7 @@ impl Engine {
                         }
                         if let Some(best) = whispered_name.missed(now, prob, hit.is_some()) && whispered() {
                             // Пока имя звучало, было не ясно, что это шёпот: засчитываем, когда договорили.
-                            let faint = trusted && best >= crate::whisper::Name::FAINT && quiet && e.checks_doubtful_name()
+                            let faint = trusted && best >= crate::whisper::Name::FAINT && quiet && e.name_checks().doubtful
                                 && e.ear.lock().unwrap().after_silence() && e.doubt.lock().unwrap().ask_whispered(now);
                             if !trusted {
                                 if best >= enough { skip(best) }
@@ -3275,7 +3291,7 @@ impl Engine {
                             crate::health::near_miss();
                             log::info!("слово активации: почти услышал имя (основной {main:.2}, без фона {second:.2}, усиленный {lifted:.2}, в комнате {room}, {how})");
                             let music = e.music_playing();
-                            if whispers && (music || !far_paused) && e.checks_doubtful_name() {
+                            if whispers && (music || !far_paused) && e.name_checks().doubtful {
                                 let (voiced, after_silence) = {
                                     let mut ear = e.ear.lock().unwrap();
                                     (ear.voiced(), ear.after_silence())
@@ -11247,6 +11263,19 @@ mod tests {
     }
 
     #[test]
+    fn low_sensitivity_keeps_the_check_of_the_amplified_microphone() {
+        use super::NameChecks;
+        let checks = |phrase, engine, sensitivity| {
+            let NameChecks { far, doubtful } = NameChecks::of(phrase, engine, sensitivity);
+            (far, doubtful)
+        };
+        assert_eq!(checks("Джарвис", "gemini", 5), (true, true));
+        assert_eq!(checks("Джарвис", "gemini", 4), (true, false), "ниже чувствительность — меньше срабатываний, а не больше");
+        assert_eq!(checks("Джарвис", "openai", 5), (false, false));
+        assert_eq!(checks("Алло, дом", "gemini", 5), (false, false));
+    }
+
+    #[test]
     fn a_name_heard_only_by_the_amplified_microphone_is_checked_by_the_model() {
         use super::{far_name, FarName};
         use std::time::{Duration, Instant};
@@ -11262,7 +11291,7 @@ mod tests {
         // Позвали по-настоящему: паузы больше нет.
         doubt.confirmed();
         assert_eq!(far_name(true, || doubt.ask_far(t + Duration::from_secs(81))), FarName::Check);
-        // Слово другого ассистента, не Gemini или пониженная чувствительность: модель имя не проверяет, всё как раньше.
+        // Слово другого ассистента или не Gemini: модель имя не проверяет, всё как раньше.
         let mut asked = false;
         assert_eq!(far_name(false, || { asked = true; true }), FarName::Wake);
         assert!(!asked, "паузу при этом не заводим");
