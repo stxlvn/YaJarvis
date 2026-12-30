@@ -648,11 +648,11 @@ fn talked_about(dialog: &crate::session::Dialog, wake_phrase: &str) -> bool {
 }
 
 /// В первой реплике имени нет: значит, оно послышалось. Тихое имя после тишины в расшифровку часто не попадает,
-/// тогда хватит искажённого имени, просьбы или вопроса.
-fn not_named(dialog: &crate::session::Dialog, wake_phrase: &str, after_silence: bool) -> bool {
+/// тогда хватит искажённого имени, просьбы или вопроса. С именем шёпотом (`faint`) то же самое.
+fn not_named(dialog: &crate::session::Dialog, wake_phrase: &str, faint: bool) -> bool {
     let text = dialog.utterance().1;
     dialog.user_turns() == 1 && !text.is_empty() && !crate::addressed::named(&text, wake_phrase)
-        && !(after_silence && (fastcmd::heard_name(&text, wake_phrase) || crate::addressed::asks(&text)))
+        && !(faint && (fastcmd::heard_name(&text, wake_phrase) || crate::addressed::asks(&text)))
 }
 
 /// Сколько отсчётов с конца буфера взять, чтобы слово активации попало в разговор целиком.
@@ -1169,8 +1169,9 @@ fn addressing_hint(phrase: &str, first: bool, window: Option<f64>) -> String {
 }
 
 /// Модель зовёт not_for_me: можно ли молча закончить. `window` — режим «Слушать продолжение», `first_checked` —
-/// первую фразу модель проверяет, `gate` — окно.
-fn may_keep_quiet(window: bool, first_checked: bool, gate: crate::session::GateCell, user_turns: usize, text: &str, phrase: &str) -> crate::tools::Quiet {
+/// первую фразу модель проверяет, `gate` — окно, `hailed` — звали точно, но в записи для модели имени
+/// может не быть: на него уже ответил отклик «Да?» или его сказали шёпотом.
+fn may_keep_quiet(window: bool, first_checked: bool, gate: crate::session::GateCell, user_turns: usize, text: &str, phrase: &str, hailed: bool) -> crate::tools::Quiet {
     use crate::tools::Quiet;
     // Окно ещё не открыто: первую фразу строже, чем раньше, не судим.
     if window && !first_checked && gate.from == 0 {
@@ -1185,6 +1186,9 @@ fn may_keep_quiet(window: bool, first_checked: bool, gate: crate::session::GateC
     let fresh = !window || gate.from == 0 || user_turns > gate.from;
     // В окне имя первым словом — уже обращение: «Джарвис, а в субботу?».
     let called = if window { crate::addressed::hailed(text, phrase) } else { said(text, phrase) == Said::Called };
+    // Просьба или вопрос первой фразой после отклика — ему, даже если модель имени не слышала.
+    let called = called || hailed && gate.from == 0 && user_turns <= 1
+        && crate::addressed::asks(text) && said(text, phrase) != Said::About;
     if fresh && called { Quiet::Called } else { Quiet::Ok }
 }
 
@@ -6202,6 +6206,7 @@ impl Engine {
         let close_after_flag = Arc::new(AtomicBool::new(false));
         let stop_session_flag = Arc::new(AtomicBool::new(false));
         let not_called_flag = Arc::new(AtomicBool::new(false));
+        let hailed_flag = Arc::new(AtomicBool::new(false));
         let (in_phrase, whispered, misheard, after_silence, doubtful, trusted) = {
             let st = self.st.lock().unwrap();
             (st.in_phrase.is_some(), st.whispered, st.misheard, st.after_silence, st.doubtful, st.trusted)
@@ -6308,11 +6313,12 @@ impl Engine {
                 let active = active_session.clone();
                 let wake_phrase = wake_phrase.clone();
                 let cell = gate_cell.clone();
+                let hailed = hailed_flag.clone();
                 Arc::new(move || {
                     let Some(s) = active.lock().unwrap().as_ref().and_then(std::sync::Weak::upgrade) else { return crate::tools::Quiet::Called };
                     let turn = s.dialog().user_turn_snapshot();
                     let gate = *cell.lock().unwrap();
-                    let decision = may_keep_quiet(window, first_checked, gate, turn.user_turns, &turn.text, &wake_phrase);
+                    let decision = may_keep_quiet(window, first_checked, gate, turn.user_turns, &turn.text, &wake_phrase, hailed.load(Ordering::Relaxed));
                     if decision != crate::tools::Quiet::Ok {
                         return decision;
                     }
@@ -6395,6 +6401,7 @@ impl Engine {
                     &x,
                 )
             };
+            hailed_flag.store(whispered || init_stats.has_wake_reply && !in_phrase && !misheard && !trusted, Ordering::Relaxed);
             self.initial_audio.lock().unwrap().record(init_stats);
             log::debug!(
                 "начальный буфер: preroll={}ms (в feed {}ms), hold={}ms, передано={}ms, отброшено preroll={}ms hold={}ms, отклик={}, речь={}",
@@ -6663,7 +6670,7 @@ impl Engine {
                     }
                     // Модель собралась отвечать, а по тексту видно, что говорили о ней.
                     if by_word && !answered && loud(&pcm) && (s.ignore_mentions && talked_about(x.dialog(), &wake_phrase)
-                        || misheard && (doubtful || self.ear.lock().unwrap().voice()) && not_named(x.dialog(), &wake_phrase, after_silence)) {
+                        || misheard && (doubtful || self.ear.lock().unwrap().voice()) && not_named(x.dialog(), &wake_phrase, after_silence || whispered)) {
                         x.dialog().mute();
                         not_called_flag.store(true, Ordering::SeqCst);
                     }
@@ -9194,6 +9201,10 @@ fn parse_alice_volume(line: &str) -> Option<(i64, bool)> {
 fn parse_alice_player_frame(line: &str) -> Option<&'static str> {
     let (_, rest) = line.split_once("Parsed frames=[")?;
     let inside = rest.split(']').next()?;
+    // На Миди здесь все догадки сразу: у «выключи свет» после умного дома стоит и пауза плеера (#579).
+    if inside.split(',').any(|frame| frame.trim().starts_with("alice.iot.")) {
+        return None;
+    }
     for frame in inside.split(',') {
         match frame.trim() {
             "personal_assistant.scenarios.player.pause" => return Some("pause"),
@@ -9210,10 +9221,6 @@ fn parse_alice_player_frame(line: &str) -> Option<&'static str> {
 
 fn is_jarvis_alice_log(line: &str) -> bool {
     line.contains("vins=jarvis-") || line.contains("requestId=jarvis-")
-    // На Миди здесь все догадки сразу: у «выключи свет» после умного дома стоит и пауза плеера (#579).
-    if inside.split(',').any(|frame| frame.trim().starts_with("alice.iot.")) {
-        return None;
-    }
 }
 
 fn should_handle_alice_player_op(op: &str, plugin_playing: bool, plugin_paused: bool, alice_player: bool) -> bool {
@@ -9301,6 +9308,10 @@ fn cmd_spot_input<'a>(
 fn spot_stop_accepted(phrase: &str, conf: Option<f32>, ear: Ear, urgent: bool, answering: bool, music_playing: bool) -> bool {
     let Some(c) = conf else { return true; };
     if !c.is_finite() { return false; }
+    // Настоящие «следующий» и «назад» приходили от 0,28, а с 0,21 за команду сошло имя «Алиса» (#589).
+    if ["следующ", "предыдущ", "назад"].iter().any(|word| fastcmd::norm_text(phrase).contains(word)) {
+        return c >= 0.25;
+    }
     let needed = if urgent { Ear::Keen } else if music_playing { Ear::Music } else { Ear::Factory };
     if ear > Ear::Keen && ear >= needed { return true; }
     let min = match (fastcmd::norm_text(phrase).as_str(), needed) {
@@ -9317,10 +9328,6 @@ fn spot_stop_accepted(phrase: &str, conf: Option<f32>, ear: Ear, urgent: bool, a
     };
     c >= min
 }
-    // Настоящие «следующий» и «назад» приходили от 0,28, а с 0,21 за команду сошло имя «Алиса» (#589).
-    if ["следующ", "предыдущ", "назад"].iter().any(|word| fastcmd::norm_text(phrase).contains(word)) {
-        return c >= 0.25;
-    }
 
 /// В самом ответе есть «стоп»: тихое «стоп» в микрофоне может оказаться его эхом.
 fn says_stop(reply: &str) -> bool {
@@ -9693,19 +9700,29 @@ mod tests {
         let open = GateCell { from: 1, turn: 1, verdict: None, owed: false };
         // Просьба по имени ещё без ответа, следом «мам, ты где?»: молча закончить нельзя, пока ответ не прозвучал.
         let owed = GateCell { from: 1, turn: 3, verdict: Some(true), owed: true };
-        assert_eq!(may_keep_quiet(true, false, owed, 3, "мам, ты где?", j), Quiet::Owed);
-        assert_eq!(may_keep_quiet(true, false, GateCell { owed: false, ..owed }, 3, "мам, ты где?", j), Quiet::Ok);
+        assert_eq!(may_keep_quiet(true, false, owed, 3, "мам, ты где?", j, false), Quiet::Owed);
+        assert_eq!(may_keep_quiet(true, false, GateCell { owed: false, ..owed }, 3, "мам, ты где?", j, false), Quiet::Ok);
         // Старые режимы — как раньше: отказ, только если позвали по имени.
-        assert_eq!(may_keep_quiet(false, true, closed, 1, "Джарвис опять тупит", j), Quiet::Ok);
-        assert_eq!(may_keep_quiet(false, true, closed, 1, "Джарвис, включи свет", j), Quiet::Called);
+        assert_eq!(may_keep_quiet(false, true, closed, 1, "Джарвис опять тупит", j, false), Quiet::Ok);
+        assert_eq!(may_keep_quiet(false, true, closed, 1, "Джарвис, включи свет", j, false), Quiet::Called);
         // Окно ещё не открыто: первая фраза без прежней проверки не пропускается.
-        assert_eq!(may_keep_quiet(true, false, closed, 1, "Джарвис опять тупит", j), Quiet::Called);
-        assert_eq!(may_keep_quiet(true, true, closed, 1, "Джарвис опять тупит", j), Quiet::Ok);
+        assert_eq!(may_keep_quiet(true, false, closed, 1, "Джарвис опять тупит", j, false), Quiet::Called);
+        assert_eq!(may_keep_quiet(true, true, closed, 1, "Джарвис опять тупит", j, false), Quiet::Ok);
+        // После отклика «Да?» модель имени не слышит: просьба или вопрос первой фразой — ему, остальное решает она.
+        for text in ["Включи мою волну", "какая погода завтра", "Поставь таймер на пять минут"] {
+            assert_eq!(may_keep_quiet(false, true, closed, 1, text, j, true), Quiet::Called, "{text}");
+            assert_eq!(may_keep_quiet(true, true, closed, 1, text, j, true), Quiet::Called, "{text}");
+            assert_eq!(may_keep_quiet(false, true, closed, 1, text, j, false), Quiet::Ok, "{text}");
+            assert_eq!(may_keep_quiet(false, true, closed, 2, text, j, true), Quiet::Ok, "следующая реплика: {text}");
+        }
+        for text in ["", "Мы вчера поздно пришли домой", "Джарвис опять тупит"] {
+            assert_eq!(may_keep_quiet(false, true, closed, 1, text, j, true), Quiet::Ok, "{text}");
+        }
         // В окне: чужая фраза — можно; по имени — отказ; рассказ о нём — можно; прежний текст с именем не мешает.
-        assert_eq!(may_keep_quiet(true, false, open, 2, "ты маме звонил?", j), Quiet::Ok);
-        assert_eq!(may_keep_quiet(true, false, open, 2, "Джарвис, а в субботу?", j), Quiet::Called);
-        assert_eq!(may_keep_quiet(true, false, open, 2, "Джарвис вчера такое учудил", j), Quiet::Ok);
-        assert_eq!(may_keep_quiet(true, false, open, 1, "Джарвис, какая погода?", j), Quiet::Ok);
+        assert_eq!(may_keep_quiet(true, false, open, 2, "ты маме звонил?", j, false), Quiet::Ok);
+        assert_eq!(may_keep_quiet(true, false, open, 2, "Джарвис, а в субботу?", j, false), Quiet::Called);
+        assert_eq!(may_keep_quiet(true, false, open, 2, "Джарвис вчера такое учудил", j, false), Quiet::Ok);
+        assert_eq!(may_keep_quiet(true, false, open, 1, "Джарвис, какая погода?", j, false), Quiet::Ok);
     }
 
     #[test]
@@ -10899,6 +10916,18 @@ mod tests {
     }
 
     #[test]
+    fn a_weak_name_under_music_is_checked_by_the_model() {
+        use super::name_under_music;
+        // Станция 2, 29.12: оклики под музыку, на которые колонка не ответила.
+        for heard in [0.57, 0.76, 0.77] {
+            assert!(name_under_music(heard, 0.0, true), "{heard}");
+        }
+        assert!(name_under_music(0.0, 0.6, true), "второй канал тоже в счёт");
+        assert!(!name_under_music(0.77, 0.0, false), "посреди речи — слова песни");
+        assert!(!name_under_music(0.53, 0.0, true), "похожее слово");
+    }
+
+    #[test]
     fn a_repeated_name_confirms_a_doubtful_call() {
         use super::repeat_confirms;
         // Станция 2: сомнительный оклик 0,70, через 3 с имя повторили с 0,93.
@@ -10915,18 +10944,6 @@ mod tests {
         // Станция 2: 0,82 и 0,83 после тишины — так зовут.
         assert!(named_after_silence(0.82, 0.01, 0.8, true));
         assert!(named_after_silence(0.0, 0.81, 0.8, true));
-    #[test]
-    fn a_weak_name_under_music_is_checked_by_the_model() {
-        use super::name_under_music;
-        // Станция 2, 29.12: оклики под музыку, на которые колонка не ответила.
-        for heard in [0.57, 0.76, 0.77] {
-            assert!(name_under_music(heard, 0.0, true), "{heard}");
-        }
-        assert!(name_under_music(0.0, 0.6, true), "второй канал тоже в счёт");
-        assert!(!name_under_music(0.77, 0.0, false), "посреди речи — слова песни");
-        assert!(!name_under_music(0.53, 0.0, true), "похожее слово");
-    }
-
         assert!(!named_after_silence(0.82, 0.0, 0.8, false), "посреди речи — проверяет модель");
         assert!(!named_after_silence(0.70, 0.0, 0.8, true), "ниже уверенного — проверяет модель");
         assert!(!named_after_silence(0.64, 0.0, 0.8, false));
@@ -12772,6 +12789,11 @@ end}"#).unwrap();
             super::parse_alice_player_frame("[info] Parsed frames=[personal_assistant.scenarios.music_play]"),
             None
         );
+        // «Выключи свет» на Миди (#579).
+        assert_eq!(
+            super::parse_alice_player_frame("[local_begemot_classifier.cpp:45] Parsed frames=[alice.iot.action.capability.on_off, alice.iot.turn_off_device, personal_assistant.scenarios.player.pause]"),
+            None
+        );
 
         assert!(super::is_jarvis_alice_log("routeDirective foo via AliceCapability, vins=jarvis-123"));
         assert!(super::is_jarvis_alice_log("requestId=jarvis-123"));
@@ -12810,11 +12832,6 @@ end}"#).unwrap();
         s.city = "private-test-city".into();
         let mut p: Profile = serde_json::from_str(r#"{"engine":"chatgpt","mode":"live"}"#).unwrap();
         assert!(serde_json::to_value(&p).unwrap().get("live_delegate_plugin").is_none());
-        // «Выключи свет» на Миди (#579).
-        assert_eq!(
-            super::parse_alice_player_frame("[local_begemot_classifier.cpp:45] Parsed frames=[alice.iot.action.capability.on_off, alice.iot.turn_off_device, personal_assistant.scenarios.player.pause]"),
-            None
-        );
         assert!(matches!(engine.brain(&p, None), Brain::Subscription(_)));
 
         p.live_delegate_plugin = "example-llm".into();
@@ -13084,6 +13101,9 @@ end}"#).unwrap();
         assert!(ok("стоп", Some(0.72), Ear::Factory, true, false));
 
         assert!(ok("стоп", None, Ear::Keen, false, false) && !ok("стоп", Some(f32::NAN), Ear::Factory, false, false));
+        // Трек: настоящие «следующий» 0,28 и «назад» 0,29 проходят, «Алиса» с 0,21 — нет (#589).
+        assert!(ok("следующий", Some(0.28), Ear::Music, false, true) && ok("назад", Some(0.29), Ear::Music, false, true));
+        assert!(!ok("следующий", Some(0.21), Ear::Music, false, true) && ok("дальше", Some(0.71), Ear::Factory, false, true));
         assert!(ok("громче", Some(0.20), Ear::Keen, true, false) && ok("хватит", Some(0.20), Ear::Music, false, true));
     }
 
@@ -13122,9 +13142,6 @@ end}"#).unwrap();
                 "playing": true,
                 "active": true,
                 "cur": {
-        // Трек: настоящие «следующий» 0,28 и «назад» 0,29 проходят, «Алиса» с 0,21 — нет (#589).
-        assert!(ok("следующий", Some(0.28), Ear::Music, false, true) && ok("назад", Some(0.29), Ear::Music, false, true));
-        assert!(!ok("следующий", Some(0.21), Ear::Music, false, true) && ok("дальше", Some(0.71), Ear::Factory, false, true));
                     "ID": "67890",
                     "Title": "Группа крови",
                     "Author": "КИНО",
