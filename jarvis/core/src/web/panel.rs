@@ -1058,6 +1058,7 @@ pub(super) fn install_theme_bytes(
     };
     // Плохие иконки или шрифт не повод отказываться от темы: ставим её без них и говорим почему.
     let mut warnings: Vec<String> = drop_foreign_css(&mut manifest, origin).into_iter().collect();
+    let css_skipped = !warnings.is_empty();
     match icon_packs::install_embedded(&app.data_dir, &icons, &manifest.name) {
         Ok(id) => manifest.icon_pack = id,
         Err(e) => warnings.push(format!("Иконки темы не загрузились: {e}")),
@@ -1079,7 +1080,7 @@ pub(super) fn install_theme_bytes(
             Ok::<(), std::io::Error>(())
         });
     }
-    Ok(json!({ "ok": true, "theme": theme_summary(&saved, false), "revision": revision, "warning": warnings.join(". ") }))
+    Ok(json!({ "ok": true, "theme": theme_summary(&saved, false), "revision": revision, "warning": warnings.join(". "), "css_skipped": css_skipped }))
 }
 
 #[derive(Deserialize)]

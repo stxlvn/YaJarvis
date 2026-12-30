@@ -314,8 +314,8 @@
 
   async function installTheme(item) {
     await run("inst:" + item.id, async () => {
-      await installCatalogTheme(item, true);
-      await refreshThemes();
+      // Стили темы могли не пройти проверку, но сама тема уже стоит: список обновляем в любом случае.
+      try { await installCatalogTheme(item, true); } finally { await refreshThemes(); }
       if (galleryTheme?.id === item.id) {
         galleryTheme = mergedThemes.find((t) => t.id === item.id) || galleryTheme;
       }

@@ -258,6 +258,16 @@ pub struct InstallThemeReq {
     pub official: bool,
     #[serde(default = "default_activate")]
     pub activate: bool,
+    /// Человек прочитал предупреждение и согласился подключить свои стили темы сообщества (#594).
+    #[serde(default)]
+    pub allow_css: bool,
+}
+
+impl InstallThemeReq {
+    /// Со стилями тема сообщества ставится, только если человек на это согласился.
+    fn community_origin(&self) -> ThemeOrigin {
+        if self.allow_css { ThemeOrigin::Owner } else { ThemeOrigin::Community }
+    }
 }
 
 fn default_activate() -> bool {
@@ -301,7 +311,7 @@ pub async fn catalog_install(State(app): State<App>, Tree(req): Tree<InstallThem
         req.default_branch.trim()
     };
     let fallback_name = repo.split('/').nth(1).unwrap_or(repo);
-    install_from_github_repo(&app, repo, branch, fallback_name, req.activate, ThemeOrigin::Community).await
+    install_from_github_repo(&app, repo, branch, fallback_name, req.activate, req.community_origin()).await
 }
 
 async fn install_from_github_repo(
@@ -393,6 +403,14 @@ mod tests {
             assert!(items.iter().any(|t| t["id"] == id), "{id}: тема не попадёт в каталог");
             assert!(!panel::is_builtin_id(id), "{id}: уже есть в ядре, поставить не получится");
         }
+    }
+
+    #[test]
+    fn community_css_needs_an_explicit_yes() {
+        let origin = |body: &str| serde_json::from_str::<InstallThemeReq>(body).unwrap().community_origin();
+        assert!(origin(r#"{"repo":"a/b"}"#) == ThemeOrigin::Community);
+        assert!(origin(r#"{"repo":"a/b","allow_css":false}"#) == ThemeOrigin::Community);
+        assert!(origin(r#"{"repo":"a/b","allow_css":true}"#) == ThemeOrigin::Owner);
     }
 
     #[test]
