@@ -99,13 +99,13 @@ pub fn official(item: &Value) -> Vec<String> {
 pub fn community(manifest: &Value) -> Vec<String> {
     declared(manifest).unwrap_or_else(|| {
         let provides: Vec<String> = serde_json::from_value(manifest["provides"].clone()).unwrap_or_default();
-        infer(&provides, manifest["widgets"].as_array().is_some_and(|w| !w.is_empty()))
+        infer(&provides, ["widgets", "metrics"].iter().any(|key| manifest[key].as_array().is_some_and(|w| !w.is_empty())))
     })
 }
 
 impl Manifest {
     pub fn plugin_types(&self) -> Vec<String> {
-        if self.types.is_empty() { infer(&self.provides, !self.widgets.is_empty()) } else { self.types.clone() }
+        if self.types.is_empty() { infer(&self.provides, !self.widgets.is_empty() || !self.metrics.is_empty()) } else { self.types.clone() }
     }
 
     pub(super) fn validate_types(&self) -> Result<(), String> {

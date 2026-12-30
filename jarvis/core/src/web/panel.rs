@@ -26,6 +26,7 @@ const NOTES_MAX: usize = 100;
 const NOTES_TEXT_MAX: usize = 500;
 const MAX_WIDGETS: usize = 32;
 const MAX_WIDGET_ROW: u8 = 120;
+const MAX_TILES: usize = 24;
 
 pub const ALLOWED_VARS: &[&str] = &[
     "--bg0",
@@ -1526,6 +1527,34 @@ pub async fn home_get(State(app): State<App>) -> Response {
     reply(StatusCode::OK, json!(home))
 }
 
+fn valid_widget_id(id: &str) -> bool {
+    !id.is_empty() && id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':'))
+}
+
+/// Плитки «Метрик колонки»: `config.tiles` — свой набор, порядок и размеры. Нет списка — стандартные шесть.
+fn validate_tiles(config: &mut Value) -> Result<(), String> {
+    let Some(tiles) = config.get_mut("tiles") else { return Ok(()) };
+    let list = tiles.as_array().ok_or("tiles должен быть списком")?;
+    if list.len() > MAX_TILES {
+        return Err(format!("Слишком много плиток (максимум {MAX_TILES})"));
+    }
+    let mut seen = HashSet::new();
+    let mut clean = Vec::new();
+    for tile in list {
+        let id = tile["id"].as_str().unwrap_or("");
+        if !valid_widget_id(id) {
+            return Err(format!("Некорректный ID плитки: {id}"));
+        }
+        if !seen.insert(id) {
+            return Err(format!("Повторяющаяся плитка: {id}"));
+        }
+        let span = |key: &str, max: u64| tile[key].as_u64().unwrap_or(1).clamp(1, max);
+        clean.push(json!({ "id": id, "w": span("w", 3), "h": span("h", 2) }));
+    }
+    *tiles = clean.into();
+    Ok(())
+}
+
 fn validate_home_widgets(widgets: &mut Vec<crate::settings::HomeWidgetPlacement>) -> Result<(), String> {
     if widgets.len() > MAX_WIDGETS {
         return Err("Слишком много виджетов на главной".into());
@@ -1533,8 +1562,11 @@ fn validate_home_widgets(widgets: &mut Vec<crate::settings::HomeWidgetPlacement>
     let mut seen = HashSet::new();
     for w in widgets.iter_mut() {
         w.id = w.id.trim().to_string();
-        if w.id.is_empty() || w.id.len() > 64 || !w.id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b':')) {
+        if !valid_widget_id(&w.id) {
             return Err(format!("Некорректный ID виджета: {}", w.id));
+        }
+        if w.id == "metrics" {
+            validate_tiles(&mut w.config)?;
         }
         if !seen.insert(w.id.clone()) {
             return Err(format!("Повторяющийся виджет: {}", w.id));
@@ -1820,6 +1852,7 @@ pub async fn widgets_list(State(app): State<App>) -> Response {
         json!({
             "home": home,
             "plugin_widgets": plugin_widgets,
+            "plugin_metrics": app.plugins.list_metrics(),
         }),
     )
 }
@@ -1846,6 +1879,13 @@ pub async fn widget_render(
             .unwrap_or(Value::Null)
     });
     match app.plugins.render_widget(&plugin_id, &widget_id, config, q.fresh).await {
+        Ok(view) => reply(StatusCode::OK, view),
+        Err(e) => bad(e),
+    }
+}
+
+pub async fn metric_render(State(app): State<App>, Path((plugin_id, metric_id)): Path<(String, String)>) -> Response {
+    match app.plugins.render_metric(&plugin_id, &metric_id).await {
         Ok(view) => reply(StatusCode::OK, view),
         Err(e) => bad(e),
     }
@@ -2150,7 +2190,8 @@ mod tests {
         let mut patch: HomePatch = serde_json::from_str(home).unwrap();
         let widgets = patch.widgets.as_mut().unwrap();
         validate_home_widgets(widgets).unwrap();
-        assert_eq!(widgets.len(), 3);
+        assert_eq!(widgets.len(), 4);
+        assert_eq!(widgets[2].config["tiles"][0], json!({ "id": "temp", "w": 2, "h": 1 }));
 
         // В таблице цветов описаны все допустимые имена.
         let doc = include_str!("../../../../docs/THEMES.md");
@@ -2223,6 +2264,23 @@ mod tests {
         fs::remove_dir_all(themes_root(&dir).join("del-me")).unwrap();
         assert!(list_custom_themes(&dir).is_empty());
         let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn tiles_of_the_metrics_block_are_checked() {
+        let check = |tiles: Value| {
+            let mut widgets = vec![crate::settings::HomeWidgetPlacement {
+                id: "metrics".into(), kind: "builtin".into(), config: json!({ "tiles": tiles }), ..Default::default()
+            }];
+            validate_home_widgets(&mut widgets).map(|()| widgets.remove(0).config["tiles"].clone())
+        };
+        let kept = check(json!([{ "id": "temp" }, { "id": "plugin:water-log:glasses", "w": 9, "h": 0, "x": 1 }])).unwrap();
+        assert_eq!(kept, json!([{ "id": "temp", "w": 1, "h": 1 }, { "id": "plugin:water-log:glasses", "w": 3, "h": 1 }]));
+        assert_eq!(check(json!([])).unwrap(), json!([]));
+        assert!(check(json!([{ "id": "temp" }, { "id": "temp" }])).is_err());
+        assert!(check(json!([{ "id": "<b>" }])).is_err());
+        assert!(check(json!("temp")).is_err());
+        assert!(check((0..=MAX_TILES).map(|n| json!({ "id": format!("t{n}") })).collect()).is_err());
     }
 
     #[test]

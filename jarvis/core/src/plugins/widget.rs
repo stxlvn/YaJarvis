@@ -1,6 +1,6 @@
 //! Виджеты главной страницы от Lua- и Rust-плагинов.
 //! Плагин объявляет виджеты в `plugin.json` (`widgets: [...]`) и отвечает на `panel.widget.render` / `panel.widget.action`.
-use super::{Host, Runtime, valid_id};
+use super::{Host, Manifest, Runtime, valid_id};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -202,7 +202,32 @@ fn render_cache() -> &'static Mutex<HashMap<(String, String), CachedView>> {
     C.get_or_init(|| Mutex::new(HashMap::new()))
 }
 
+/// Ответ плагина, пока он не старше `refresh_s`.
+pub(super) fn cached(key: &(String, String), refresh_s: u32) -> Option<Value> {
+    let ttl = Duration::from_secs(u64::from(refresh_s.clamp(5, 3600)));
+    render_cache().lock().unwrap().get(key).filter(|hit| hit.at.elapsed() < ttl).map(|hit| hit.data.clone())
+}
+
+pub(super) fn remember(key: (String, String), data: &Value) {
+    render_cache().lock().unwrap().insert(key, CachedView { at: Instant::now(), data: data.clone() });
+}
+
 impl Host {
+    /// Запущенный плагин и нужная часть его манифеста.
+    pub(super) fn running_part<T>(
+        &self,
+        plugin_id: &str,
+        part: impl FnOnce(&Manifest) -> Result<T, &'static str>,
+    ) -> Result<(Runtime, T), String> {
+        let g = self.inner.lock().unwrap();
+        let plugin = g.plugins.get(plugin_id).ok_or("Плагин не установлен")?;
+        let found = part(&plugin.manifest)?;
+        if !g.state.get(plugin_id).is_some_and(|s| s.enabled) {
+            return Err("Плагин выключен".into());
+        }
+        Ok((plugin.rt.clone().ok_or("Плагин не запущен")?, found))
+    }
+
     /// Список всех виджетов от включённых и запущенных плагинов.
     pub fn list_widgets(&self) -> Vec<Value> {
         let g = self.inner.lock().unwrap();
@@ -235,32 +260,12 @@ impl Host {
         config: Value,
         fresh: bool,
     ) -> Result<Value, String> {
-        let (runtime, spec) = {
-            let g = self.inner.lock().unwrap();
-            let plugin = g.plugins.get(plugin_id).ok_or("Плагин не установлен")?;
-            let spec = plugin
-                .manifest
-                .widgets
-                .iter()
-                .find(|w| w.id == widget_id)
-                .cloned()
-                .ok_or("Виджет не объявлен плагином")?;
-            if !g.state.get(plugin_id).is_some_and(|s| s.enabled) {
-                return Err("Плагин выключен".into());
-            }
-            let rt = plugin.rt.clone().ok_or("Плагин не запущен")?;
-            (rt, spec)
-        };
-
-        let ttl = Duration::from_secs(u64::from(spec.refresh_s.clamp(5, 3600)));
+        let (runtime, refresh_s) = self.running_part(plugin_id, |m| {
+            m.widgets.iter().find(|w| w.id == widget_id).map(|w| w.refresh_s).ok_or("Виджет не объявлен плагином")
+        })?;
         let key = (plugin_id.to_string(), widget_id.to_string());
-        if !fresh {
-            let c = render_cache().lock().unwrap();
-            if let Some(hit) = c.get(&key)
-                && hit.at.elapsed() < ttl
-            {
-                return Ok(hit.data.clone());
-            }
+        if !fresh && let Some(hit) = cached(&key, refresh_s) {
+            return Ok(hit);
         }
 
         let req = json!({ "id": widget_id, "config": config });
@@ -271,7 +276,7 @@ impl Host {
             _ => return Err("Этот тип плагина не поддерживает виджеты".into()),
         };
         let checked = checked_render(raw)?;
-        render_cache().lock().unwrap().insert(key, CachedView { at: Instant::now(), data: checked.clone() });
+        remember(key, &checked);
         Ok(checked)
     }
 
@@ -285,17 +290,9 @@ impl Host {
         if !valid_id(action) {
             return Err("Некорректный идентификатор действия".into());
         }
-        let runtime = {
-            let g = self.inner.lock().unwrap();
-            let plugin = g.plugins.get(plugin_id).ok_or("Плагин не установлен")?;
-            if !plugin.manifest.widgets.iter().any(|w| w.id == widget_id) {
-                return Err("Виджет не объявлен плагином".into());
-            }
-            if !g.state.get(plugin_id).is_some_and(|s| s.enabled) {
-                return Err("Плагин выключен".into());
-            }
-            plugin.rt.clone().ok_or("Плагин не запущен")?
-        };
+        let (runtime, ()) = self.running_part(plugin_id, |m| {
+            m.widgets.iter().any(|w| w.id == widget_id).then_some(()).ok_or("Виджет не объявлен плагином")
+        })?;
         let req = json!({ "id": widget_id, "action": action, "payload": payload });
         let raw = match runtime {
             Runtime::Process(p) => p.request("panel.widget.action", req, Duration::from_secs(15)).await?,

@@ -283,6 +283,9 @@ impl Vm {
         if !m.widgets.is_empty() && exports.get::<Option<Function>>("widget_render")?.is_none() {
             return Err(mlua::Error::external("Для widgets нужна функция widget_render"));
         }
+        if !m.metrics.is_empty() && exports.get::<Option<Function>>("metric_render")?.is_none() {
+            return Err(mlua::Error::external("Для metrics нужна функция metric_render"));
+        }
         let commands = exports.get::<Option<Function>>("command")?.is_some();
         let voice_command = exports.get::<Option<Function>>("voice_command")?.is_some();
         if voice_command != (!m.wake_phrase.is_empty() || !m.command_prefixes.is_empty()) {
@@ -404,6 +407,10 @@ impl Vm {
             "panel.widget.render" => {
                 self.budget_for(10);
                 self.exports.get::<Function>("widget_render")?
+            }
+            "panel.metric.render" => {
+                self.budget_for(10);
+                self.exports.get::<Function>("metric_render")?
             }
             "panel.widget.action" => {
                 self.budget_for(15);
@@ -628,6 +635,9 @@ impl Script {
     }
     pub(super) async fn widget_render(&self, args: Value) -> Result<Value, String> {
         self.request_timeout("panel.widget.render", args, Duration::from_secs(10)).await
+    }
+    pub(super) async fn metric_render(&self, args: Value) -> Result<Value, String> {
+        self.request_timeout("panel.metric.render", args, Duration::from_secs(10)).await
     }
     pub(super) async fn widget_action(&self, args: Value) -> Result<Value, String> {
         self.request_timeout("panel.widget.action", args, Duration::from_secs(15)).await
@@ -918,23 +928,43 @@ mod tests {
         host.load().await;
         (host, dir)
     }
-    /// Пример из docs/WIDGETS.md работает как написан.
-    #[tokio::test]
-    async fn documented_widget_counts_glasses() {
+    /// Плагин из примера в docs/WIDGETS.md: блоки `<prefix>manifest` и `<prefix>lua`.
+    async fn documented_plugin(id: &str, prefix: &str) -> (Arc<Host>, std::path::PathBuf) {
         let doc = include_str!("../../../../docs/WIDGETS.md");
         let code = |name: &str| {
-            let block = &doc[doc.find(&format!("<!-- проверяется тестом: {name} -->")).unwrap()..];
+            let block = &doc[doc.find(&format!("<!-- проверяется тестом: {prefix}{name} -->")).unwrap()..];
             let start = block.find("```").unwrap();
             let body = start + block[start..].find('\n').unwrap() + 1;
             block[body..body + block[body..].find("\n```").unwrap()].to_string()
         };
         let dir = std::env::temp_dir().join(format!("jarvis-doc-widget-{}", crate::settings::rand_hex(6)));
-        let plugin = dir.join("plugins/water-log");
+        let plugin = dir.join("plugins").join(id);
         std::fs::create_dir_all(&plugin).unwrap();
         std::fs::write(plugin.join("plugin.json"), code("manifest")).unwrap();
         std::fs::write(plugin.join("main.lua"), code("lua")).unwrap();
         let host = Host::new(dir.clone(), Hooks::default());
         host.load().await;
+        (host, dir)
+    }
+
+    #[tokio::test]
+    async fn documented_metric_shows_power() {
+        let (host, dir) = documented_plugin("power-meter", "metric-").await;
+        let listed = host.list_metrics();
+        assert_eq!((&listed[0]["id"], &listed[0]["title"]), (&json!("plugin:power-meter:power"), &json!("Чайник")), "{:?}", host.list());
+        assert!(host.list_widgets().is_empty());
+        let view = host.render_metric("power-meter", "power").await.unwrap();
+        assert_eq!((view["value"].as_f64(), &view["unit"], &view["tone"]), (Some(2000.0), &json!("Вт"), &json!("warn")));
+        assert_eq!(view["series"].as_array().unwrap().len(), 3);
+        assert!(host.render_metric("power-meter", "door").await.is_err());
+        host.stop_all().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Пример из docs/WIDGETS.md работает как написан.
+    #[tokio::test]
+    async fn documented_widget_counts_glasses() {
+        let (host, dir) = documented_plugin("water-log", "").await;
         assert_eq!(host.list_widgets()[0]["id"], "plugin:water-log:today", "{:?}", host.list());
         let view = host.render_widget("water-log", "today", Value::Null, false).await.unwrap();
         assert_eq!(view["blocks"][0]["value"], "0 из 8");

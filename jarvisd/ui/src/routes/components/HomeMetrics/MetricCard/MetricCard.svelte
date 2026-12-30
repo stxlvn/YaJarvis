@@ -3,13 +3,15 @@
 
   let { metric } = $props();
   let paths = $derived(sparkPaths(metric.series, 160, 46));
-  const show = (value) => String(value).replace(".", ",");
+  // Плитка плагина может показать слово вместо числа.
+  let word = $derived(typeof metric.value === "string");
+  const show = (value) => (typeof value === "number" ? String(value).replace(".", ",") : value);
 </script>
 
-<div class="kpi" id={"k-" + metric.id}>
+<div class="kpi" id={"k-" + metric.id} title={metric.error || (word ? metric.value : undefined)}>
   <span class="label">{metric.label}</span>
   <div class="value">
-    <b>{metric.value == null ? "—" : show(metric.value)}</b>
+    <b class={[word && "word", metric.tone && "tone-" + metric.tone]}>{metric.value == null ? "—" : show(metric.value)}</b>
     {#if metric.value != null}
       <span>{#if metric.total}<span class="detail">из {show(metric.total)}&nbsp;</span>{/if}{metric.unit}</span>
     {/if}
@@ -26,6 +28,7 @@
   .kpi {container-type:inline-size;overflow:hidden}
   .label {display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
   .value {min-width:0;overflow:hidden}
+  .value b {min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   .value span {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
   @container (max-width: 140px) {
     .detail {display:none}

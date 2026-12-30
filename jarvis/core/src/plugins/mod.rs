@@ -7,6 +7,7 @@ mod notes;
 pub mod card;
 pub mod realtime;
 pub mod types;
+pub mod metric;
 pub mod widget;
 pub mod wake_access;
 pub mod page;
@@ -495,6 +496,8 @@ pub struct Manifest {
     pub actions: Vec<card::CardAction>,
     #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::settings::by_tree")]
     pub widgets: Vec<widget::WidgetSpec>,
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "crate::settings::by_tree")]
+    pub metrics: Vec<metric::MetricSpec>,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub min_core: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -698,6 +701,7 @@ impl Manifest {
         }
         card::validate(&self.actions)?;
         widget::validate(&self.widgets)?;
+        metric::validate(&self.metrics)?;
         validate_settings(&self.settings, 0)?;
         self.validate_realtime()?;
         if self.name.trim().is_empty() {

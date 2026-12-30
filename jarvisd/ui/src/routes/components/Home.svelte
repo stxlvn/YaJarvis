@@ -27,6 +27,7 @@
   import HomeChat from "./HomeChat/HomeChat.svelte";
   import HomeLogs from "./HomeLogs/HomeLogs.svelte";
   import HomeMetrics from "./HomeMetrics/HomeMetrics.svelte";
+  import { BUILTIN_TILES, MAX_TILES, readTiles } from "./HomeMetrics/tiles.js";
   import { readOverview } from "./HomeOverview/overview.js";
   import HomePlayer from "./HomePlayer/HomePlayer.svelte";
   import HomeSchedule from "./HomeSchedule.svelte";
@@ -115,6 +116,7 @@
   let editTarget = $state("desktop"); // "desktop" | "mobile"
   let savingLayout = $state(false);
   let pluginWidgets = $state.raw([]);
+  let pluginMetrics = $state.raw([]);
   let draftColumns = $state(0);
   let draftDesktopWidgets = $state([]);
   let draftMobileWidgets = $state([]);
@@ -161,6 +163,7 @@
     try {
       const res = await loadHomeWidgetsMeta();
       pluginWidgets = res.plugin_widgets || [];
+      pluginMetrics = res.plugin_metrics || [];
     } catch { /* ignore */ }
   }
 
@@ -252,6 +255,23 @@
     setDraftWidgets(activeMobileMode ? updated : resolveCollisions(updated, cur.id));
   }
 
+  // Набор плиток тоже хранится в настройках виджета, поэтому у ПК и телефона он свой.
+  function setTiles(id, tiles) {
+    setDraftWidgets(draftWidgets.map((w) => (w.id === id ? { ...w, config: { ...w.config, tiles } } : w)));
+  }
+
+  function freeTiles(w) {
+    const used = readTiles(w.config?.tiles);
+    if (used.length >= MAX_TILES) return [];
+    return [...BUILTIN_TILES, ...pluginMetrics].filter((tile) => !used.some(({ id }) => id === tile.id));
+  }
+
+  function addTile(event, w) {
+    const id = event.currentTarget.value;
+    event.currentTarget.value = "";
+    if (id) setTiles(w.id, [...readTiles(w.config?.tiles), { id, w: 1, h: 1 }]);
+  }
+
   // Вид обложки хранится в настройках самого виджета, поэтому у ПК и телефона он свой.
   const coverOf = (w) => (w.config?.cover === "full" ? "full" : "card");
 
@@ -333,7 +353,7 @@
   function beginPointerOp(e, w, mode) {
     if (!editing || e.button !== 0) return;
     if (mode === "drag" && activeMobileMode) return;
-    if (mode === "drag" && e.target?.closest?.(".hw-bar-btns button, .hw-rs")) return;
+    if (mode === "drag" && e.target?.closest?.(".hw-bar-btns :is(button, select), .hw-rs")) return;
     e.preventDefault();
     e.stopPropagation();
     const { colStep, rowStep } = gridMetrics();
@@ -692,6 +712,14 @@
               <b>{widgetTitle(w)}</b>
             </span>
             <div class="hw-bar-btns">
+              {#if w.id === "metrics" && freeTiles(w).length}
+                <select class="hw-tile-add" aria-label="Добавить плитку" onchange={(e) => addTile(e, w)}>
+                  <option value="">+ Плитка</option>
+                  {#each freeTiles(w) as tile (tile.id)}
+                    <option value={tile.id}>{tile.title}{tile.plugin_name ? ` (${tile.plugin_name})` : ""}</option>
+                  {/each}
+                </select>
+              {/if}
               <button type="button" class="btn sm ghost hw-mob-btn" disabled={idx === 0} onclick={() => moveWidgetOrder(idx, -1)} aria-label="Выше">{@html icon("up")}</button>
               <button type="button" class="btn sm ghost hw-mob-btn" disabled={idx === activeWidgets.length - 1} onclick={() => moveWidgetOrder(idx, 1)} aria-label="Ниже">{@html icon("down")}</button>
               <button type="button" class="btn sm ghost danger" onclick={() => removeWidget(idx)} aria-label="Убрать виджет">{@html icon("x")}</button>
@@ -699,12 +727,12 @@
           </div>
         {/if}
 
-        <div class="hw-body" inert={editing || undefined}>
+        <div class="hw-body" inert={editing && w.id !== "metrics" || undefined}>
           {#if w.kind === "plugin"}
             {@const pm = pluginMeta(w)}
             <PluginWidget pluginId={pm.plugin_id} widgetId={pm.widget_id} title={pm.title} refreshS={pm.refresh_s} />
           {:else if w.id === "metrics"}
-            <HomeMetrics bind:this={metrics} />
+            <HomeMetrics bind:this={metrics} grid tiles={w.config?.tiles} plugins={pluginMetrics} {editing} onchange={(tiles) => setTiles(w.id, tiles)} />
           {:else if w.id === "chat"}
             <section class="tg" id="home-chat" aria-label="Переписка с ассистентом">
               <HomeChat {poll} {overview} bind:this={chat} />
@@ -914,9 +942,7 @@
   .hw-body { container: hw / size; flex: 1; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; border-radius: var(--radius, 16px); }
   .hw-body > :global(.card),
   .hw-body > :global(.music-panel),
-  .hw-body > :global(.tg),
-  .hw-body > :global(.kpis) { flex: 1; height: 100%; min-height: 0; }
-  .hw-slot :global(.kpis),
+  .hw-body > :global(.tg) { flex: 1; height: 100%; min-height: 0; }
   .hw-slot :global(.tg),
   .hw-slot :global(.music-panel),
   .hw-slot :global(.agenda),
@@ -937,45 +963,6 @@
   .hw-body :global(input::placeholder) { text-overflow: ellipsis; }
   @container hw (max-width: 230px) {
     .hw-body > :global(.hw-w .hw-refresh) { display: none; }
-  }
-
-  /* Метрики: число не ложится на график. В низких плитках график справа, в высоких снизу. */
-  .hw-body > :global(.kpis) { height: 100%; align-content: stretch; grid-auto-rows: minmax(0, 1fr) !important; grid-template-columns: repeat(6, minmax(0, 1fr)) !important; gap: clamp(6px, 1.6cqi, 14px) !important; }
-  .hw-body > :global(.kpis .kpi) { display: flex !important; min-height: 0 !important; height: 100%; justify-content: flex-start; gap: clamp(1px, 1.5cqh, 6px) !important; padding: clamp(10px, 9cqh, 16px) clamp(10px, 1.8cqi, 18px) !important; overflow: hidden; }
-  .hw-body > :global(.kpis .kpi:last-child:nth-child(odd)) { grid-column: auto !important; }
-  .hw-body > :global(.kpis .kpi .value b) { font-size: clamp(19px, min(3cqi, 18cqh), 36px) !important; line-height: 1.15 !important; }
-  .hw-body > :global(.kpis .kpi .spark) { height: 34% !important; }
-  @container hw (max-width: 560px) {
-    .hw-body > :global(.kpis) { grid-template-columns: repeat(6, minmax(0, 1fr)) !important; }
-    .hw-body > :global(.kpis .kpi) { grid-column: span 3 !important; }
-    .hw-body > :global(.kpis .kpi:last-child:nth-child(odd)) { grid-column: 1 / -1 !important; }
-    .hw-body > :global(.kpis .kpi .value b) { font-size: clamp(19px, min(7cqi, 8.5cqh), 36px) !important; }
-    .hw-body > :global(.kpis .kpi .spark) { height: 28% !important; }
-    .hw-body > :global(.kpis .kpi .label) { font-size: clamp(10.5px, 5.6cqi, 13px) !important; }
-  }
-  /* Шести плиткам в ряд здесь тесно */
-  @container hw (min-width: 561px) and (max-width: 720px) {
-    .hw-body > :global(.kpis) { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; }
-    .hw-body > :global(.kpis .kpi .value b) { font-size: clamp(19px, min(4.4cqi, 9cqh), 36px) !important; }
-  }
-  @container hw ((max-width: 560px) and (max-height: 290px)) or ((max-width: 720px) and (max-height: 250px)) {
-    .hw-body > :global(.kpis) { gap: 6px !important; }
-    .hw-body > :global(.kpis .kpi) { justify-content: center; gap: 1px !important; padding: 4px 8px !important; border-radius: 12px !important; }
-    .hw-body > :global(.kpis .kpi .label) { font-size: 11px !important; line-height: 14px !important; }
-    .hw-body > :global(.kpis .kpi .value b) { font-size: clamp(15px, 8cqh, 20px) !important; }
-    .hw-body > :global(.kpis .kpi .value span) { font-size: 10.5px !important; }
-    .hw-body > :global(.kpis .kpi .detail) { display: none; }
-    .hw-body > :global(.kpis .kpi .spark) { left: auto; right: 0; width: 38% !important; height: 60% !important; opacity: .5 !important; }
-  }
-  @container hw (max-width: 240px) {
-    .hw-body > :global(.kpis .kpi) { padding-inline: 6px !important; }
-  }
-  @container hw (max-width: 180px) {
-    .hw-body > :global(.kpis .kpi .label) { font-size: 9.5px !important; }
-  }
-  /* Два ряда по три плитки */
-  @container hw (max-width: 560px) and (min-width: 321px) and (max-height: 195px) {
-    .hw-body > :global(.kpis .kpi) { grid-column: span 2 !important; }
   }
 
   /* Плеер: от компактного S до обложки по центру в высоких слотах */
@@ -1222,6 +1209,8 @@
   .hw-bar-btns { display: flex; align-items: center; gap: 4px; flex: none; }
   .hw-bar-btns button { cursor: pointer; min-height: 26px; padding: 0 7px; }
   .hw-mob-btn { display: none; }
+  .hw-tile-add { width: 78px; min-height: 0; height: 18px; padding: 0 4px; border: 0; border-radius: 999px; background: none; color: var(--acc-ink); font-size: inherit; font-weight: 600; cursor: pointer; }
+  .is-mobile-grid .hw-tile-add { height: 36px; font-size: 13px; }
   .hw-bar-btns .hw-cover-btn { min-width: 0; color: var(--acc-ink); font-size: inherit; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
   /* Ручки размера: четыре стороны и четыре угла */

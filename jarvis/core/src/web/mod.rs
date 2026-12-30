@@ -389,6 +389,7 @@ pub fn router(app: App) -> Router {
         .route("/api/panel/widgets", get(panel::widgets_list))
         .route("/api/panel/widgets/plugin/{plugin_id}/{widget_id}", get(panel::widget_render))
         .route("/api/panel/widgets/plugin/{plugin_id}/{widget_id}/action", post(panel::widget_action))
+        .route("/api/panel/metrics/plugin/{plugin_id}/{metric_id}", get(panel::metric_render))
         .route("/api/panel/notes", get(panel::notes_list).post(panel::notes_create))
         .route("/api/panel/notes/{id}", put(panel::notes_update).delete(panel::notes_delete))
         .route("/api/panel/weather", get(panel::weather_get))

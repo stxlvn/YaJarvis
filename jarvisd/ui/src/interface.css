@@ -417,11 +417,6 @@ dialog:is(.schedule-sheet,.schedule-dialog)::-webkit-scrollbar {display:none}
     max-width:440px;
     margin-inline:auto;
   }
-  .app .view[data-route=home] .dashboard.custom-grid .kpis{
-    grid-template-columns:repeat(auto-fit,minmax(130px,1fr));
-    height:100%;
-    align-content:stretch;
-  }
   .app .view[data-route=home] .dashboard.custom-grid .home-logs{
     contain:none;height:100%;min-height:0;max-height:none;overflow:hidden;
   }
