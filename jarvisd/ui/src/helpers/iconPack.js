@@ -31,6 +31,7 @@ export const ICON_NAMES = {
   send: "arrow-up paper-plane send-2 paper-plane-tilt send-plane",
   repeat: "arrows-repeat loop", shuffle: "arrows-shuffle random",
   radio: "broadcast antenna radio-tower wifi-tethering signal",
+  book: "book-open book-open-text open-book menu-book auto-stories docs",
   ext: "external-link arrow-square-out open-in-new arrow-up-right box-arrow-up-right up-right-from-square arrow-top-right-on-square",
   video: "square-play play-circle circle-play smart-display youtube brand-youtube",
   bluetooth: "bluetooth-b", full: "maximize fullscreen corners-out arrows-maximize expand arrows-pointing-out",

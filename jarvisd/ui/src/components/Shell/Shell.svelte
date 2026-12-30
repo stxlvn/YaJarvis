@@ -6,7 +6,7 @@
   import HouseCall from "./HouseCall.svelte";
   import QuickFind from "./QuickFind.svelte";
   import { onMount, setContext, untrack } from "svelte";
-  import { act, api, icon, observePills, tip, toast } from "#helpers/core.js";
+  import { act, api, icon, observePills, tip, toast, WIKI_URL } from "#helpers/core.js";
   import { reload } from "#state/panelState.js";
   import { subscribeMusic } from "#state/player.js";
   import { closeWizard, wizardRequest } from "#state/wizard.js";
@@ -302,6 +302,7 @@
       <div class="nav-sep"></div>
       <a class="open-preferences" href="/speaker#audio" class:on={modal} data-page="settings">{@html icon("tune")}Настройки{#if sidebar?.updateAvailable || hasPluginUpdates}<span class="dot"></span>{:else if fresh.size}<span class="dot" role="img" aria-label="Есть новое" title="Есть новое"></span>{/if}</a>
 
+      <a class="wiki" href={WIKI_URL} target="_blank" rel="noopener noreferrer">{@html icon("book")}Wiki проекта<span class="wiki-ext">{@html icon("ext")}</span></a>
     </nav>
     <div class="spacer"></div>
     <button class="navbtn" id="logout" type="button" onclick={logout}>{@html icon("logout")}Выйти</button>
@@ -405,6 +406,8 @@
 <div id="toast" class="toast" role="status" popover="manual"></div>
 
 <style>
+  .wiki-ext {display:flex;margin-left:auto;opacity:.55}
+  .wiki-ext :global(.ic) {width:14px;height:14px}
   .phone-dock {display:none}
   .phone-foot {display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:28px;color:var(--fg3);font-size:13px}
   .phone-foot .btn {min-height:44px;margin-left:-12px}

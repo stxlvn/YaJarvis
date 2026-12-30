@@ -138,7 +138,7 @@ font.json           свой шрифт
 
 Имена, которые знает панель:
 
-`home` `grid` `music` `tune` `plus` `minus` `x` `search` `right` `left` `up` `down` `edit` `trash` `play` `pause` `stop` `skip` `prev` `link` `speaker` `voice` `mute` `done` `todo` `mic` `read` `sent` `check` `send` `repeat` `shuffle` `radio` `ext` `video` `bluetooth` `full` `shield` `cloud` `wifi` `clock` `sun` `moon` `puzzle` `upload` `download` `bolt` `heart` `refresh` `list` `telegram` `terminal` `logout` `pin` `eye` `eyeOff` `palette` `grip` `bulb` `main` `thermo` `fan` `drop` `plug` `blinds` `vacuum` `tv` `lock` `camera` `gauge` `door` `motion` `dots` `gear` `sunrise` `sensor` `arrowDown` `sliders` `sparkles`
+`home` `grid` `music` `tune` `plus` `minus` `x` `search` `right` `left` `up` `down` `edit` `trash` `play` `pause` `stop` `skip` `prev` `link` `speaker` `voice` `mute` `done` `todo` `mic` `read` `sent` `check` `send` `repeat` `shuffle` `radio` `ext` `book` `video` `bluetooth` `full` `shield` `cloud` `wifi` `clock` `sun` `moon` `puzzle` `upload` `download` `bolt` `heart` `refresh` `list` `telegram` `terminal` `logout` `pin` `eye` `eyeOff` `palette` `grip` `bulb` `main` `thermo` `fan` `drop` `plug` `blinds` `vacuum` `tv` `lock` `camera` `gauge` `door` `motion` `dots` `gear` `sunrise` `sensor` `arrowDown` `sliders` `sparkles`
 
 ### Свой шрифт в файле
 

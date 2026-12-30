@@ -2,7 +2,7 @@
   import { onMount } from "svelte";
   import { goto } from "$app/navigation";
   import { page } from "$app/state";
-  import { api, icon, TELEGRAM_URL, toast } from "#helpers/core.js";
+  import { api, icon, TELEGRAM_URL, toast, WIKI_URL } from "#helpers/core.js";
   import { askLeave, trackDraft } from "#helpers/drafts.js";
   import { COLS, MAX_H, clamp, resizeBox, shrinkNeighbours } from "#helpers/homeGrid.js";
   import {
@@ -581,6 +581,7 @@
       <button type="button" class="btn sm primary home-edit-act" disabled={savingLayout} onclick={saveEdit}>{savingLayout ? "Сохраняю…" : "Сохранить"}</button>
       <button type="button" class="btn sm ghost home-edit-act" disabled={savingLayout} onclick={cancelEdit}>Отмена</button>
     {/if}
+    <a class="device-status wiki-link home-hide-edit-mob" href={WIKI_URL} target="_blank" rel="noopener noreferrer" title="Wiki проекта: инструкции и ответы">{@html icon("book")}Wiki</a>
     <a class="device-status home-hide-edit-mob" href="/speaker">
       <i class:online={overview.micOnline && !overview.micMuted}></i>
       {overview.micMuted ? "Микрофон выкл." : overview.micOnline ? "На связи" : "Нет микрофона"}
@@ -817,6 +818,9 @@
 
 <style>
   .home-head-actions { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+  .device-status.wiki-link { grid-area: auto; gap: 7px; font-weight: 600; }
+  .device-status.wiki-link :global(.ic) { margin: 0; color: var(--acc-ink); }
+  @media (max-width: 350px) { .device-status.wiki-link :global(.ic) { display: none; } }
   .home-head-btn { min-height: 36px; gap: 6px; white-space: nowrap; }
   .home-editor { display: grid; gap: 8px; margin-bottom: var(--space); padding: 11px 15px; }
   .he-top { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px; }

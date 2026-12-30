@@ -4,6 +4,8 @@ import { S, refreshRoute, reload, showGate } from "#state/panelState.js";
 // Веб-настройки Джарвиса на колонке. CSP запрещает inline-стили и обработчики.
 
 export const TELEGRAM_URL = "https://t.me/+xAN2r1SymYY5NTli";
+/** Wiki проекта. Страница на GitHub сама ведёт сюда. */
+export const WIKI_URL = "https://docs.neewfpv.com/yajarvis/";
 
 export const $ = (s, el = document) => el.querySelector(s);
 export const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -38,6 +40,7 @@ export const ICONS = {
   music: `<path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/>`,
   radio: `<path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9M7.8 16.2c-2.3-2.3-2.3-6.1 0-8.5M16.2 7.8c2.3 2.3 2.3 6.1 0 8.5M19.1 4.9C23 8.8 23 15.1 19.1 19"/><circle cx="12" cy="12" r="2"/>`,
   plus: `<path d="M5 12h14M12 5v14"/>`,
+  book: `<path d="M12 7v14M3 18a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h5a4 4 0 0 1 4 4 4 4 0 0 1 4-4h5a1 1 0 0 1 1 1v13a1 1 0 0 1-1 1h-6a3 3 0 0 0-3 3 3 3 0 0 0-3-3z"/>`,
   ext: `<path d="M15 3h6v6M10 14 21 3M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>`,
   minus: `<path d="M5 12h14"/>`,
   video: `<path d="M10 7.75a.75.75 0 0 1 1.142-.638l3.664 2.249a.75.75 0 0 1 0 1.278l-3.664 2.25a.75.75 0 0 1-1.142-.64z"/><path d="M7 21h10"/><rect width="20" height="14" x="2" y="3" rx="2"/>`,
