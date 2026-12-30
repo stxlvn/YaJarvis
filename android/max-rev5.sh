@@ -22,7 +22,8 @@ esac
 [ "$(getprop ro.product.cpu.abi)" = arm64-v8a ] || die 'Expected arm64-v8a'
 [ -w "$base" ] || die 'Bundle directory is not writable'
 [ "${#base}" -le 80 ] || die 'Use a shorter path for the microphone socket'
-for bin in jarvisd vqe-bridge mini1-pcm aaudio-sink; do
+for bin in jarvisd vqe-bridge mini1-pcm aaudio-sink spotcmd; do
+    if [ "$bin" = spotcmd ] && [ ! -e "$bin" ] && [ ! -L "$bin" ]; then continue; fi
     [ -f "$bin" ] && [ -x "$bin" ] && [ ! -L "$bin" ] || die "Missing or not executable: $bin"
 done
 for flag in no-alice no-mic jarvisd.sh; do

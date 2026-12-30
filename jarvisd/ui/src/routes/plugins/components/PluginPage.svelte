@@ -6,7 +6,7 @@
   import { reload, refreshRoute } from "#state/panelState.js";
   import { api, toast } from "#helpers/core.js";
   import { removeConnectionPlugin, setConnectionPluginEnabled, updateConnectionPlugin, uploadConnectionPlugin } from "#state/connections.js";
-  import { PL_KIND, plCatItem, plHasUpdate, plInstalled, plLoad, plSize, plSourceUrl } from "#state/plugins.js";
+  import { PL_KIND, plCanRepair, plCatItem, plHasUpdate, plInstalled, plLoad, plSize, plSourceUrl } from "#state/plugins.js";
   import PluginSettings from "../../connections/[...openKey]/components/ConnectionDialog/PluginSettings.svelte";
   import PluginName from "./PluginName.svelte";
   import PluginAccess from "#components/PluginAccess.svelte";
@@ -127,8 +127,12 @@
     </div>
     <div class="f">
       <label for="plugin-update">Версия</label>
-      {#if plHasUpdate(installed, update)}
+      {#if plCanRepair(installed, update)}
+        <button id="plugin-update" class="btn" type="button" onclick={(event) => updateConnectionPlugin(installed.id, event.currentTarget)}>Восстановить из каталога</button>
+      {:else if plHasUpdate(installed, update)}
         <button id="plugin-update" class="btn" type="button" onclick={(event) => updateConnectionPlugin(installed.id, event.currentTarget)}>Обновить до {update.version || update.release_tag}</button>
+      {:else if installed.repair_available}
+        <span class="ctl">Нужен пакет из официального каталога</span>
       {:else}
         <span class="ctl">Последняя</span>
       {/if}

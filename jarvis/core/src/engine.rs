@@ -1558,7 +1558,7 @@ fn lang_name(l: &str) -> &'static str {
 /// Чего не хватает, чтобы говорить выбранным движком ("" — всё на месте).
 pub fn key_missing(host: &Host, s: &Settings, engine: &str) -> String {
     let id = match engine {
-        "" => return "Выберите голосовой движок в настройках ассистента".into(),
+        "" => return crate::voice_error::ENGINE_MISSING.into(),
         "live" => "openai",
         "eleven_realtime" => "elevenlabs",
         id => id,
@@ -1576,7 +1576,7 @@ pub fn key_missing(host: &Host, s: &Settings, engine: &str) -> String {
         "chatgpt" if !chatgpt::signed_in(&s.chatgpt) => "не выполнен вход в ChatGPT — войдите в «Подключениях»".into(),
         "chatgpt" => chatgpt::voice_limit().unwrap_or_default(),
         "live" | "openai" => if s.openai_key.is_empty(){"Добавьте ключ OpenAI в «Подключениях»".into()}else{String::new()},
-        "gemini" => if s.gemini_key.is_empty() && s.gemini_keys.is_empty(){"Добавьте ключ Gemini в «Подключениях»".into()}else{String::new()},
+        "gemini" => if s.gemini_key.is_empty() && s.gemini_keys.is_empty(){crate::voice_error::GEMINI_KEY_MISSING.into()}else{String::new()},
         "grok" => if s.grok_key.is_empty(){"Добавьте ключ Grok в «Подключениях»".into()}else{String::new()},
         "elevenlabs"|"eleven_realtime"=>if s.elevenlabs_key.is_empty(){"Добавьте ключ ElevenLabs в «Подключениях»".into()}else{String::new()},
         id if !crate::plugin_voice::RESERVED.contains(&id) && host.supports_realtime(id) => String::new(),
@@ -5518,7 +5518,8 @@ impl Engine {
             "classic"
         } else {
             match p.engine.as_str() {
-                "" | "live" => "openai",
+                "" => "unconfigured",
+                "live" => "openai",
                 "eleven_realtime" => "elevenlabs",
                 id => id,
             }

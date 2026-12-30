@@ -39,3 +39,5 @@ testdata/private/
 jarvis/target/
 android/vqe-bridge-arm64
 android/aaudio-sink-arm64
+android/android-pcm-arm64
+android/dns-stub-arm64

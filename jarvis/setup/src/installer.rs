@@ -231,6 +231,8 @@ struct Speaker {
     su_bin: Option<String>,
     #[serde(skip)]
     has_aaudio: bool,
+    #[serde(skip)]
+    has_maind: bool,
 }
 
 #[derive(Default)]
@@ -1151,6 +1153,7 @@ done"#;
             mini1_pcm: false,
             su_bin,
             has_aaudio,
+            has_maind,
             ..Default::default()
         };
         if sp.problems.is_empty()
@@ -1458,19 +1461,47 @@ async fn install(State(app): State<App>, input: Result<Json<Install>, JsonReject
     app.start(async move { install_on(&work, input).await })
 }
 
-const ANDROID_UNINSTALL_SH: &str = r#"set -eu
-if [ -x /system/bin/busybox-smp ]; then pidof() { /system/bin/busybox-smp pidof "$@"; }; fi
-d=/data/local/jarvis
-if [ -x "$d/stop-max.sh" ]; then
-    sh "$d/stop-max.sh" --full || true
-else
-    for name in jarvisd dns-stub; do
-        for p in $(pidof "$name" 2>/dev/null || true); do kill "$p" 2>/dev/null || true; done
+// На некоторых прошивках Android 6 pidof возвращает все процессы независимо
+// от имени. Проверяем путь даже после атомарной замены запущенного файла.
+const ANDROID_PROCESS_SH: &str = r#"jarvis_pids() {
+    found=1
+    for proc in /proc/[0-9]*; do
+        IFS= read -r comm 2>/dev/null < "$proc/comm" || continue
+        [ "$comm" = "$1" ] || continue
+        exe=$(readlink "$proc/exe" 2>/dev/null) || continue
+        case "$exe" in
+            "$d/$1"|"$d/$1 (deleted)") echo "${proc##*/}"; found=0 ;;
+        esac
     done
-    [ -x "$d/max-mic.sh" ] && sh "$d/max-mic.sh" off || true
-fi
+    return "$found"
+}
+stop_jarvis_process() {
+    pids=$(jarvis_pids "$1" || true)
+    [ -n "$pids" ] || return 0
+    for p in $pids; do kill "$p" 2>/dev/null || true; done
+    i=0
+    while [ "$i" -lt 25 ] && jarvis_pids "$1" >/dev/null; do
+        i=$((i + 1))
+        sleep 0.2
+    done
+    for p in $(jarvis_pids "$1" || true); do kill -9 "$p" 2>/dev/null || true; done
+}"#;
+
+fn android_uninstall_script(preview: bool) -> String {
+    let (dir, stop) = if preview {
+        (ANDROID_REV5_DIR, "stop_jarvis_process vqe-bridge")
+    } else {
+        (ANDROID_ROOT_DIR, r#"stop_jarvis_process dns-stub
+if [ -x "$d/max-mic.sh" ]; then sh "$d/max-mic.sh" off || true; fi"#)
+    };
+    format!(r#"set -eu
+d={dir}
+{ANDROID_PROCESS_SH}
+stop_jarvis_process jarvisd
+{stop}
 rm -rf "$d"
-echo gone"#;
+echo gone"#)
+}
 
 async fn uninstall(State(app): State<App>, input: Result<Json<Address>, JsonRejection>) -> Response {
     let Ok(Json(input)) = input else {
@@ -1489,19 +1520,13 @@ async fn uninstall(State(app): State<App>, input: Result<Json<Address>, JsonReje
             }
             if speaker.root {
                 work.log("Останавливаю YaJarvis и снимаю перехват микрофона…");
-                work.conn_shell(&conn, ANDROID_UNINSTALL_SH, speaker.su_bin.as_deref()).await?;
+                work.conn_shell(&conn, &android_uninstall_script(false), speaker.su_bin.as_deref()).await?;
                 work.log("Готово. YaJarvis удалён с колонки без перезагрузки");
                 return Ok(String::new());
             }
             if speaker.android_mode == "max-rev5" {
                 work.log("Удаляю папку превью /data/local/tmp/yj-rev5…");
-                let script = r#"set -eu
-for name in vqe-bridge jarvisd; do
-    for p in $(pidof "$name" 2>/dev/null || true); do kill "$p" 2>/dev/null || true; done
-done
-rm -rf /data/local/tmp/yj-rev5
-echo gone"#;
-                work.conn_shell(&conn, script, None).await?;
+                work.conn_shell(&conn, &android_uninstall_script(true), None).await?;
                 work.log("Готово. Папка превью удалена");
                 return Ok(String::new());
             }
@@ -2274,7 +2299,7 @@ fn unpack_android(bytes: Vec<u8>, dir: &Path) -> Result<BTreeMap<String, String>
     Ok(sums)
 }
 
-fn android_files_for_mode(mode: &str, has_aaudio: bool) -> Vec<&'static str> {
+fn android_files_for_mode(mode: &str, has_aaudio: bool, has_maind: bool) -> Vec<&'static str> {
     match mode {
         "max-root" => vec![
             "jarvisd",
@@ -2298,16 +2323,17 @@ fn android_files_for_mode(mode: &str, has_aaudio: bool) -> Vec<&'static str> {
             "spotcmd",
             "android-pcm",
         ],
-        "max-rev5" => vec![
-            "jarvisd",
-            "wake.bin",
-            "oww.bin",
-            "wake_oww.bin",
-            "aaudio-sink",
-            "mini1-pcm",
-            "vqe-bridge",
-            "max-rev5.sh",
-        ],
+        "max-rev5" => {
+            let mut list = vec![
+                "jarvisd", "wake.bin", "oww.bin", "wake_oww.bin",
+                "aaudio-sink", "mini1-pcm", "vqe-bridge", "max-rev5.sh",
+            ];
+            // На прошивках с maind ядро ищет отдельный Bionic-распознаватель команд.
+            if has_maind {
+                list.push("spotcmd");
+            }
+            list
+        }
         _ => {
             let mut list = vec!["jarvisd", "wake.bin", "oww.bin", "wake_oww.bin", "dns-stub"];
             if has_aaudio {
@@ -2336,7 +2362,15 @@ fn android_install_script(
             r#"set -eu
 umask 077
 d={ANDROID_REV5_DIR}; s={stage}
+if [ -L "$d" ] || [ -L "$d/spotcmd" ] || [ -d "$d/spotcmd" ] || [ -L "$s/spotcmd" ]; then
+    echo "Unsafe rev5 preview path" >&2
+    exit 1
+fi
 mkdir -p "$d"
+if [ -f "$s/spotcmd" ] && [ -f /system/vendor/quasar/maind ]; then
+    chmod 700 "$s/spotcmd"
+    mv -f "$s/spotcmd" "$d/spotcmd"
+fi
 for f in jarvisd vqe-bridge aaudio-sink mini1-pcm max-rev5.sh; do
     cp -f "$s/$f" "$d/$f.new"
     chmod 700 "$d/$f.new"
@@ -2418,7 +2452,7 @@ fi"#
 d={ANDROID_ROOT_DIR}; data="$d/data"; s={stage}
 mkdir -p "$data" /tmp/jarvisd
 chmod 755 /tmp/jarvisd
-if [ -x /system/bin/busybox-smp ]; then pidof() {{ /system/bin/busybox-smp pidof "$@"; }}; fi
+{ANDROID_PROCESS_SH}
 if [ -f "$d/jarvisd" ]; then
     cp -f "$d/jarvisd" "$d/jarvisd.prev"
 fi
@@ -2440,12 +2474,7 @@ done
 {backup_block}
 {seed_block}
 rm -f "$s/seed.json"
-for p in $(pidof dns-stub 2>/dev/null || true); do kill "$p" 2>/dev/null || true; done
-i=0
-while [ "$i" -lt 5 ] && pidof dns-stub >/dev/null 2>&1; do
-    i=$((i + 1))
-    sleep 1
-done
+stop_jarvis_process dns-stub
 dns1=""
 for n in 1 2 3 4; do
     v=$(getprop "net.dns$n" 2>/dev/null || true)
@@ -2459,21 +2488,7 @@ if [ "$dns1" = "1.1.1.1" ]; then dns2="8.8.8.8"; else dns2="1.1.1.1"; fi
 setsid "$d/dns-stub" "$dns1" "$dns2" </dev/null >>"$d/dns-stub.log" 2>&1 &
 sleep 1
 {mic_block}
-old=$(pidof jarvisd 2>/dev/null || true)
-if [ -n "$old" ]; then
-    for p in $old; do kill "$p" 2>/dev/null || true; done
-    i=0
-    while [ "$i" -lt 25 ]; do
-        pidof jarvisd >/dev/null 2>&1 || break
-        i=$((i + 1))
-        sleep 0.2
-    done
-    rem=$(pidof jarvisd 2>/dev/null || true)
-    if [ -n "$rem" ]; then
-        for p in $rem; do kill -9 "$p" 2>/dev/null || true; done
-        sleep 0.5
-    fi
-fi
+stop_jarvis_process jarvisd
 setsid "$d/jarvisd" -data "$data" -listen 0.0.0.0:8080 </dev/null >>"$d/jarvisd.log" 2>&1 &
 sync"#
     )
@@ -2570,7 +2585,7 @@ async fn stage_install_android(
     sums: &BTreeMap<String, String>,
     backup: Option<&StagedBackup>,
 ) -> Result<String, String> {
-    let wanted = android_files_for_mode(&sp.android_mode, sp.has_aaudio);
+    let wanted = android_files_for_mode(&sp.android_mode, sp.has_aaudio, sp.has_maind);
     if sp.android_mode == "station1-root" && !sums.contains_key("android-pcm") {
         app.log("В пакете нет android-pcm: на Станции 1 не будет голоса и музыки Джарвиса");
     }
@@ -2835,23 +2850,9 @@ async fn restore_on(
 fn android_restore_script(stage: &str) -> String {
     format!(
         r#"set -eu
-if [ -x /system/bin/busybox-smp ]; then pidof() {{ /system/bin/busybox-smp pidof "$@"; }}; fi
+{ANDROID_PROCESS_SH}
 d={ANDROID_ROOT_DIR}; data="$d/data"; s={stage}
-old=$(pidof jarvisd 2>/dev/null || true)
-if [ -n "$old" ]; then
-    for p in $old; do kill "$p" 2>/dev/null || true; done
-    i=0
-    while [ "$i" -lt 25 ]; do
-        pidof jarvisd >/dev/null 2>&1 || break
-        i=$((i + 1))
-        sleep 0.2
-    done
-    rem=$(pidof jarvisd 2>/dev/null || true)
-    if [ -n "$rem" ]; then
-        for p in $rem; do kill -9 "$p" 2>/dev/null || true; done
-        sleep 0.5
-    fi
-fi
+stop_jarvis_process jarvisd
 cp -rf "$s/backup/." "$data/"
 chmod 600 "$data/settings.json" "$data/plugins.json" "$data/restore-plugins.json" 2>/dev/null || true
 chmod 600 "$data"/plugins-data/*.json "$data"/plugins/*/data.json 2>/dev/null || true
@@ -3796,23 +3797,43 @@ mod mic_and_script_tests {
         assert!(!bad_arch.problems.is_empty());
     }
 
-    // На Android 6 pidof из toybox печатает номера всех процессов на любое имя, а сценарии их завершают.
     #[test]
-    fn station1_scripts_wrap_pidof_before_first_use() {
-        let wrap = r#"if [ -x /system/bin/busybox-smp ]; then pidof() { /system/bin/busybox-smp pidof "$@"; }; fi"#;
+    fn android_scripts_only_stop_binaries_from_the_selected_directory() {
         let stage = "/data/local/tmp/s";
-        let install = android_install_script(stage, "station1-root", false, false, false, true);
-        for (name, script) in [
-            ("установка", install.as_str()),
-            ("удаление", ANDROID_UNINSTALL_SH),
-            ("восстановление", android_restore_script(stage).as_str()),
+        for script in [
+            android_install_script(stage, "station1-root", false, false, false, true),
+            android_uninstall_script(false),
+            android_uninstall_script(true),
+            android_restore_script(stage),
         ] {
-            let at = script.find(wrap).unwrap_or_else(|| panic!("{name}: нет обёртки pidof"));
-            assert!(!script[..at].contains("pidof"), "{name}: pidof вызван до обёртки");
-            assert!(script[at + wrap.len()..].contains("$(pidof "), "{name}: pidof больше не нужен");
+            assert!(script.contains(ANDROID_PROCESS_SH));
+            assert!(script.contains("stop_jarvis_process jarvisd"));
+            assert!(!script.contains("pidof"));
         }
-        let linux = install_script("/tmp/s", "arm64", &"a".repeat(64), "0.10.16", true).unwrap();
-        assert!(!linux.contains("busybox-smp"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn android_process_selection_ignores_other_installs_with_the_same_name() {
+        use std::{fs, os::unix::fs::symlink, process::Command};
+        let scratch = Scratch::new().unwrap();
+        for (i, name, target) in [
+            (1, "jarvisd", "/other/jarvisd"),
+            (22, "jarvisd", "/app/jarvisd"),
+            (33, "jarvisd", "/app/jarvisd (deleted)"),
+            (44, "dns-stub", "/app/dns-stub"),
+        ] {
+            let proc = scratch.0.join(i.to_string());
+            fs::create_dir(&proc).unwrap();
+            fs::write(proc.join("comm"), format!("{name}\n")).unwrap();
+            symlink(target, proc.join("exe")).unwrap();
+        }
+        let functions = ANDROID_PROCESS_SH.replace("/proc/[0-9]*", "./[0-9]*");
+        let out = Command::new("sh").current_dir(&scratch.0).arg("-c")
+            .arg(format!("set -eu\nd=/app\n{functions}\njarvis_pids jarvisd"))
+            .output().unwrap();
+        assert!(out.status.success());
+        assert_eq!(out.stdout, b"22\n33\n");
     }
 
     #[test]
@@ -3821,7 +3842,7 @@ mod mic_and_script_tests {
         assert!(with_mic.contains("max-mic.sh\" on"));
         assert!(with_mic.contains("/data/local/jarvis"));
         assert!(with_mic.contains("dns-stub\" \"$dns1\" \"$dns2\""));
-        assert!(!with_mic.contains("if ! pidof dns-stub"), "после обновления нужен новый dns-stub, а не прежний");
+        assert!(with_mic.contains("stop_jarvis_process dns-stub"), "после обновления нужен новый dns-stub, а не прежний");
         assert!(with_mic.contains("seed.json"));
         assert!(!with_mic.contains("remount,rw"));
         assert!(!with_mic.contains("/etc/init.d"));
@@ -3835,7 +3856,7 @@ mod mic_and_script_tests {
 
         // Станция 1: проигрыватель ставится под именем, которое ищет ядро.
         let st1 = android_install_script("/data/local/tmp/s", "station1-root", false, false, false, false);
-        assert!(android_files_for_mode("station1-root", false).contains(&"android-pcm"));
+        assert!(android_files_for_mode("station1-root", false, true).contains(&"android-pcm"));
         assert!(st1.contains("mv -f \"$data/mini1-pcm.new\" \"$data/mini1-pcm\""));
         assert!(!st1.contains("aaudio-sink"));
 
@@ -3843,6 +3864,51 @@ mod mic_and_script_tests {
         assert!(rev5.contains("/data/local/tmp/yj-rev5"));
         assert!(rev5.contains("max-rev5.sh\" --check"));
         assert!(!rev5.contains("max-mic.sh"));
+    }
+
+    #[test]
+    fn rev5_only_stages_optional_spotcmd_for_maind() {
+        assert!(ANDROID_OPTIONAL.contains(&"spotcmd"));
+        assert!(android_files_for_mode("max-rev5", true, true).contains(&"spotcmd"));
+        assert!(!android_files_for_mode("max-rev5", true, false).contains(&"spotcmd"));
+        assert!(!android_files_for_mode("max-root", true, true).contains(&"spotcmd"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rev5_installs_spotcmd_in_preview_data_dir_and_refuses_symlinks() {
+        use std::{fs, os::unix::fs::{PermissionsExt, symlink}, process::Command};
+
+        let scratch = Scratch::new().unwrap();
+        let stage = scratch.0.join("stage");
+        let preview = scratch.0.join("preview");
+        fs::create_dir(&stage).unwrap();
+        for name in android_files_for_mode("max-rev5", true, false) {
+            fs::write(stage.join(name), "").unwrap();
+        }
+        fs::write(stage.join("max-rev5.sh"), r#"test "$1" = --check"#).unwrap();
+        let script = android_install_script("stage", "max-rev5", false, true, false, false)
+            .replace(ANDROID_REV5_DIR, "preview")
+            .replace("/system/vendor/quasar/maind", "maind");
+        let run = || Command::new("sh").current_dir(&scratch.0).arg("-c").arg(&script)
+            .output().unwrap().status.success();
+        let helper = preview.join("spotcmd");
+        let staged = stage.join("spotcmd");
+        fs::write(&staged, "Bionic").unwrap();
+        assert!(run());
+        assert!(!helper.exists());
+        fs::write(scratch.0.join("maind"), "").unwrap();
+        assert!(run());
+        assert_eq!(fs::read_to_string(&helper).unwrap(), "Bionic");
+        assert_eq!(fs::metadata(&helper).unwrap().permissions().mode() & 0o777, 0o700);
+        assert!(run()); // Обновление из старого пакета без spotcmd.
+        assert_eq!(fs::read_to_string(&helper).unwrap(), "Bionic");
+
+        fs::remove_file(&helper).unwrap();
+        symlink("../maind", &helper).unwrap();
+        fs::write(&staged, "new").unwrap();
+        assert!(!run());
+        assert_eq!(fs::read(scratch.0.join("maind")).unwrap().len(), 0);
     }
 
     #[test]

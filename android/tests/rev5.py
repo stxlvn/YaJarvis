@@ -50,6 +50,20 @@ exec "$PYTHON" -I -c 'import socket, time; s = [socket.socket(socket.AF_UNIX, so
         self.assertFalse((self.root / ".max-run").exists())
         self.assertFalse(list(self.root.glob("*.started")))
 
+    def test_optional_command_recognizer_is_checked_without_running_it(self):
+        helper = self.root / "spotcmd"
+        self.stub("spotcmd", "touch spotcmd.started")
+        self.assertEqual(self.invoke().returncode, 0)
+        self.assertFalse((self.root / "spotcmd.started").exists())
+        helper.chmod(0o600)
+        self.assertNotEqual(self.invoke().returncode, 0)
+        helper.unlink()
+        helper.symlink_to("jarvisd")
+        self.assertNotEqual(self.invoke().returncode, 0)
+        helper.unlink()
+        helper.symlink_to("missing")
+        self.assertNotEqual(self.invoke().returncode, 0)
+
     def test_refuse_wrong_target_before_launch(self):
         for key, value in (("MODEL", "other"), ("REV", "1"), ("SDK", "26"),
                            ("ABI", "armeabi-v7a"), ("USER_ID", "0"), ("AAUDIO", "no")):

@@ -107,6 +107,12 @@ export function plCatItem(p) {
   return p.official ? plOfficial(p.id) : communityCatalog().get(repoKey(p.source));
 }
 
+// Восстановление — отдельная кнопка владельца. В «Обновить все» такие пакеты не попадают.
+export function plCanRepair(p, catalog = plCatItem(p)) {
+  return p.repair_available === true && p.official === true && sameRepo(p.source, plRepo())
+    && catalog?.official === true && catalog.id === p.id && catalog.kind === "rust" && !!catalog.version;
+}
+
 function versionParts(raw) {
   const match = /^v?(\d+(?:\.\d+)*)(?:-([a-z\d.-]+))?(?:\+[a-z\d.-]+)?$/i.exec(String(raw || "").trim());
   return match && [match[1].split(".").map(Number), match[2]?.split(".")];
@@ -190,7 +196,7 @@ export async function plInstall(repo, id, then) {
 
 export async function plUpdate(btn, id, then) {
   const p = plInstalled(id);
-  if (!p || !plHasUpdate(p)) return;
+  if (!p || (!plHasUpdate(p) && !plCanRepair(p))) return;
   await act(btn, async () => {
     const r = await plApproved((approved) => api("POST", "/api/plugins/install", { ...updateRequest(p), approved }));
     if (!r) return;

@@ -42,4 +42,8 @@ fi
 "$NDK_CLANG" --target=aarch64-linux-android23 -O2 -Wall -Wextra -s \
     -o "$DIR/android-pcm-arm64" "$DIR/../station/android-pcm.c" -lOpenSLES
 
-echo "Built $DIR/vqe-bridge-arm64, $DIR/aaudio-sink-arm64 and $DIR/android-pcm-arm64"
+# Станция 1 и Макс используют один и тот же локальный DNS-процесс.
+"$NDK_CLANG" --target=aarch64-linux-android23 -O2 -Wall -Wextra -s \
+    -o "$DIR/dns-stub-arm64" "$DIR/dns_stub.c"
+
+echo "Built $DIR/vqe-bridge-arm64, $DIR/aaudio-sink-arm64, $DIR/android-pcm-arm64 and $DIR/dns-stub-arm64"

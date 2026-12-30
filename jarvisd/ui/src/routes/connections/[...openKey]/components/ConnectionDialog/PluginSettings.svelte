@@ -15,7 +15,7 @@
   } from "#state/connections.js";
   import { api, icon, toast } from "#helpers/core.js";
   import { reload, speaker, profileWakeWords } from "#state/panelState.js";
-  import { PL_KIND, plCatItem, plHasUpdate, plSize, plSourceUrl } from "#state/plugins.js";
+  import { PL_KIND, plCanRepair, plCatItem, plHasUpdate, plSize, plSourceUrl } from "#state/plugins.js";
 
   let { plugin, services, training, inline = false } = $props();
   let installed = $derived(plugin.inst);
@@ -427,7 +427,7 @@
     </div>
   {:else if training !== undefined}
     {#if training}<div><a class="btn primary" href="/plugins/training">Открыть обучение</a></div>{/if}
-  {:else if !guidedYandex && !fields.length && !installed.actions?.length}
+  {:else if !guidedYandex && !installed.error && !fields.length && !installed.actions?.length}
     <p class="note">У этого плагина нет настроек: он просто работает. Выключить или удалить его можно ниже.</p>
   {/if}
   {#if !guidedYandex && installed.running && installed.actions?.length}
@@ -447,7 +447,9 @@
       {#key installed.id + installed.version}<PluginNotes id={installed.id} source={plSourceUrl(plugin)} />{/key}
     {/if}
     <div class="row">
-      {#if plHasUpdate(installed, update)}
+      {#if plCanRepair(installed, update)}
+        <button class="btn sm" type="button" data-pl-update={installed.id} onclick={(event) => updateConnectionPlugin(installed.id, event.currentTarget)}>Восстановить из каталога</button>
+      {:else if plHasUpdate(installed, update)}
         <button class="btn sm" type="button" data-pl-update={installed.id} onclick={(event) => updateConnectionPlugin(installed.id, event.currentTarget)}>Обновить до {update.version || update.release_tag}</button>
       {/if}
       <span class="spacer"></span>

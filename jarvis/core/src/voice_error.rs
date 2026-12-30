@@ -119,6 +119,12 @@ impl VoiceFailure {
             "или добавьте ключ с другого аккаунта"
         };
         match self.kind {
+            FailureKind::MissingConfig if self.detail == ENGINE_MISSING => {
+                format!("{ENGINE_MISSING}.")
+            }
+            FailureKind::MissingConfig if self.detail == GEMINI_KEY_MISSING => {
+                "Добавьте ключ Джемини в разделе «Подключения».".into()
+            }
             FailureKind::MissingConfig => {
                 format!("Джарвис не настроен: подключите {svc} в настройках.")
             }
@@ -523,6 +529,8 @@ fn contains_http(lower: &str, code: &str) -> bool {
         || lower.ends_with(&format!(" {code}"))
 }
 
+pub const ENGINE_MISSING: &str = "Выберите голосовой движок в настройках ассистента";
+pub const GEMINI_KEY_MISSING: &str = "Добавьте ключ Gemini в «Подключениях»";
 pub const GOOGLE_SUSPENDED: &str = "Google заблокировал проект этого ключа. Создайте ключ в другом проекте AI Studio или обжалуйте блокировку.";
 
 /// Классифицировать текстовую/протокольную ошибку провайдера в структурированный `VoiceFailure`.
@@ -561,6 +569,9 @@ pub fn classify(
     }
 
     if stage == Stage::Config {
+        if raw == ENGINE_MISSING {
+            return mk(stage, FailureKind::MissingConfig, None, ENGINE_MISSING, false);
+        }
         if lower.contains("ограничил голосовые звонки") || lower.contains("лимит")
             || (provider == "chatgpt" && (lower.contains("ограничение chatgpt") || lower.contains("voice_usage_limit_reached") || lower.contains("usage_limit_reached") || contains_http(&lower, "429")))
         {
@@ -743,6 +754,15 @@ pub fn classify(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unconfigured_voice_profile_prompts_for_engine_before_credentials() {
+        let f = classify("unconfigured", Stage::Config, ENGINE_MISSING, None, false);
+        assert_eq!(f.kind, FailureKind::MissingConfig);
+        assert_eq!(f.action, ENGINE_MISSING);
+        assert_eq!(f.alice_phrase(&TimeZone::UTC), format!("{ENGINE_MISSING}."));
+        assert!(!f.retryable);
+    }
 
     #[test]
     fn chatgpt_voice_and_unknown_limits_are_not_gemini_windows() {

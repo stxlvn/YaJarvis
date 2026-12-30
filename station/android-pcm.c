@@ -77,7 +77,10 @@ int main(int argc, char **argv) {
     CHECK((*player_obj)->GetInterface(player_obj, SL_IID_PLAY, &play), "play interface");
     CHECK((*player_obj)->GetInterface(player_obj, SL_IID_ANDROIDSIMPLEBUFFERQUEUE, &queue), "queue interface");
 
-    sem_init(&free_slots, 0, SLOTS);
+    if (sem_init(&free_slots, 0, SLOTS) < 0) {
+        perror("android-pcm: sem_init");
+        return 1;
+    }
     CHECK((*queue)->RegisterCallback(queue, on_done, NULL), "callback");
     CHECK((*play)->SetPlayState(play, SL_PLAYSTATE_PLAYING), "play state");
 
@@ -90,7 +93,11 @@ int main(int argc, char **argv) {
         if (have_spare) slot[next][0] = spare;
         ssize_t n = read(0, slot[next] + off, SLOT_BYTES - off);
         if (n < 0 && errno == EINTR) { sem_post(&free_slots); continue; }
-        if (n <= 0) { sem_post(&free_slots); break; }
+        if (n < 0) {
+            perror("android-pcm: read");
+            return 1;
+        }
+        if (n == 0) { sem_post(&free_slots); break; }
         size_t total = (size_t)n + off;
         have_spare = (int)(total & 1);
         if (have_spare) spare = slot[next][--total];

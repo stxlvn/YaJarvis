@@ -552,6 +552,11 @@ impl GeminiPool {
         now: i64,
         tz: &TimeZone,
     ) -> VoiceFailure {
+        if keys.iter().all(|key| key.trim().is_empty()) {
+            return crate::voice_error::classify(
+                "gemini", Stage::Config, crate::voice_error::GEMINI_KEY_MISSING, None, false,
+            );
+        }
         let data = self.data.lock().unwrap();
         let mut earliest_timed: Option<(usize, String, String, Cooldown)> = None;
         let mut any_invalid = false;
@@ -961,6 +966,22 @@ mod tests {
     use crate::voice_error::classify;
 
     #[test]
+    fn missing_gemini_keys_prompt_setup_instead_of_quota() {
+        let pool = GeminiPool::load(PathBuf::new());
+        let models = [DEFAULT_LIVE_MODEL.to_string()];
+        for keys in [vec![], vec![String::new(), "  ".to_string()]] {
+            let failure = pool.all_exhausted_failure(&keys, &models, now_unix(), &TimeZone::UTC);
+            assert_eq!(failure.stage, Stage::Config);
+            assert_eq!(failure.code(), "missing_config");
+            assert_eq!(failure.key_count, 0);
+            assert!(!failure.retryable);
+            assert!(failure.retry_after_s.is_none());
+            assert!(failure.detail.contains("ключ Gemini"));
+            assert_eq!(failure.alice_phrase(&TimeZone::UTC), "Добавьте ключ Джемини в разделе «Подключения».");
+        }
+    }
+
+    #[test]
     fn rotates_keys_first_then_checked_models_and_escalates_suspected_limit() {
         let dir = std::env::temp_dir().join(format!("jarvis-gpool-{}", crate::settings::rand_hex(6)));
         let pool = GeminiPool::load(dir.join("gemini-quota.json"));
@@ -980,6 +1001,10 @@ mod tests {
         let rpm = classify("gemini", Stage::Connect, "gemini ответил 429 [retry=45s, quota=PerMinute]", None, false);
         let ev = pool.record_failure(&keys[0], 0, "gemini-3.8-live", &rpm, now, &tz).unwrap();
         assert_eq!(ev.kind, LimitKind::Minute);
+        let limited = pool.all_exhausted_failure(&keys[..1], &models[..1], now + 10, &tz);
+        assert_eq!(limited.kind, FailureKind::QuotaMinute);
+        assert_eq!(limited.retry_after_s, Some(35));
+        assert!(limited.alice_phrase(&tz).contains("минутный лимит"));
         let cands = pool.candidates(&keys, &keys[0], &models, now + 10);
         assert_eq!((cands[0].key_index, cands[0].model.as_str()), (1, "gemini-3.8-live"));
 

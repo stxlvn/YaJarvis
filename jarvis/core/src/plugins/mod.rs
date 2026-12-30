@@ -730,12 +730,30 @@ impl Manifest {
         if self.main.is_empty() || self.main.contains("..") || self.main.starts_with('/') || self.main.contains('\\') {
             return Err("main плагина — имя файла внутри архива".into());
         }
-        if self.kind == "rust" && (!cfg!(target_os = "linux") || self.arch != arch()
-            || !(1..=PLUGIN_API).contains(&self.api) || self.main.contains('/')
-            || matches!(self.main.as_str(), "data" | "data.json" | "plugin.json" | ".")
-            || !self.main.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c)))
-        {
-            return Err("Для Rust-пакета нужны подходящая архитектура, api: 1 или 2 и имя бинарника в корне ZIP".into());
+        if self.api > PLUGIN_API {
+            return Err(format!("плагин написан под API {}, а этот Джарвис знает {PLUGIN_API} — обновите Джарвиса", self.api));
+        }
+        if self.kind == "rust" {
+            if self.arch != arch() {
+                // Не выводим произвольный текст из чужого манифеста в журнал.
+                let found = match self.arch.as_str() {
+                    "" => "не указана",
+                    known @ ("android-arm64" | "arm64" | "armv7" | "x86_64") => known,
+                    _ => "неизвестна",
+                };
+                return Err(format!("Архитектура пакета (arch) — {found}. Установите jarvis-plugin-{}.zip", arch()));
+            }
+            if self.api < 1 {
+                return Err(format!("В plugin.json указано api = {}. Для Rust-плагина нужен API от 1 до {PLUGIN_API}", self.api));
+            }
+            if self.main.contains('/') || matches!(self.main.as_str(), "data" | "data.json" | "plugin.json" | ".")
+                || !self.main.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+            {
+                return Err("В main укажите имя исполняемого файла в корне ZIP, например plugin".into());
+            }
+            if !cfg!(target_os = "linux") {
+                return Err("Эта сборка ядра не поддерживает Rust-плагины".into());
+            }
         }
         if self.provides(jarvis_plugin_sdk::streaming_stt::CAPABILITY)
             && !self.supports_streaming_stt()
@@ -755,9 +773,6 @@ impl Manifest {
         }
         if let Some(rule) = self.network_allow.iter().find(|r| network_rule(r.as_str()).is_none()) {
             return Err(format!("network_allow: некорректное правило «{rule}» — нужен хост, origin, *.домен или CIDR"));
-        }
-        if self.api > PLUGIN_API {
-            return Err(format!("плагин написан под API {}, а этот Джарвис знает {PLUGIN_API} — обновите Джарвиса", self.api));
         }
         Ok(())
     }
@@ -1468,15 +1483,23 @@ impl Host {
             let name = entry.file_name().to_string_lossy().to_string();
             let Some(id) = name.strip_suffix(".old").filter(|id| valid_id(id)) else { continue };
             let (old, dst) = (entry.path(), dir.join(id));
-            if dst.exists() || read_manifest(&old).is_err() {
+            // При восстановлении из каталога исходный манифест уже повреждён.
+            // Вернём папку с данными, а проверку перед запуском выполнит scan().
+            if dst.exists() || !entry.file_type().is_ok_and(|t| t.is_dir()) {
                 continue;
             }
+            let mut restored = true;
             for data in ["data.json", "data"] {
                 let staged = dir.join(format!("{id}.tmp")).join(data);
                 if staged.exists() && !old.join(data).exists() {
-                    let _ = std::fs::rename(staged, old.join(data));
+                    if let Err(e) = std::fs::rename(staged, old.join(data)) {
+                        log::warn!("плагины: {id}: не вернул {data}: {e}");
+                        restored = false;
+                        break;
+                    }
                 }
             }
+            if !restored { continue; } // оставляем .tmp и .old до следующей попытки
             match std::fs::rename(&old, &dst) {
                 Ok(()) => log::info!("плагины: {id}: обновление было прервано, вернул прежнюю версию"),
                 Err(e) => log::warn!("плагины: {id}: не вернул прежнюю версию: {e}"),
@@ -1617,6 +1640,7 @@ impl Host {
                 if modules::is_embedded(&id)
                     || (!g.plugins.contains_key(&id)
                         && !g.state[&id].removed
+                        && !(valid_id(&id) && self.dir().join(format!("{id}.old")).is_dir())
                         && !pending_restore.contains(&id))
                 {
                     g.state.remove(&id);
@@ -1637,6 +1661,8 @@ impl Host {
         let (m, dir, settings) = {
             let mut g = self.inner.lock().unwrap();
             let Some(p) = g.plugins.get(id) else { return };
+            // scan() оставляет заглушку без main до замены пакета. Сохраняем исходную ошибку.
+            if p.manifest.main.is_empty() { return; }
             let (m, dir) = (p.manifest.clone(), p.dir.clone());
             if m.needs_newer_core() {
                 g.plugins.get_mut(id).unwrap().err = format!("заработает после обновления Джарвиса до {}", m.min_core);
@@ -1739,7 +1765,7 @@ impl Host {
             .filter(|(id, p)| {
                 g.state.get(*id).is_some_and(|s| s.enabled)
                     && !p.manifest.needs_newer_core()
-                    && !p.err.starts_with("плагин повреждён")
+                    && !p.manifest.main.is_empty()
                     && !p.rt.as_ref().is_some_and(Runtime::running)
             })
             .map(|(id, _)| id.clone())
@@ -2731,9 +2757,18 @@ impl Host {
         }
         let mut out: Vec<Value> = rows
             .into_iter()
-            .map(|(m, st, rt, err, dir, vals)| {
+            .map(|(m, st, rt, err, dir, mut vals)| {
                 let mut v = serde_json::to_value(&m).unwrap_or(json!({}));
                 let o = v.as_object_mut().unwrap();
+                if m.main.is_empty() {
+                    // Без схемы нельзя отличить пароли от обычных полей. Настройки остаются на диске.
+                    vals.clear();
+                    if st.official && st.source.eq_ignore_ascii_case(crate::PLUGINS_REPO)
+                        && modules::official_rust(&m.id) && m.kind.is_empty() && m.version.is_empty()
+                    {
+                        o.insert("repair_available".into(), true.into());
+                    }
+                }
                 o.insert("types".into(), json!(m.plugin_types()));
                 o.insert("enabled".into(), st.enabled.into());
                 o.insert("dialog_start_allowed".into(), st.dialog_start_allowed.into());
@@ -2858,6 +2893,89 @@ mod tests {
         }
     }
     use super::*;
+
+    #[test]
+    fn rust_package_reports_the_failing_field() {
+        let mut m = Manifest {
+            id: "youtube".into(), name: "YouTube".into(), category: "media".into(),
+            kind: "rust".into(), main: "plugin".into(), api: 1, arch: "android-arm64".into(),
+            provides: vec!["youtube".into()], ..Default::default()
+        };
+        let mismatch = m.validate().unwrap_err();
+        assert!(mismatch.contains("android-arm64") && mismatch.contains(&format!("jarvis-plugin-{}.zip", arch())));
+        m.arch = "bad\nuntrusted text".into();
+        assert!(!m.validate().unwrap_err().contains("untrusted text"));
+        m.arch = arch().into();
+        m.api = 0;
+        assert!(m.validate().unwrap_err().contains("api = 0"));
+        m.api = PLUGIN_API + 1;
+        assert!(m.validate().unwrap_err().contains("обновите Джарвиса"));
+        m.api = 1;
+        for invalid in ["sub/plugin", "data", "data.json", "plugin.json", ".", "binary name"] {
+            m.main = invalid.into();
+            assert!(m.validate().unwrap_err().contains("main"), "{invalid}");
+        }
+        m.main = "plugin".into();
+        assert_eq!(m.validate().is_ok(), cfg!(target_os = "linux"));
+    }
+
+    #[tokio::test]
+    async fn interrupted_repair_restores_data_even_when_old_manifest_is_invalid() {
+        let dir = std::env::temp_dir().join(format!("jarvis-repair-{}", crate::settings::rand_hex(6)));
+        let plugins = dir.join("plugins");
+        let staged = plugins.join("youtube.tmp");
+        let old = plugins.join("youtube.old");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(staged.join("data")).unwrap();
+        std::fs::write(old.join("plugin.json"), b"{").unwrap();
+        std::fs::write(staged.join("data.json"), b"{}").unwrap();
+        std::fs::write(staged.join("data/item"), b"saved").unwrap();
+        let mut state = PluginState { official: true, enabled: true, ..Default::default() };
+        state.settings.insert("sample".into(), json!("preserved"));
+        let states = BTreeMap::from([("youtube", state)]);
+        std::fs::write(dir.join("plugins.json"), serde_json::to_vec(&states).unwrap()).unwrap();
+
+        let host = Host::new(dir.clone(), Hooks::default());
+        assert!(host.scan_clean().await.is_empty());
+        assert!(host.fallen().is_empty());
+        assert_eq!(host.settings("youtube")["sample"], "preserved");
+        assert_eq!(host.list()[0]["repair_available"], true);
+        assert_eq!(std::fs::read(plugins.join("youtube/data/item")).unwrap(), b"saved");
+        assert_eq!(std::fs::read(plugins.join("youtube/data.json")).unwrap(), b"{}");
+        assert!(!old.exists() && !staged.exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn rust_package_repair_keeps_settings_private_and_requires_an_official_source() {
+        let dir = std::env::temp_dir().join(format!("jarvis-repair-{}", crate::settings::rand_hex(6)));
+        let mut states = BTreeMap::new();
+        for (id, official) in [("youtube", true), ("homeassistant", true), ("vpn", false)] {
+            let package = dir.join("plugins").join(id);
+            std::fs::create_dir_all(&package).unwrap();
+            let manifest = json!({"id":id, "name":id, "category":"other", "kind":"rust",
+                "main":"plugin", "arch":"android-arm64", "version":"1.0", "api":1, "provides":[id]});
+            std::fs::write(package.join("plugin.json"), manifest.to_string()).unwrap();
+            let mut state = PluginState { official, ..Default::default() };
+            state.settings.insert("sample".into(), json!("preserved"));
+            states.insert(id, state);
+        }
+        std::fs::write(dir.join("plugins.json"), serde_json::to_vec(&states).unwrap()).unwrap();
+        let host = Host::new(dir.clone(), Hooks::default());
+        assert!(host.scan().is_empty());
+        host.start("youtube").await;
+        assert!(host.fallen().is_empty());
+        let listed = host.list();
+        assert_eq!(listed.len(), 3);
+        for p in listed {
+            assert_eq!(p["repair_available"] == true, p["id"] != "vpn");
+            assert!(p["error"].as_str().unwrap().contains("android-arm64"));
+            assert_eq!(p["values"], json!({}));
+            assert_eq!(p["kind"], ""); // Не кандидат для ночного обновления.
+            assert_eq!(host.settings(p["id"].as_str().unwrap())["sample"], "preserved");
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn tls_roots_accept_only_the_known_root() {

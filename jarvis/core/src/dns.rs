@@ -930,7 +930,7 @@ fn remove_system_file(path: &std::path::Path) -> Result<(), String> {
     res
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "android", target_os = "linux"))]
 fn lock_dns_dir(data_dir: &std::path::Path) -> Result<std::fs::File, String> {
     use std::os::unix::io::AsRawFd;
     let dir = data_dir.join("dns");
@@ -1489,7 +1489,7 @@ fn parse_android_dumpsys(text: &str) -> Option<AndroidNet> {
             .and_then(|r| r.split_once(']'))
             .map(|(list, _)| {
                 list.split(',')
-                    .map(str::trim)
+                    .map(|s| s.trim().trim_start_matches('/'))
                     .filter(|s| s.parse::<IpAddr>().is_ok())
                     .map(String::from)
                     .collect()
@@ -1532,6 +1532,16 @@ fn stub_text(custom: &[String], network: &[String], current: Option<String>) -> 
         list.sort_by_key(|ip| ip.contains(':'));
     }
     Some(format!("{title}\n{}\n", list.join("\n")))
+}
+
+/// При выходе из ручного режима системный DNS и локальный процесс должны
+/// получить один и тот же список. В dumpsys ещё может быть ручной адрес.
+#[cfg(any(target_os = "android", target_os = "linux", test))]
+fn restored_servers(net: &AndroidNet, saved: Option<(&str, &[String])>) -> Vec<String> {
+    match saved {
+        Some((id, servers)) if id == net.netid && !servers.is_empty() => servers.to_vec(),
+        _ => net.dns.clone(),
+    }
 }
 
 /// Когда в режиме «Автоматически» спрашивать DNS сети: минуту после смены адреса колонки,
@@ -1634,20 +1644,18 @@ mod android {
 
     fn restore_auto(data_dir: &Path, net: Option<AndroidNet>) -> Result<(), String> {
         let (active, auto_path, _) = files(data_dir);
-        if !active.is_file() {
-            return Ok(());
-        }
         let Some(net) = net else {
-            return Ok(());
+            return sync_stub(data_dir, &[], &[]);
         };
+        if !active.is_file() {
+            return sync_stub(data_dir, &[], &net.dns);
+        }
         let saved: Option<AutoDns> = fs::read_to_string(&auto_path).ok().and_then(|s| serde_json::from_str(&s).ok());
-        let list = match saved.filter(|a| a.netid == net.netid && !a.dns.is_empty()) {
-            Some(a) => a.dns,
-            None => net.dns.clone(),
-        };
+        let list = restored_servers(&net, saved.as_ref().map(|a| (a.netid.as_str(), a.dns.as_slice())));
         if !list.is_empty() {
             run_ndc(&android_args(&net, &list))?;
         }
+        sync_stub(data_dir, &[], &list)?;
         let _ = fs::remove_file(&active);
         let _ = fs::remove_file(&auto_path);
         if let Ok(mut g) = APPLIED.lock() {
@@ -1661,8 +1669,9 @@ mod android {
     }
 
     fn apply_checking(data_dir: &Path, mode: Mode, entries: &[Entry], ask_network: bool) -> Result<(), String> {
-        let (active, auto_path, lock_path) = files(data_dir);
-        let _lock = fs::OpenOptions::new().create(true).read(true).write(true).open(lock_path).ok();
+        // Панель и фоновая проверка используют один временный файл.
+        let _lock = lock_dns_dir(data_dir)?;
+        let (active, auto_path, _) = files(data_dir);
         let want_servers = if mode == Mode::Custom { entries } else { &[] };
         if want_servers.iter().any(Entry::is_tls) {
             return Err("DoT не поддерживается системным DNS Android".into());
@@ -1678,9 +1687,12 @@ mod android {
                     None
                 }
             };
-            let network = net.as_ref().map(|n| n.dns.clone()).unwrap_or_default();
-            restore_auto(data_dir, net)?;
-            return sync_stub(data_dir, &[], &network);
+            return restore_auto(data_dir, net);
+        }
+        if want_servers.iter().any(|e| e.ip.is_loopback() || e.ip.is_unspecified()
+            || matches!(e.ip, IpAddr::V6(ip) if ip.to_ipv4_mapped().is_some()))
+        {
+            return Err("Для Android укажите адрес DNS-сервера в сети".into());
         }
         let list: Vec<String> = want_servers.iter().map(|e| e.ip.to_string()).collect();
         if crate::android_dns::active() {
@@ -2175,6 +2187,18 @@ forward-zone:
             ["resolver", "setnetdns", "100", "lan", "1.1.1.1", "8.8.8.8"]
         );
         assert!(parse_android_dumpsys("Active default network: 100\n").is_none());
+    }
+
+    #[test]
+    fn auto_dns_restores_the_original_servers_only_on_the_same_network() {
+        let text = "NetworkAgentInfo{ ni{[type: WIFI[], state: CONNECTED/CONNECTED]} network{100} lp{{InterfaceName: wlan0 DnsAddresses: [/192.0.2.9, /2001:db8::9,] Domains: lan }}}";
+        let net = parse_android_dumpsys(text).unwrap();
+        assert_eq!(net.dns, ["192.0.2.9", "2001:db8::9"]);
+        let saved = vec!["192.0.2.1".to_string()];
+        assert_eq!(restored_servers(&net, Some(("100", &saved))), saved);
+        assert_eq!(restored_servers(&net, Some(("101", &saved))), net.dns);
+        assert_eq!(restored_servers(&net, None), net.dns);
+        assert_eq!(restored_servers(&net, Some(("100", &[]))), net.dns);
     }
 
     #[test]

@@ -22,6 +22,7 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -168,7 +169,9 @@ static int ask_next(slot_t *s, int64_t now) {
             s->fd = fd;
             s->family = u->addr.ss_family;
         }
-        if (sendto(s->fd, s->query, s->query_len, MSG_DONTWAIT, (const struct sockaddr *)&u->addr, u->len) >= 0) {
+        /* Only accept datagrams from the selected resolver. */
+        if (connect(s->fd, (const struct sockaddr *)&u->addr, u->len) == 0 &&
+            send(s->fd, s->query, s->query_len, MSG_DONTWAIT) == (ssize_t)s->query_len) {
             s->deadline_ms = now + (s->next < g_ups.n ? STEP_MS : TIMEOUT_MS);
             return 1;
         }
@@ -390,10 +393,17 @@ int main(int argc, char **argv) {
         }
 
         for (int k = 0; k < ns; k++) {
-            if (!(pfds[2 + k].revents & POLLIN)) continue;
+            const struct pollfd *ready = &pfds[2 + k];
             int i = slot_idx[k];
+            if (ready->fd != g_slots[i].fd) continue;
+            if (ready->revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                close_slot(i);
+                if (!ask_next(&g_slots[i], now)) close_slot(i);
+                continue;
+            }
+            if (!(ready->revents & POLLIN)) continue;
             ssize_t n = recv(g_slots[i].fd, pkt, sizeof pkt, MSG_DONTWAIT);
-            if (n >= 2) {
+            if (n >= 12 && (pkt[2] & 0x80)) {
                 uint16_t rid = (uint16_t)(((uint16_t)pkt[0] << 8) | pkt[1]);
                 if (rid == g_slots[i].id) {
                     (void)sendto(udp_fd, pkt, (size_t)n, MSG_DONTWAIT,
