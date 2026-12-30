@@ -490,6 +490,12 @@ fn named_after_silence(main: f32, second: f32, sure: f32, after_silence: bool) -
     after_silence && main.max(second) >= sure
 }
 
+/// Под свою музыку имя звучит для модели слова слабее: на Станции 2 настоящие оклики давали от 0,57.
+/// За словами с 0,42–0,53 оклика не было, поэтому планка выше обычной и нужна тишина перед именем.
+fn name_under_music(main: f32, second: f32, after_silence: bool) -> bool {
+    after_silence && main.max(second) >= 0.57
+}
+
 fn samples_to_ms(samples: u64) -> u64 {
     samples * 1000 / RATE as u64
 }
@@ -3146,7 +3152,8 @@ impl Engine {
                                 format!("{voice}, {}", if ear.after_silence() { "после тишины" } else { "посреди речи" })
                             };
                             log::info!("слово активации: почти услышал имя (основной {main:.2}, без фона {second:.2}, усиленный {lifted:.2}, в комнате {room}, {how})");
-                            if whispers && !far_paused && !e.music_playing() && e.checks_doubtful_name() {
+                            let music = e.music_playing();
+                            if whispers && (music || !far_paused) && e.checks_doubtful_name() {
                                 let (voiced, after_silence) = {
                                     let mut ear = e.ear.lock().unwrap();
                                     (ear.voiced(), ear.after_silence())
@@ -3156,7 +3163,9 @@ impl Engine {
                                 {
                                     log::info!("слово активации: имя после тишины ({:.2}) — зову без проверки", main.max(second));
                                     hit = det.default_hit(main.max(second));
-                                } else if voiced && e.doubt.lock().unwrap().ask(Instant::now(), [main, second, lifted]) {
+                                } else if voiced && (!music || name_under_music(main, second, after_silence))
+                                    && e.doubt.lock().unwrap().ask(Instant::now(), [main, second, lifted])
+                                {
                                     log::info!("слово активации: проверю у модели, звали ли меня");
                                     // Имя услышал только усиленный канал: его уверенность в шкале основного, а не 0.
                                     hit = det.default_hit(crate::whisper::Name::sure(main.max(second), lifted, e.store.wake_sensitivity()));
@@ -10906,6 +10915,18 @@ mod tests {
         // Станция 2: 0,82 и 0,83 после тишины — так зовут.
         assert!(named_after_silence(0.82, 0.01, 0.8, true));
         assert!(named_after_silence(0.0, 0.81, 0.8, true));
+    #[test]
+    fn a_weak_name_under_music_is_checked_by_the_model() {
+        use super::name_under_music;
+        // Станция 2, 29.12: оклики под музыку, на которые колонка не ответила.
+        for heard in [0.57, 0.76, 0.77] {
+            assert!(name_under_music(heard, 0.0, true), "{heard}");
+        }
+        assert!(name_under_music(0.0, 0.6, true), "второй канал тоже в счёт");
+        assert!(!name_under_music(0.77, 0.0, false), "посреди речи — слова песни");
+        assert!(!name_under_music(0.53, 0.0, true), "похожее слово");
+    }
+
         assert!(!named_after_silence(0.82, 0.0, 0.8, false), "посреди речи — проверяет модель");
         assert!(!named_after_silence(0.70, 0.0, 0.8, true), "ниже уверенного — проверяет модель");
         assert!(!named_after_silence(0.64, 0.0, 0.8, false));
