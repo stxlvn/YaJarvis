@@ -102,6 +102,7 @@ export const settingsIndex = [
   ["Называть по имени в начале ответа", "/people", null, "", "0.11.10"],
   ["Характер", "/people", null, "", "0.11.10"],
   ["Любое стоп-слово останавливает музыку", "/speaker#audio", "стоп хватит замолчи заткнись пауза музыка", "", "0.11.10"],
+  ["Новый сервер", "/mcp", "mcp внешние инструменты подключить сервис", "", "0.11.10"],
   ["Кеш озвучки", "/storage", "очистить освободить место хранилище", "", "0.11.10"],
   ["Журналы", "/storage", "очистить освободить место логи хранилище", "", "0.11.10"],
 ];
@@ -110,7 +111,7 @@ const sectionNames = {
   "/speaker#alice": "Алиса и Джарвис", "/speaker#audio": "Звук", "/speaker#light": "Свет и часы", "/speaker#house": "Колонки дома",
   "/speaker#bluetooth": "Сеть", "/speaker#modes": "Режимы", "/speaker#wake": "Микрофоны", "/speaker#system": "Система",
   "/memory": "Память", "/connections": "Голос и ИИ", "/security": "Безопасность", "/security#updates": "Обновления",
-  "/security#backup": "Резервная копия", "/home-assistant": "Умный дом", "/people": "Люди", "/storage": "Хранилище", "@": "Ассистент",
+  "/security#backup": "Резервная копия", "/home-assistant": "Умный дом", "/people": "Люди", "/storage": "Хранилище", "/mcp": "Инструменты MCP", "@": "Ассистент",
 };
 
 const sectionName = (url) => sectionNames[url.split("?")[0]];
