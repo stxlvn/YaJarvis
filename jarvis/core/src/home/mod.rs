@@ -691,6 +691,11 @@ impl Home {
         Ok(s.name)
     }
 
+    /// За сколько минут до будильника ждут сценарии. Спрашивают раз в секунду, поэтому без копии списка.
+    pub fn alarm_leads(&self) -> Vec<u16> {
+        scenarios::alarm_leads(&self.scenarios.lock().unwrap())
+    }
+
     /// Событие колонки для сценариев. true — хотя бы один сценарий сейчас выполнит свои условия.
     pub fn fire_event(&self, kind: &'static str, minutes: u16) -> bool {
         let ready = self.hooks.get().is_some_and(|hooks| {

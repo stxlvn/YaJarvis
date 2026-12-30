@@ -3181,7 +3181,7 @@ impl Engine {
                                     let mut ear = e.ear.lock().unwrap();
                                     (ear.voiced(), ear.after_silence())
                                 };
-                                if voiced && named_after_silence(main, second, sure_wake(&e.listener.phrase()), after_silence)
+                                if voiced && !music && named_after_silence(main, second, sure_wake(&e.listener.phrase()), after_silence)
                                     && e.doubt.lock().unwrap().trust(Instant::now())
                                 {
                                     log::info!("слово активации: имя после тишины ({:.2}) — зову без проверки", main.max(second));
@@ -6428,7 +6428,7 @@ impl Engine {
                     &x,
                 )
             };
-            hailed_flag.store(whispered || init_stats.has_wake_reply && !in_phrase && !misheard && !trusted, Ordering::Relaxed);
+            hailed_flag.store((whispered || init_stats.has_wake_reply && !in_phrase) && !misheard && !trusted, Ordering::Relaxed);
             self.initial_audio.lock().unwrap().record(init_stats);
             log::debug!(
                 "начальный буфер: preroll={}ms (в feed {}ms), hold={}ms, передано={}ms, отброшено preroll={}ms hold={}ms, отклик={}, речь={}",

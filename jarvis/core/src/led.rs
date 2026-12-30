@@ -3301,7 +3301,9 @@ impl Leds {
                             let clock_animation = st.midi.display.as_ref().is_some_and(|d| d.pending())
                                 || st.station3.as_ref().is_some_and(|s| s.animating() || s.face_active());
                             let scene = st.lamp.is_some() || st.ring_clip.is_some() || st.weather.is_some() || st.midi.show.is_some()
-                                || st.midi.note.is_some() || st.midi.playback.scrolls();
+                                || st.midi.note.is_some();
+                            // Текст плагина бежит шагами по знакоместу: часто рисовать незачем, а без часов — и вовсе.
+                            let text_runs = st.midi.playback.scrolls() && st.note_kind().is_some();
                             // В режиме Off продолжаем обновлять панель до конца затухания.
                             let station2_exit = st.station2.as_ref().is_some_and(|p| p.exiting());
                             if station2_exit || clock_animation || st.orion_music() || st.dialogue_face().is_some() || scene || st.mood.is_some() || ((!st.muted || st.logo_muted()) && st.midi.music_active()) || st.midi.fading() {
@@ -3336,6 +3338,12 @@ impl Leds {
                                     let (guard, _) = inner.wake.wait_timeout(st, wait).unwrap();
                                     st = guard;
                                 }
+                                continue;
+                            }
+                            if text_runs {
+                                st.frame();
+                                let wait = st.next_frame_wait(Duration::from_millis(150));
+                                st = inner.wake.wait_timeout(st, wait).unwrap().0;
                                 continue;
                             }
                             let auto = st.auto_dim && st.ambient.available();

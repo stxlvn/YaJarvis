@@ -174,7 +174,7 @@ pub fn start(timers: Arc<Timers>, store: crate::settings::Store, plugins: Arc<cr
                 if dismissed {
                     home.fire_event(crate::home::scenarios::ALARM_DISMISSED, 0);
                 }
-                let leads = crate::home::scenarios::alarm_leads(&home.scenarios());
+                let leads = home.alarm_leads();
                 let now = store.with(|s| s.now()).timestamp().as_second();
                 for minutes in scenario_leads(&mut scenario_watches, &leads, &items, now) {
                     log::info!("перед будильником: сценарии за {minutes} мин");
