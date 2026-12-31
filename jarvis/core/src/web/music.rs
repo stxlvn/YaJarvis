@@ -50,6 +50,25 @@ pub async fn get(State(app): State<App>) -> Json<Value> {
     Json(app.engine.music.snapshot(&app.plugins).await)
 }
 
+// Keep the selection atomic. A series of enqueue calls can race the next click.
+fn selection_args(action: &str, body: &Value, args: &mut Value) -> Result<(), &'static str> {
+    if action == "id" && let Some(next) = body.get("next_ids") {
+        let ids = next.as_array().ok_or("Неверный список треков")?;
+        if ids.len() > 50 || ids.iter().any(|id| {
+            id.as_str().is_none_or(|s| s.trim().is_empty() || s.len() > 128)
+        }) {
+            return Err("Неверный список треков");
+        }
+        args["next_ids"] = next.clone();
+    }
+    if action == "playlist" && args["index"].is_u64()
+        && let Some(id) = body["expected"].as_str()
+    {
+        args["expected"] = json!(id);
+    }
+    Ok(())
+}
+
 pub async fn post(State(app): State<App>, Json(v): Json<Value>) -> Response {
     let action = v["action"].as_str().unwrap_or("");
     let query = v["query"].as_str().unwrap_or("").trim();
@@ -182,6 +201,9 @@ pub async fn post(State(app): State<App>, Json(v): Json<Value>) -> Response {
         }
         _ => return bad("Неизвестная команда"),
     };
+    if let Err(e) = selection_args(action, &v, &mut args) {
+        return bad(e);
+    }
     if let Some(account) = account
         && matches!(action, "play" | "id" | "queue" | "liked" | "playlist" | "album")
         && let Some(obj) = args.as_object_mut()
@@ -652,7 +674,25 @@ pub async fn music_search(
 
 #[cfg(test)]
 mod tests {
-    use super::infer_web_music_source;
+    use super::{infer_web_music_source, selection_args};
+    use serde_json::json;
+
+    #[test]
+    fn selection_is_optional_and_bounded() {
+        let mut args = json!({"id":"a"});
+        selection_args("id", &json!({}), &mut args).unwrap();
+        assert_eq!(args, json!({"id":"a"}));
+        for next in [json!([]), json!(["b","c"])] {
+            selection_args("id", &json!({"next_ids":next}), &mut args).unwrap();
+            assert_eq!(args["next_ids"], next);
+        }
+        for bad in [json!(false), json!([""]), json!([42]), json!(vec!["x";51])] {
+            assert!(selection_args("id", &json!({"next_ids":bad}), &mut args).is_err());
+        }
+        let mut args = json!({"index":0});
+        selection_args("playlist", &json!({"expected":"a"}), &mut args).unwrap();
+        assert_eq!(args["expected"], "a");
+    }
 
     #[test]
     fn infers_youtube_from_id_and_playlist_prefixes() {

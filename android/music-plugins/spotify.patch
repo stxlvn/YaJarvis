@@ -1,5 +1,5 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 3a21ef2..dcd7b89 100644
+index 3a21ef2..3af1799 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -2,6 +2,18 @@
@@ -117,7 +117,7 @@ index 3a21ef2..dcd7b89 100644
  [[package]]
  name = "spotify-plugin"
 -version = "0.3.9"
-+version = "0.3.10-android.32"
++version = "0.3.10-android.32.1"
  dependencies = [
   "base64",
 + "flate2",
@@ -161,14 +161,14 @@ index 3a21ef2..dcd7b89 100644
  name = "zmij"
  version = "1.0.23"
 diff --git a/Cargo.toml b/Cargo.toml
-index a507680..d36516f 100644
+index a507680..e1848cd 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -1,6 +1,6 @@
  [package]
  name = "spotify-plugin"
 -version = "0.3.9"
-+version = "0.3.10-android.32"
++version = "0.3.10-android.32.1"
  edition = "2024"
  license = "MIT"
 
@@ -195,23 +195,113 @@ index 0000000..2c16267
 +}
 diff --git a/extras/android/sink.c b/extras/android/sink.c
 new file mode 100644
-index 0000000..8eb0b1d
+index 0000000..2373b55
 --- /dev/null
 +++ b/extras/android/sink.c
-@@ -0,0 +1,130 @@
+@@ -0,0 +1,220 @@
 +// ALSA output for Soloist on Android. The Android process supplies the clock.
 +// A bounded socket keeps the writer within a few periods of the speaker.
 +#define _GNU_SOURCE
-+#include <alsa/asoundlib.h>
-+#include <alsa/pcm_external.h>
 +#include <errno.h>
 +#include <fcntl.h>
 +#include <poll.h>
 +#include <signal.h>
 +#include <spawn.h>
++#include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
 +#include <sys/socket.h>
++#include <sys/time.h>
 +#include <sys/wait.h>
 +#include <unistd.h>
++#if __has_include(<alsa/pcm_external.h>)
++#include <alsa/asoundlib.h>
++#include <alsa/pcm_external.h>
++#else
++typedef struct _snd_pcm snd_pcm_t;
++typedef struct _snd_config snd_config_t;
++typedef struct _snd_output snd_output_t;
++typedef struct _snd_pcm_hw_params snd_pcm_hw_params_t;
++typedef struct _snd_pcm_sw_params snd_pcm_sw_params_t;
++typedef struct snd_pcm_chmap snd_pcm_chmap_t;
++typedef struct snd_pcm_chmap_query snd_pcm_chmap_query_t;
++typedef unsigned long snd_pcm_uframes_t;
++typedef long snd_pcm_sframes_t;
++typedef enum { SND_PCM_STREAM_PLAYBACK = 0, SND_PCM_STREAM_CAPTURE = 1 } snd_pcm_stream_t;
++typedef enum { SND_PCM_ACCESS_MMAP_INTERLEAVED = 0, SND_PCM_ACCESS_RW_INTERLEAVED = 3 } snd_pcm_access_t;
++typedef enum { SND_PCM_FORMAT_S16_LE = 2 } snd_pcm_format_t;
++typedef enum { SND_PCM_STATE_OPEN = 0 } snd_pcm_state_t;
++typedef struct {
++    void *addr;
++    unsigned int first;
++    unsigned int step;
++} snd_pcm_channel_area_t;
++enum {
++    SND_PCM_IOPLUG_HW_ACCESS = 0,
++    SND_PCM_IOPLUG_HW_FORMAT = 1,
++    SND_PCM_IOPLUG_HW_CHANNELS = 2,
++    SND_PCM_IOPLUG_HW_RATE = 3,
++    SND_PCM_IOPLUG_HW_PERIOD_BYTES = 4,
++    SND_PCM_IOPLUG_HW_BUFFER_BYTES = 5,
++    SND_PCM_IOPLUG_HW_PERIODS = 6,
++};
++#define SND_PCM_IOPLUG_VERSION ((1U << 16) | (0U << 8) | 2U)
++typedef struct snd_pcm_ioplug snd_pcm_ioplug_t;
++typedef struct snd_pcm_ioplug_callback {
++    int (*start)(snd_pcm_ioplug_t *io);
++    int (*stop)(snd_pcm_ioplug_t *io);
++    snd_pcm_sframes_t (*pointer)(snd_pcm_ioplug_t *io);
++    snd_pcm_sframes_t (*transfer)(snd_pcm_ioplug_t *io, const snd_pcm_channel_area_t *areas,
++                                  snd_pcm_uframes_t offset, snd_pcm_uframes_t size);
++    int (*close)(snd_pcm_ioplug_t *io);
++    int (*hw_params)(snd_pcm_ioplug_t *io, snd_pcm_hw_params_t *params);
++    int (*hw_free)(snd_pcm_ioplug_t *io);
++    int (*sw_params)(snd_pcm_ioplug_t *io, snd_pcm_sw_params_t *params);
++    int (*prepare)(snd_pcm_ioplug_t *io);
++    int (*drain)(snd_pcm_ioplug_t *io);
++    int (*pause)(snd_pcm_ioplug_t *io, int enable);
++    int (*resume)(snd_pcm_ioplug_t *io);
++    int (*poll_descriptors_count)(snd_pcm_ioplug_t *io);
++    int (*poll_descriptors)(snd_pcm_ioplug_t *io, struct pollfd *pfd, unsigned int space);
++    int (*poll_revents)(snd_pcm_ioplug_t *io, struct pollfd *pfd, unsigned int nfds, unsigned short *revents);
++    void (*dump)(snd_pcm_ioplug_t *io, snd_output_t *out);
++    int (*delay)(snd_pcm_ioplug_t *io, snd_pcm_sframes_t *delayp);
++    snd_pcm_chmap_query_t **(*query_chmaps)(snd_pcm_ioplug_t *io);
++    snd_pcm_chmap_t *(*get_chmap)(snd_pcm_ioplug_t *io);
++    int (*set_chmap)(snd_pcm_ioplug_t *io, const snd_pcm_chmap_t *map);
++} snd_pcm_ioplug_callback_t;
++struct snd_pcm_ioplug {
++    unsigned int version;
++    const char *name;
++    unsigned int flags;
++    int poll_fd;
++    unsigned int poll_events;
++    unsigned int mmap_rw;
++    const snd_pcm_ioplug_callback_t *callback;
++    void *private_data;
++    snd_pcm_t *pcm;
++    snd_pcm_stream_t stream;
++    snd_pcm_state_t state;
++    volatile snd_pcm_uframes_t appl_ptr;
++    volatile snd_pcm_uframes_t hw_ptr;
++    int nonblock;
++    snd_pcm_access_t access;
++    snd_pcm_format_t format;
++    unsigned int channels;
++    unsigned int rate;
++    snd_pcm_uframes_t period_size;
++    snd_pcm_uframes_t buffer_size;
++};
++int snd_pcm_ioplug_create(snd_pcm_ioplug_t *io, const char *name, snd_pcm_stream_t stream, int mode);
++int snd_pcm_ioplug_delete(snd_pcm_ioplug_t *io);
++int snd_pcm_ioplug_set_param_minmax(snd_pcm_ioplug_t *io, int type, unsigned int min, unsigned int max);
++int snd_pcm_ioplug_set_param_list(snd_pcm_ioplug_t *io, int type, unsigned int num_list, const unsigned int *list);
++#define SND_PCM_PLUGIN_DEFINE_FUNC(plugin) \
++    int _snd_pcm_##plugin##_open(snd_pcm_t **pcmp, const char *name, \
++                                 snd_config_t *root, snd_config_t *conf, \
++                                 snd_pcm_stream_t stream, int mode)
++#define SND_PCM_PLUGIN_SYMBOL(plugin) char __snd_pcm_##plugin##_open_dlsym_pcm_001
++#endif
 +
 +struct output {
 +    snd_pcm_ioplug_t io;
@@ -240,7 +330,7 @@ index 0000000..8eb0b1d
 +        if (chunk > 4096) chunk = 4096;
 +        ssize_t n = send(io->poll_fd, p + sent, chunk, MSG_NOSIGNAL);
 +        if (n < 0 && errno == EINTR) continue;
-+        if (n <= 0 || n % frame) return -EIO;
++        if (n <= 0) return -EIO;
 +        sent += (size_t)n;
 +    }
 +    return size;
@@ -330,7 +420,7 @@ index 0000000..8eb0b1d
 +}
 +SND_PCM_PLUGIN_SYMBOL(jarvis);
 diff --git a/plugin.json b/plugin.json
-index 9797dbe..07369f5 100644
+index 9797dbe..ad80092 100644
 --- a/plugin.json
 +++ b/plugin.json
 @@ -1,7 +1,7 @@
@@ -338,7 +428,7 @@ index 9797dbe..07369f5 100644
    "id": "spotify",
    "name": "Spotify",
 -  "version": "0.3.9",
-+  "version": "0.3.10-android.32",
++  "version": "0.3.10-android.32.1",
    "description": "Spotify голосом и в «Плеере»: лайки, плейлисты, поиск, рекомендации. Играет на самой колонке через Soloist, нужен Spotify Premium.",
    "kind": "rust",
    "arch": "arm64",
@@ -512,7 +602,7 @@ index 522ec19..e2ceee7 100644
          let watch = core.clone().map(|core| tokio::spawn(watch_soloist(state.clone(), addr, core, login.clone())));
          if let Some(core) = core.clone() {
 diff --git a/src/setup.rs b/src/setup.rs
-index ffd1afb..5d7f47b 100644
+index ffd1afb..070d0b1 100644
 --- a/src/setup.rs
 +++ b/src/setup.rs
 @@ -1,6 +1,8 @@
@@ -558,7 +648,7 @@ index ffd1afb..5d7f47b 100644
          let log = std::fs::read_to_string(&self.env.log).unwrap_or_default();
          let broken = log.lines().any(|l| l.starts_with("nohup:") && l.contains("GLIBC_") && l.contains("not found"));
          if broken && std::fs::read_to_string(dir.join("start.sh")).is_ok_and(|s| mended(&s).is_some()) {
-@@ -199,12 +203,13 @@ impl Setup {
+@@ -199,15 +203,16 @@ impl Setup {
 
      /// Перезапускает Soloist его же `start.sh`, теперь с прокси.
      pub fn reroute(&self, dir: &Path) {
@@ -569,10 +659,14 @@ index ffd1afb..5d7f47b 100644
      }
 
      pub fn expiry(&self) -> Expiry {
-+        if android::enabled() { return Expiry::Fine; }
++        let path = if android::enabled() { android::log() } else { self.env.log.clone() };
          let mut head = Vec::new();
          // Срок Soloist проверяет при запуске, это начало журнала.
-         let _ = std::fs::File::open(&self.env.log).and_then(|f| f.take(64 * 1024).read_to_end(&mut head));
+-        let _ = std::fs::File::open(&self.env.log).and_then(|f| f.take(64 * 1024).read_to_end(&mut head));
++        let _ = std::fs::File::open(path).and_then(|f| f.take(64 * 1024).read_to_end(&mut head));
+         let head = String::from_utf8_lossy(&head);
+         if head.contains("client expired") {
+             Expiry::Over
 @@ -229,15 +234,20 @@ impl Setup {
          let turn = self.turn.fetch_add(1, Ordering::Relaxed) + 1;
          let me = self.clone();
@@ -598,10 +692,10 @@ index ffd1afb..5d7f47b 100644
                      if done == Stage::Newest {
 diff --git a/src/setup/android.rs b/src/setup/android.rs
 new file mode 100644
-index 0000000..6fe6961
+index 0000000..71bd597
 --- /dev/null
 +++ b/src/setup/android.rs
-@@ -0,0 +1,546 @@
+@@ -0,0 +1,724 @@
 +//! Private Android player. No station-wide installer, boot scripts or changes to Alice.
 +//! Soloist stays in the plugin process group. Only the handle we own can stop it.
 +use super::{Job, Order, Setup, Stage, free_kb};
@@ -614,7 +708,7 @@ index 0000000..6fe6961
 +use std::sync::OnceLock;
 +use std::time::Duration;
 +use std::{env, fs};
-+use tokio::io::AsyncWriteExt;
++use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 +use tokio::process::{Child, Command};
 +use tokio::time::{sleep, timeout};
 +
@@ -622,6 +716,12 @@ index 0000000..6fe6961
 +const LIBS: &str = "https://github.com/Horohi/soloist-station-lite/releases/download/v1.6.4/soloist-station-lite.tar.gz";
 +const LIBS_HASH: &str = "f464519d55780e5dc41d5d44fef9f1566ee1ca2c9b39a00e1325ea1066732baf";
 +const MODULE: &str = "libasound_module_pcm_jarvis.so";
++const CA_FILE: &str = "ca-certificates.crt";
++const LOG_FILE: &str = "soloist.log";
++const CA_DIRS: &[&str] = &[
++    "/apex/com.android.conscrypt/cacerts",
++    "/system/etc/security/cacerts",
++];
 +const LOADER: &str = "lib64/ld-linux-aarch64.so.1";
 +const LIB_FILES: &[&str] = &[
 +    LOADER,
@@ -658,6 +758,10 @@ index 0000000..6fe6961
 +    env::current_dir()
 +        .unwrap_or_default()
 +        .join("soloist-android")
++}
++
++pub(crate) fn log() -> PathBuf {
++    home().join(LOG_FILE)
 +}
 +
 +pub(crate) fn managed() -> bool {
@@ -903,6 +1007,97 @@ index 0000000..6fe6961
 +    Ok(())
 +}
 +
++fn extract_pems(text: &str, out: &mut String) -> usize {
++    const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
++    const END: &str = "-----END CERTIFICATE-----";
++    let mut count = 0;
++    let mut rest = text;
++    while let Some(start) = rest.find(BEGIN) {
++        let block = &rest[start..];
++        let Some(end_pos) = block.find(END) else {
++            break;
++        };
++        let cert = &block[..end_pos + END.len()];
++        for line in cert.lines() {
++            out.push_str(line.trim_end_matches('\r'));
++            out.push('\n');
++        }
++        count += 1;
++        rest = &block[end_pos + END.len()..];
++    }
++    count
++}
++
++fn ca_bundle_from(dir: &Path, out: &Path) -> Result<usize> {
++    let mut paths: Vec<PathBuf> = fs::read_dir(dir)
++        .map_err(|_| DISK)?
++        .filter_map(|e| e.ok().map(|e| e.path()))
++        .filter(|p| fs::metadata(p).is_ok_and(|m| m.is_file()))
++        .collect();
++    paths.sort();
++    let mut pem = String::new();
++    let mut count = 0;
++    for path in paths {
++        if let Ok(text) = fs::read_to_string(&path) {
++            count += extract_pems(&text, &mut pem);
++        }
++    }
++    if count == 0 {
++        return Err("На колонке не найдены корневые сертификаты TLS");
++    }
++    atomic(out, &pem)?;
++    Ok(count)
++}
++
++fn ca_env(base: &Path) -> Result<(PathBuf, Option<PathBuf>)> {
++    let bundle = base.join(CA_FILE);
++    for dir in CA_DIRS {
++        let dir = Path::new(dir);
++        if dir.is_dir() && ca_bundle_from(dir, &bundle).is_ok() {
++            return Ok((bundle, Some(dir.to_path_buf())));
++        }
++    }
++    let system = Path::new("/etc/ssl/certs/ca-certificates.crt");
++    if system.is_file() {
++        return Ok((system.to_path_buf(), None));
++    }
++    Err("На колонке не найдены корневые сертификаты TLS")
++}
++
++// Do not persist player output: it may contain account or network details.
++// Keep only fixed diagnostic markers, once per stream, and drain both pipes.
++async fn collect_status(mut stream: impl AsyncRead + Unpin, log: std::sync::Arc<fs::File>) {
++    const MARKERS: [&str; 5] = [
++        "client expired",
++        "update to continue using it",
++        "ssl_cacert_badfile",
++        "certificate verify failed",
++        "could not resolve host",
++    ];
++    let mut seen = [false; MARKERS.len()];
++    let mut buf = [0u8; 4096];
++    let mut kept = 0;
++    while let Ok(n) = stream.read(&mut buf[kept..]).await {
++        if n == 0 {
++            break;
++        }
++        let end = kept + n;
++        buf[kept..end].make_ascii_lowercase();
++        for (i, marker) in MARKERS.iter().enumerate() {
++            if !seen[i]
++                && buf[..end]
++                    .windows(marker.len())
++                    .any(|s| s == marker.as_bytes())
++            {
++                seen[i] = true;
++                let _ = (&*log).write_all(format!("{marker}\n").as_bytes());
++            }
++        }
++        kept = end.min(32);
++        buf.copy_within(end - kept..end, 0);
++    }
++}
++
 +async fn start(
 +    base: &Path,
 +    slot: &Path,
@@ -918,6 +1113,17 @@ index 0000000..6fe6961
 +    {
 +        return Err("В архиве плагина нет модуля звука Android");
 +    }
++    let (ca_file, ca_dir) = ca_env(base)?;
++    let log_path = base.join(LOG_FILE);
++    let _ = fs::remove_file(&log_path);
++    let log = fs::OpenOptions::new()
++        .create_new(true)
++        .write(true)
++        .custom_flags(libc::O_NOFOLLOW)
++        .mode(0o600)
++        .open(&log_path)
++        .map_err(|_| DISK)?;
++
 +    let mut cmd = player(slot);
 +    cmd.arg("--device-name")
 +        .arg(name)
@@ -927,14 +1133,30 @@ index 0000000..6fe6961
 +        .arg(base.join("cache"))
 +        .args(["--cache-size", "100", "--ws", crate::soloist::WS_ADDR])
 +        .env("HOME", base)
++        .env("SPOTIFY_SSL_CERT_FILE", &ca_file)
++        .env("SSL_CERT_FILE", &ca_file)
++        .env("CURL_CA_BUNDLE", &ca_file)
 +        .env("ALSA_CONFIG_PATH", slot.join("alsa.conf"))
 +        .env("ALSA_PLUGIN_DIR", plugins)
 +        .env("APULSE_PLAYBACK_DEVICE", "default")
 +        .env("APULSE_EXTERNAL_VOLUME", "0")
 +        .env("APULSE_YIELD_PATH", base.join("unused-yield"))
-+        .env("JARVIS_ANDROID_SINK", sink);
++        .env("JARVIS_ANDROID_SINK", sink)
++        .stdout(Stdio::piped())
++        .stderr(Stdio::piped());
++    if let Some(dir) = ca_dir {
++        cmd.env("SPOTIFY_SSL_CERT_DIR", &dir)
++            .env("SSL_CERT_DIR", dir);
++    }
 +    if let Some(url) = via {
 +        cmd.env("ALL_PROXY", url);
++    }
++    #[cfg(target_os = "linux")]
++    unsafe {
++        cmd.pre_exec(|| {
++            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
++            Ok(())
++        });
 +    }
 +    if tokio::net::TcpStream::connect(crate::soloist::WS_ADDR)
 +        .await
@@ -943,6 +1165,13 @@ index 0000000..6fe6961
 +        return Err("Порт Soloist уже занят. Проверьте, нет ли второго плеера");
 +    }
 +    let mut child = cmd.spawn().map_err(|_| RUNTIME)?;
++    let log = std::sync::Arc::new(log);
++    if let Some(output) = child.stdout.take() {
++        tokio::spawn(collect_status(output, log.clone()));
++    }
++    if let Some(output) = child.stderr.take() {
++        tokio::spawn(collect_status(output, log));
++    }
 +    for _ in 0..50 {
 +        sleep(Duration::from_millis(120)).await;
 +        if let Some(exit) = child.try_wait().map_err(|_| RUNTIME)? {
@@ -1116,6 +1345,49 @@ index 0000000..6fe6961
 +        assert_eq!(active(&root), None);
 +        atomic(&root.join("active"), "B").unwrap();
 +        assert_eq!(active(&root), Some("B"));
++        fs::remove_dir_all(root).unwrap();
++    }
++
++    #[tokio::test]
++    async fn logs_only_fixed_diagnostics_even_across_read_boundaries() {
++        let path = env::temp_dir().join(format!("spotify-markers-{}", std::process::id()));
++        let log = fs::File::create(&path).unwrap();
++        let data = format!(
++            "{}client expired; client expired; token=private; CURLE_SSL_CACERT_BADFILE",
++            " ".repeat(4090)
++        );
++        collect_status(data.as_bytes(), std::sync::Arc::new(log)).await;
++        assert_eq!(
++            fs::read_to_string(&path).unwrap(),
++            "client expired\nssl_cacert_badfile\n"
++        );
++        fs::remove_file(path).unwrap();
++    }
++
++    #[test]
++    fn ca_bundle_extracts_only_pem_blocks_from_android_cacerts() {
++        let root = env::temp_dir().join(format!("spotify-cacerts-{}", std::process::id()));
++        let certs = root.join("cacerts");
++        fs::create_dir_all(&certs).unwrap();
++        let out = root.join(CA_FILE);
++        assert!(ca_bundle_from(&certs, &out).is_err());
++        fs::write(
++            certs.join("a.0"),
++            "Certificate:\n  Subject: CN=Root A\n-----BEGIN CERTIFICATE-----\r\nQUFB\r\n-----END CERTIFICATE-----\r\nSHA1 Fingerprint=00\n",
++        )
++        .unwrap();
++        fs::write(certs.join("junk.txt"), "no pem here").unwrap();
++        fs::write(
++            certs.join("b.0"),
++            "-----BEGIN CERTIFICATE-----\nQkJC\n-----END CERTIFICATE-----\n",
++        )
++        .unwrap();
++        assert_eq!(ca_bundle_from(&certs, &out).unwrap(), 2);
++        let text = fs::read_to_string(&out).unwrap();
++        assert_eq!(
++            text,
++            "-----BEGIN CERTIFICATE-----\nQUFB\n-----END CERTIFICATE-----\n-----BEGIN CERTIFICATE-----\nQkJC\n-----END CERTIFICATE-----\n"
++        );
 +        fs::remove_dir_all(root).unwrap();
 +    }
 +

@@ -1,5 +1,6 @@
 <script>
   import { onMount } from "svelte";
+  import { librarySelection } from "#helpers/musicSelection.js";
   import { icon, toast } from "#helpers/core.js";
   import { providerLikes, subscribeMusic, music, musicLibrary, musicPlaylistItems, playMusicAction } from "#state/player.js";
   import qStyles from "../PlayerQueue/PlayerQueue.module.css";
@@ -125,13 +126,8 @@
     playlistLoading = false;
   }
 
-  /** Трек из списка: у Яндекса играет список с этого места, у других плагинов — один трек. */
   function playFrom(track, index) {
-    if (yandex && selectedPlaylist?.ID) {
-      void playAction({ action: "playlist", id: selectedPlaylist.ID, index });
-    } else {
-      void playAction({ action: "id", query: track.ID, title: track.Title || "", author: track.Author || "" });
-    }
+    void playAction(librarySelection(source, selectedPlaylist?.ID, track, index));
   }
 
   function countLabel(pl, fallback) {

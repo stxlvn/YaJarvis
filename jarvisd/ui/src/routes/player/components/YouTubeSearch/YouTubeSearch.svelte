@@ -1,5 +1,6 @@
 <script>
   import { onMount } from "svelte";
+  import { searchSelection } from "#helpers/musicSelection.js";
   import { icon, toast } from "#helpers/core.js";
   import { speaker } from "#state/panelState.js";
   import {
@@ -376,7 +377,7 @@
 
   function itemSource(item) { return item.source || activeSourceId; }
 
-  async function playItem(item) {
+  async function playItem(item, index) {
     if (!item?.ID || busy || !itemSource(item)) return;
     const k = itemKind(item);
     busy = true;
@@ -386,13 +387,7 @@
       } else if (k === "playlist") {
         await playMusicAction({ action: "playlist", source: itemSource(item), id: item.ID, shuffle: false });
       } else {
-        await playMusicAction({
-          action: "id",
-          source: itemSource(item),
-          query: item.ID,
-          title: item.Title || "",
-          author: item.Author || "",
-        });
+        await playMusicAction(searchSelection(items, index, activeSourceId));
       }
     } finally {
       busy = false;
@@ -728,7 +723,7 @@
               type="button"
               disabled={busy || !item.ID}
               aria-label={`Включить «${item.Title}»`}
-              onclick={() => playItem(item)}
+              onclick={() => playItem(item, i)}
             >
               <span class={styles.thumbWrap}>
                 {#if thumb && !failedArt[thumb]}
