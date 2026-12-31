@@ -405,13 +405,12 @@ async fn run_session(
         st.cached_scan = merged_scan;
     }
 
-    // Определяем, назначил ли Android IP для AP (сценарий A: обычно 192.168.43.1),
-    // или нужно назначить 192.168.4.1/24 и поднять встроенные DHCP/DNS (сценарий B).
+    // Наличие IPv4 на интерфейсе точки не означает, что Android выдаёт адреса клиентам.
     let detected = parse_ap_iface_ipv4(&read_ip_addr_out().await, prev_sta_ip);
-    let (ap_ip, manual_iface) = match detected {
+    let (iface, ap_ip, manual) = match detected {
         Some((iface, ip)) => {
             log::info!("wifi_ap(max): Android назначил адрес {ip} на {iface}");
-            (ip, None)
+            (iface, ip, false)
         }
         None => {
             let iface = pick_fallback_iface();
@@ -432,72 +431,68 @@ async fn run_session(
                 finish_state(&mgr, Some(e), true).await;
                 return;
             }
-            (ip, Some(iface))
+            (iface, ip, true)
         }
     };
 
     let (cancel_tx, cancel_rx) = watch::channel(false);
     let mut tasks: Vec<JoinHandle<()>> = Vec::new();
-    let mut bind_err: Option<String> = None;
-
-    if let Some(ref iface) = manual_iface {
-        match bind_dhcp_socket_on(iface).await {
-            Ok(sock) => tasks.push(tokio::spawn(run_dhcp_server(sock, cancel_rx.clone()))),
-            Err(e) => bind_err = Some(e),
-        }
-        if bind_err.is_none() {
-            match tokio::net::UdpSocket::bind(SocketAddr::V4(SocketAddrV4::new(ap_ip, 53))).await {
-                Ok(sock) => tasks.push(tokio::spawn(run_dns_server(sock, cancel_rx.clone()))),
-                Err(e) => bind_err = Some(format!("DNS порт 53 на {ap_ip}: {e}")),
+    let servers = async {
+        let (listener, port) = bind_portal_listener(ap_ip).await?;
+        // Reserve UDP/67 on the SoftAP interface only. Android may have its own
+        // tethering server, or only configure the interface and leave clients offline.
+        match bind_dhcp_socket_on(&iface) {
+            Ok(sock) => {
+                log::info!("wifi_ap(max): DHCP на {iface}, шлюз {ap_ip}");
+                tasks.push(tokio::spawn(run_dhcp_server(sock, ap_ip, port, cancel_rx.clone())));
             }
+            Err(e) if !manual && e.kind() == std::io::ErrorKind::AddrInUse => {
+                log::info!("wifi_ap(max): UDP/67 занят на {iface}, оставлен DHCP Android");
+            }
+            Err(e) => return Err(format!("DHCP на {iface}: {e}")),
         }
-    }
-
-    let portal_port = if bind_err.is_none() {
-        match bind_portal_listener(ap_ip).await {
-            Ok((listener, port)) => {
-                let router = portal_router_on(mgr.clone(), ap_ip, port, false);
-                let mut h_cancel = cancel_rx.clone();
-                tasks.push(tokio::spawn(async move {
-                    let svc = router.into_make_service_with_connect_info::<SocketAddr>();
-                    if let Err(e) = axum::serve(listener, svc)
-                        .with_graceful_shutdown(async move {
-                            while !*h_cancel.borrow() {
-                                if h_cancel.changed().await.is_err() {
-                                    break;
-                                }
-                            }
-                        })
-                        .await
-                    {
-                        log::warn!("wifi_ap(max): HTTP сервер завершился: {e}");
+        match tokio::net::UdpSocket::bind((ap_ip, 53)).await {
+            Ok(sock) => tasks.push(tokio::spawn(run_dns_server(sock, ap_ip, cancel_rx.clone()))),
+            Err(e) if !manual && e.kind() == std::io::ErrorKind::AddrInUse => {
+                log::info!("wifi_ap(max): UDP/53 занят, оставлен DNS Android");
+            }
+            Err(e) => return Err(format!("DNS на {ap_ip}: {e}")),
+        }
+        let router = portal_router_on(mgr.clone(), ap_ip, port, false);
+        let mut h_cancel = cancel_rx.clone();
+        tasks.push(tokio::spawn(async move {
+            let svc = router.into_make_service_with_connect_info::<SocketAddr>();
+            if let Err(e) = axum::serve(listener, svc)
+                .with_graceful_shutdown(async move {
+                    while !*h_cancel.borrow() {
+                        if h_cancel.changed().await.is_err() { break; }
                     }
-                }));
-                port
+                })
+                .await
+            {
+                log::warn!("wifi_ap(max): HTTP сервер завершился: {e}");
             }
-            Err(e) => {
-                bind_err = Some(e);
-                80
-            }
-        }
-    } else {
-        80
-    };
+        }));
+        Ok(port)
+    }.await;
 
-    if let Some(e) = bind_err {
-        log::warn!("wifi_ap(max): ошибка запуска серверов портала: {e}");
-        stop_tasks(Some(cancel_tx), tasks).await;
-        if let Some(ref iface) = manual_iface {
-            cleanup_manual_net(iface).await;
+    let portal_port = match servers {
+        Ok(port) => port,
+        Err(e) => {
+            log::warn!("wifi_ap(max): ошибка запуска серверов портала: {e}");
+            stop_tasks(Some(cancel_tx), tasks).await;
+            if manual {
+                cleanup_manual_net(&iface).await;
+            }
+            if let Some(mut sin) = child_stdin.take() {
+                let _ = sin.write_all(b"CANCEL\n").await;
+                let _ = sin.flush().await;
+            }
+            reap_child(&mut child).await;
+            finish_state(&mgr, Some(e), true).await;
+            return;
         }
-        if let Some(mut sin) = child_stdin.take() {
-            let _ = sin.write_all(b"CANCEL\n").await;
-            let _ = sin.flush().await;
-        }
-        reap_child(&mut child).await;
-        finish_state(&mgr, Some(e), true).await;
-        return;
-    }
+    };
 
     {
         mgr.inner.lock().unwrap().phase = SetupPhase::ApActive;
@@ -550,8 +545,8 @@ async fn run_session(
             }
 
             stop_tasks(Some(cancel_tx), tasks).await;
-            if let Some(ref iface) = manual_iface {
-                cleanup_manual_net(iface).await;
+            if manual {
+                cleanup_manual_net(&iface).await;
             }
 
             if ssid.contains(['\r', '\n']) || psk.contains(['\r', '\n']) {
@@ -609,8 +604,8 @@ async fn run_session(
         }
         Request::Cancel => {
             stop_tasks(Some(cancel_tx), tasks).await;
-            if let Some(ref iface) = manual_iface {
-                cleanup_manual_net(iface).await;
+            if manual {
+                cleanup_manual_net(&iface).await;
             }
             if !child_lost {
                 if let Some(mut sin) = child_stdin.take() {

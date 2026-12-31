@@ -508,8 +508,8 @@ impl WifiSetupManager {
             .await
             .map_err(|e| format!("HTTP порт 80: {e}"))?;
 
-        let h_dhcp = tokio::spawn(run_dhcp_server(dhcp_sock, cancel.clone()));
-        let h_dns = tokio::spawn(run_dns_server(dns_sock, cancel.clone()));
+        let h_dhcp = tokio::spawn(run_dhcp_server(dhcp_sock, AP_IP.into(), 80, cancel.clone()));
+        let h_dns = tokio::spawn(run_dns_server(dns_sock, AP_IP.into(), cancel.clone()));
         let router = portal_router(self.clone(), false);
         let mut h_http_cancel = cancel;
         let h_http = tokio::spawn(async move {
@@ -1196,7 +1196,13 @@ fn restore_sta(wpa_conf: &Path) {
 // Pure-Rust Mini-DHCPv4 server (UDP 0.0.0.0:67 bound to wlan0)
 // ============================================================================
 
-pub fn handle_dhcp_packet(pkt: &[u8], leases: &mut HashMap<[u8; 6], u8>) -> Option<Vec<u8>> {
+fn handle_dhcp_packet(
+    pkt: &[u8],
+    leases: &mut HashMap<[u8; 6], u8>,
+    ap_ip: Ipv4Addr,
+    portal_port: u16,
+) -> Option<Vec<u8>> {
+    let gateway = ap_ip.octets();
     if pkt.len() < 240 || pkt[0] != 1 || pkt[1] != 1 || pkt[2] != 6 || pkt[236..240] != [99, 130, 83, 99] {
         return None;
     }
@@ -1220,6 +1226,7 @@ pub fn handle_dhcp_packet(pkt: &[u8], leases: &mut HashMap<[u8; 6], u8>) -> Opti
         match (code, data) {
             (53, [t]) => msg_type = Some(*t),
             (50, [a, b, c, d]) => req_ip = Some([*a, *b, *c, *d]),
+            (54, id) if id != gateway => return None, // Запрос другому DHCP-серверу.
             _ => {}
         }
     }
@@ -1233,22 +1240,20 @@ pub fn handle_dhcp_packet(pkt: &[u8], leases: &mut HashMap<[u8; 6], u8>) -> Opti
     let mut mac = [0u8; 6];
     mac.copy_from_slice(&pkt[28..34]);
 
+    // Android выбирает адрес точки заново, в том числе внутри диапазона аренды.
+    let available = |oct: u8| (10..=50).contains(&oct) && oct != gateway[3]
+        && !leases.values().any(|&v| v == oct);
     let octet = if let Some(&oct) = leases.get(&mac) {
         oct
-    } else if reply_type == 5
-        && let Some([192, 168, 4, oct]) = req_ip
-        && (10..=50).contains(&oct)
-        && !leases.values().any(|&v| v == oct)
-    {
-        leases.insert(mac, oct);
-        oct
     } else {
-        let seed = mac.iter().fold(0usize, |acc, &b| acc.wrapping_mul(31).wrapping_add(b as usize));
-        let start = (seed % 41) + 10;
-        // Свободных адресов нет — молчим: дубль сломал бы сеть тому, кто настраивает колонку.
-        let oct = (0..41)
-            .map(|off| ((start - 10 + off) % 41 + 10) as u8)
-            .find(|o| !leases.values().any(|v| v == o))?;
+        let requested = req_ip.filter(|ip| ip[..3] == gateway[..3] && available(ip[3]));
+        let oct = if let Some(ip) = requested {
+            ip[3]
+        } else {
+            let seed = mac.iter().fold(0usize, |acc, &b| acc.wrapping_mul(31).wrapping_add(b as usize));
+            let start = seed % 41;
+            (0..41).map(|off| ((start + off) % 41 + 10) as u8).find(|&o| available(o))?
+        };
         leases.insert(mac, oct);
         oct
     };
@@ -1259,23 +1264,23 @@ pub fn handle_dhcp_packet(pkt: &[u8], leases: &mut HashMap<[u8; 6], u8>) -> Opti
     out[2] = 6;
     out[4..8].copy_from_slice(&pkt[4..8]); // xid
     out[10..12].copy_from_slice(&0x8000u16.to_be_bytes()); // broadcast reply flag
-    out[16..20].copy_from_slice(&[AP_IP[0], AP_IP[1], AP_IP[2], octet]); // yiaddr
-    out[20..24].copy_from_slice(&AP_IP); // siaddr
+    out[16..20].copy_from_slice(&[gateway[0], gateway[1], gateway[2], octet]); // yiaddr
+    out[20..24].copy_from_slice(&gateway); // siaddr
     out[28..44].copy_from_slice(&pkt[28..44]); // chaddr
     out[236..240].copy_from_slice(&[99, 130, 83, 99]); // magic cookie
 
     // Options
     out.extend_from_slice(&[53, 1, reply_type]); // DHCP Message Type
     out.extend_from_slice(&[54, 4]);
-    out.extend_from_slice(&AP_IP); // Server Identifier
+    out.extend_from_slice(&gateway); // Server Identifier
     out.extend_from_slice(&[51, 4]);
     out.extend_from_slice(&3600u32.to_be_bytes()); // Lease Time 1h
     out.extend_from_slice(&[1, 4, 255, 255, 255, 0]); // Subnet Mask
     out.extend_from_slice(&[3, 4]);
-    out.extend_from_slice(&AP_IP); // Router
+    out.extend_from_slice(&gateway); // Router
     out.extend_from_slice(&[6, 4]);
-    out.extend_from_slice(&AP_IP); // DNS Server
-    let portal_uri = format!("http://{AP_IP_STR}/");
+    out.extend_from_slice(&gateway); // DNS Server
+    let portal_uri = portal_url(ap_ip, portal_port);
     let uri_bytes = portal_uri.as_bytes();
     out.push(114); // RFC 8910 Captive Portal URI
     out.push(uri_bytes.len() as u8);
@@ -1289,65 +1294,54 @@ pub fn handle_dhcp_packet(pkt: &[u8], leases: &mut HashMap<[u8; 6], u8>) -> Opti
 
 #[cfg(target_os = "linux")]
 async fn bind_dhcp_socket() -> Result<tokio::net::UdpSocket, String> {
-    bind_dhcp_socket_on("wlan0").await
+    bind_dhcp_socket_on("wlan0").map_err(|e| format!("DHCP порт 67: {e}"))
 }
 
 #[cfg(target_os = "linux")]
-pub(super) async fn bind_dhcp_socket_on(iface_name: &str) -> Result<tokio::net::UdpSocket, String> {
-    #[cfg(unix)]
-    {
-        use std::os::unix::io::FromRawFd;
-        let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
-        if fd < 0 {
-            return Err(format!("DHCP socket: {}", std::io::Error::last_os_error()));
-        }
-        let std_sock = unsafe { std::net::UdpSocket::from_raw_fd(fd) };
+fn bind_dhcp_socket_on(iface_name: &str) -> std::io::Result<tokio::net::UdpSocket> {
+    use std::os::unix::io::FromRawFd;
+    let iface = std::ffi::CString::new(iface_name)?;
+    let fd = unsafe { libc::socket(libc::AF_INET, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+    if fd < 0 { return Err(std::io::Error::last_os_error()); }
+    let sock = unsafe { std::net::UdpSocket::from_raw_fd(fd) };
+    sock.set_broadcast(true)?;
+    // Refuse to share Android's DHCP socket. Preserve existing Linux behavior.
+    if !crate::hardware::is_android() {
         let yes: libc::c_int = 1;
         unsafe {
             libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_REUSEADDR, (&yes as *const libc::c_int).cast(), 4);
-            libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_BROADCAST, (&yes as *const libc::c_int).cast(), 4);
-            #[cfg(target_os = "linux")]
-            {
-                if let Ok(iface) = std::ffi::CString::new(iface_name) {
-                    let _ = libc::setsockopt(
-                        fd,
-                        libc::SOL_SOCKET,
-                        libc::SO_BINDTODEVICE,
-                        iface.as_ptr().cast(),
-                        iface.as_bytes_with_nul().len() as libc::socklen_t,
-                    );
-                }
-            }
         }
-        let addr = libc::sockaddr_in {
-            sin_family: libc::AF_INET as _,
-            sin_port: 67u16.to_be(),
-            sin_addr: libc::in_addr { s_addr: 0 },
-            sin_zero: [0; 8],
-        };
-        let rc = unsafe {
-            libc::bind(
-                fd,
-                (&addr as *const libc::sockaddr_in).cast(),
-                std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
-            )
-        };
-        if rc < 0 {
-            return Err(format!("DHCP порт 67: {}", std::io::Error::last_os_error()));
-        }
-        std_sock.set_nonblocking(true).map_err(|e| format!("DHCP nonblock: {e}"))?;
-        tokio::net::UdpSocket::from_std(std_sock).map_err(|e| format!("DHCP tokio: {e}"))
     }
-    #[cfg(not(unix))]
-    {
-        tokio::net::UdpSocket::bind("0.0.0.0:67")
-            .await
-            .map_err(|e| format!("DHCP порт 67: {e}"))
+    // Fail closed rather than answering DHCP on another interface.
+    if unsafe {
+        libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_BINDTODEVICE, iface.as_ptr().cast(),
+                         iface.as_bytes_with_nul().len() as libc::socklen_t)
+    } != 0 {
+        return Err(std::io::Error::last_os_error());
     }
+    let addr = libc::sockaddr_in {
+        sin_family: libc::AF_INET as _,
+        sin_port: 67u16.to_be(),
+        sin_addr: libc::in_addr { s_addr: 0 },
+        sin_zero: [0; 8],
+    };
+    if unsafe {
+        libc::bind(fd, (&addr as *const libc::sockaddr_in).cast(),
+                   std::mem::size_of_val(&addr) as libc::socklen_t)
+    } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    sock.set_nonblocking(true)?;
+    tokio::net::UdpSocket::from_std(sock)
 }
 
 #[cfg(target_os = "linux")]
-async fn run_dhcp_server(sock: tokio::net::UdpSocket, mut cancel: watch::Receiver<bool>) {
+async fn run_dhcp_server(
+    sock: tokio::net::UdpSocket,
+    ap_ip: Ipv4Addr,
+    portal_port: u16,
+    mut cancel: watch::Receiver<bool>,
+) {
     let mut leases: HashMap<[u8; 6], u8> = HashMap::new();
     let mut buf = [0u8; 1500];
     let bcast = SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::BROADCAST, 68));
@@ -1357,9 +1351,20 @@ async fn run_dhcp_server(sock: tokio::net::UdpSocket, mut cancel: watch::Receive
                 if *cancel.borrow() { break; }
             }
             res = sock.recv_from(&mut buf) => {
-                let Ok((n, _peer)) = res else { break };
-                if let Some(reply) = handle_dhcp_packet(&buf[..n], &mut leases) {
-                    let _ = sock.send_to(&reply, bcast).await;
+                let Ok((n, peer)) = res else { break };
+                if peer.port() != 68 { continue; }
+                if let Some(reply) = handle_dhcp_packet(&buf[..n], &mut leases, ap_ip, portal_port) {
+                    // Android may reuse wlan0 for the home network before notifying
+                    // MaxWifi that the AP stopped. Never answer once its IP is gone.
+                    if std::net::UdpSocket::bind((ap_ip, 0)).is_err() {
+                        log::warn!("wifi_ap: адрес точки {ap_ip} недоступен, DHCP остановлен");
+                        break;
+                    }
+                    match sock.send_to(&reply, bcast).await {
+                        Ok(_) if reply[240..243] == [53, 1, 5] => log::info!("wifi_ap: DHCP подтвердил адрес клиента, шлюз {ap_ip}"),
+                        Ok(_) => {}
+                        Err(e) => log::warn!("wifi_ap: не удалось отправить ответ DHCP: {e}"),
+                    }
                 }
             }
         }
@@ -1370,7 +1375,7 @@ async fn run_dhcp_server(sock: tokio::net::UdpSocket, mut cancel: watch::Receive
 // Pure-Rust Mini-DNS server (UDP 192.168.4.1:53; never touches 127.0.0.1)
 // ============================================================================
 
-pub fn handle_dns_query(pkt: &[u8]) -> Option<Vec<u8>> {
+fn handle_dns_query(pkt: &[u8], ap_ip: Ipv4Addr) -> Option<Vec<u8>> {
     if pkt.len() < 12 || (pkt[2] & 0x80) != 0 {
         return None;
     }
@@ -1414,7 +1419,7 @@ pub fn handle_dns_query(pkt: &[u8]) -> Option<Vec<u8>> {
         out.extend_from_slice(&1u16.to_be_bytes()); // CLASS IN
         out.extend_from_slice(&30u32.to_be_bytes()); // TTL 30s
         out.extend_from_slice(&4u16.to_be_bytes()); // RDLEN 4
-        out.extend_from_slice(&AP_IP);
+        out.extend_from_slice(&ap_ip.octets());
     }
     Some(out)
 }
@@ -1427,7 +1432,7 @@ async fn bind_dns_socket() -> Result<tokio::net::UdpSocket, String> {
 }
 
 #[cfg(target_os = "linux")]
-async fn run_dns_server(sock: tokio::net::UdpSocket, mut cancel: watch::Receiver<bool>) {
+async fn run_dns_server(sock: tokio::net::UdpSocket, ap_ip: Ipv4Addr, mut cancel: watch::Receiver<bool>) {
     let mut buf = [0u8; 512];
     loop {
         tokio::select! {
@@ -1436,7 +1441,7 @@ async fn run_dns_server(sock: tokio::net::UdpSocket, mut cancel: watch::Receiver
             }
             res = sock.recv_from(&mut buf) => {
                 let Ok((n, peer)) = res else { break };
-                if let Some(reply) = handle_dns_query(&buf[..n]) {
+                if let Some(reply) = handle_dns_query(&buf[..n], ap_ip) {
                     let _ = sock.send_to(&reply, peer).await;
                 }
             }
@@ -1489,12 +1494,12 @@ async fn ap_subnet_guard(
     resp
 }
 
+fn portal_url(ap_ip: Ipv4Addr, port: u16) -> String {
+    if port == 80 { format!("http://{ap_ip}/") } else { format!("http://{ap_ip}:{port}/") }
+}
+
 fn portal_redirect_to(ap_ip: Ipv4Addr, port: u16) -> Response {
-    let loc = if port == 80 {
-        format!("http://{ap_ip}/")
-    } else {
-        format!("http://{ap_ip}:{port}/")
-    };
+    let loc = portal_url(ap_ip, port);
     Response::builder()
         .status(StatusCode::FOUND)
         .header(header::LOCATION, loc)
@@ -2498,7 +2503,7 @@ mod tests {
         let mac = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0x01];
         let xid = [0x11, 0x22, 0x33, 0x44];
 
-        let offer = handle_dhcp_packet(&make_dhcp_req(1, mac, xid, None), &mut leases).unwrap();
+        let offer = handle_dhcp_packet(&make_dhcp_req(1, mac, xid, None), &mut leases, AP_IP.into(), 80).unwrap();
         assert_eq!(offer[0], 2);
         assert_eq!(&offer[4..8], &xid);
         assert_eq!(&offer[16..19], &[192, 168, 4]);
@@ -2509,13 +2514,56 @@ mod tests {
         let portal = b"http://192.168.4.1/";
         assert!(offer.windows(portal.len()).any(|w| w == portal));
 
-        let ack = handle_dhcp_packet(&make_dhcp_req(3, mac, xid, Some([192, 168, 4, assigned])), &mut leases).unwrap();
+        let ack = handle_dhcp_packet(&make_dhcp_req(3, mac, xid, Some([192, 168, 4, assigned])), &mut leases, AP_IP.into(), 80).unwrap();
         assert_eq!(ack[19], assigned);
         let msg_type = ack[240..].windows(3).find(|w| w[0] == 53 && w[1] == 1).map(|w| w[2]);
         assert_eq!(msg_type, Some(5));
 
         // Игнорирует чужой/битый пакет
-        assert!(handle_dhcp_packet(&[0u8; 100], &mut leases).is_none());
+        assert!(handle_dhcp_packet(&[0u8; 100], &mut leases, AP_IP.into(), 80).is_none());
+    }
+
+    #[test]
+    fn android_clients_get_the_actual_ap_gateway_dns_and_port() {
+        for last in [1, 10, 42, 50, 122, 208] {
+            let ip = Ipv4Addr::new(192, 168, 43, last);
+            let mut leases = HashMap::new();
+            let mac = [2, 0, 0, 0, 0, 1];
+            let xid = [17, 34, 51, 68];
+            let discover = make_dhcp_req(1, mac, xid, Some(ip.octets()));
+            let offer = handle_dhcp_packet(&discover, &mut leases, ip, 8081).unwrap();
+            let assigned: [u8; 4] = offer[16..20].try_into().unwrap();
+            assert_eq!(assigned[..3], [192, 168, 43]);
+            assert_ne!(assigned, ip.octets());
+            let mut req = make_dhcp_req(3, mac, xid, Some(assigned));
+            req.pop();
+            req.extend_from_slice(&[54, 4, 192, 168, 43, last, 255]);
+            let ack = handle_dhcp_packet(&req, &mut leases, ip, 8081).unwrap();
+            assert_eq!(&ack[16..20], &assigned);
+            assert_eq!(&ack[20..24], &ip.octets());
+            assert_eq!(&ack[240..243], &[53, 1, 5]);
+            for option in [3, 6, 54] {
+                assert!(ack[240..].windows(6).any(|w| w == [option, 4, 192, 168, 43, last]));
+            }
+            let url = format!("http://{ip}:8081/");
+            assert!(ack.windows(url.len()).any(|w| w == url.as_bytes()));
+            let dns = handle_dns_query(&make_dns_query(&[b"example", b"com"], 1), ip).unwrap();
+            assert!(dns.ends_with(&ip.octets()));
+            assert!(handle_dhcp_packet(&req, &mut leases, AP_IP.into(), 80).is_none());
+        }
+    }
+
+    #[test]
+    fn android_dhcp_never_leases_its_own_address_or_a_duplicate() {
+        let mut leases = HashMap::new();
+        let ip = Ipv4Addr::new(192, 168, 43, 42);
+        for id in 0..40 {
+            let discover = make_dhcp_req(1, [2, 0, 0, 0, 0, id], [0; 4], None);
+            let offer = handle_dhcp_packet(&discover, &mut leases, ip, 80).unwrap();
+            assert_ne!(offer[19], 42);
+        }
+        let discover = make_dhcp_req(1, [2, 0, 0, 0, 0, 41], [0; 4], None);
+        assert!(handle_dhcp_packet(&discover, &mut leases, ip, 80).is_none());
     }
 
     fn make_dns_query(qname_labels: &[&[u8]], qtype: u16) -> Vec<u8> {
@@ -2536,14 +2584,14 @@ mod tests {
     #[test]
     fn dns_answers_a_with_ap_ip_and_aaaa_empty_noerror() {
         let q_a = make_dns_query(&[b"connectivitycheck", b"gstatic", b"com"], 1);
-        let r_a = handle_dns_query(&q_a).unwrap();
+        let r_a = handle_dns_query(&q_a, AP_IP.into()).unwrap();
         assert_eq!(&r_a[0..2], &[0xab, 0xcd]);
         assert_eq!(r_a[3] & 0x0F, 0); // RCODE=0
         assert_eq!(u16::from_be_bytes([r_a[6], r_a[7]]), 1); // ANCOUNT=1
         assert_eq!(&r_a[r_a.len() - 4..], &AP_IP);
 
         let q_aaaa = make_dns_query(&[b"captive", b"apple", b"com"], 28);
-        let r_aaaa = handle_dns_query(&q_aaaa).unwrap();
+        let r_aaaa = handle_dns_query(&q_aaaa, AP_IP.into()).unwrap();
         assert_eq!(r_aaaa[3] & 0x0F, 0); // NOERROR
         assert_eq!(u16::from_be_bytes([r_aaaa[6], r_aaaa[7]]), 0); // ANCOUNT=0
     }
