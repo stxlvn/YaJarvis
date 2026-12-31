@@ -98,6 +98,7 @@ export function speakerState() {
     if (!phrases.some((x) => x.toLowerCase() === trimmed.toLowerCase())) phrases.push(trimmed);
   };
   let hasSlot = false;
+  const localWake = Boolean(S.standalone?.vqe_socket || S.standalone?.quiet_no_alice);
   const hasJarvisProfile = (S.profiles || []).some((p) => profileWakeWords(p).includes("jarvis"));
   const wantsJarvis = hasJarvisProfile || (S.settings.wake_training && S.settings.wake_profile);
   if (sp.wake_model && wantsJarvis) {
@@ -113,7 +114,7 @@ export function speakerState() {
         }
         continue;
       }
-      if ((ww === "alice" || ww === "yandex") && !S.standalone?.vqe_socket) continue;
+      if ((ww === "alice" || ww === "yandex") && !localWake) continue;
       if (ww === "alice" && !S.standalone?.alice_wake_available) continue;
       if (ww === "yandex" && !S.standalone?.yandex_wake_available) continue;
       if (ww.startsWith("profile:") && (!sp.wake_model || !S.settings.wake_training)) continue;

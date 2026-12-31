@@ -71,14 +71,31 @@ fn save_copy(from: &Path, to: &Path, path: &str) -> std::io::Result<bool> {
     if !patch(&mut raw, path) {
         return Ok(false);
     }
-    if !std::fs::read(to).is_ok_and(|now| now == raw) {
+    // Не держим в памяти две копии большого плагина.
+    use std::io::Read;
+    let same = std::fs::File::open(to).is_ok_and(|mut file| {
+        let mut buf = [0u8; 16384];
+        file.metadata().is_ok_and(|m| m.len() == raw.len() as u64)
+            && raw.chunks(buf.len()).all(|part| {
+                let dst = &mut buf[..part.len()];
+                file.read_exact(dst).is_ok() && dst == part
+            })
+    });
+    if !same {
         crate::settings::write_atomic(to, &raw, 0o700)?;
     }
     Ok(true)
 }
 
 /// Программа плагина для запуска в папке `cwd`: копия с путём к нашему файлу или она сама.
-pub fn plugin_exe(exe: &Path, cwd: &Path) -> PathBuf {
+pub async fn plugin_exe(exe: &Path, cwd: &Path) -> PathBuf {
+    if !active() { return exe.to_owned(); }
+    let (binary, dir) = (exe.to_owned(), cwd.to_owned());
+    tokio::task::spawn_blocking(move || prepare_plugin(&binary, &dir))
+        .await.unwrap_or_else(|_| exe.to_owned())
+}
+
+fn prepare_plugin(exe: &Path, cwd: &Path) -> PathBuf {
     let Some(data) = DATA.get() else { return exe.to_path_buf() };
     let Ok(inside) = cwd.strip_prefix(data) else { return exe.to_path_buf() };
     let path = format!("{}dns/ns", "../".repeat(inside.components().count()));
@@ -143,6 +160,25 @@ pub fn start(_: &Path) {}
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn copy_keeps_the_original_and_replaces_outdated_contents() {
+        let dir = std::env::temp_dir().join(format!("yj-dns-{}", crate::settings::rand_hex(8)));
+        std::fs::create_dir(&dir).unwrap();
+        let original = dir.join("plugin");
+        let copy = dir.join(".plugin.dns");
+        let binary = b"\x7fELF.. /etc/resolv.conf\0";
+        std::fs::write(&original, binary).unwrap();
+        std::fs::write(&copy, b"old").unwrap();
+        for _ in 0..2 {
+            assert!(save_copy(&original, &copy, "../../../dns/ns").unwrap());
+            assert_eq!(std::fs::read(&original).unwrap(), binary);
+            assert_eq!(std::fs::read(&copy).unwrap(), b"\x7fELF.. ../../../dns/ns\0\0");
+        }
+        assert!(save_copy(&original, &dir.join("missing/bin"), "dns/ns").is_err());
+        assert_eq!(std::fs::read(&original).unwrap(), binary);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn only_the_musl_path_is_replaced() {

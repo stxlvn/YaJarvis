@@ -46,4 +46,11 @@ fi
 "$NDK_CLANG" --target=aarch64-linux-android23 -O2 -Wall -Wextra -s \
     -o "$DIR/dns-stub-arm64" "$DIR/dns_stub.c"
 
-echo "Built $DIR/vqe-bridge-arm64, $DIR/aaudio-sink-arm64, $DIR/android-pcm-arm64 and $DIR/dns-stub-arm64"
+# Модули maind для Станции 1 используют Bionic, в Linux-пакеты не входят.
+for module in vqe_tap alice_mute ring_guard; do
+    "$NDK_CLANG" --target=aarch64-linux-android23 -O2 -Wall -Wextra -s -shared -fPIC \
+        -o "$DIR/$module.so" "$DIR/../station/$module.c" -ldl -lm
+done
+"$NDK_CLANG" --target=aarch64-linux-android23 -O2 -s -o "$DIR/spotcmd-arm64" "$DIR/../station/spotcmd.c" -ldl
+
+echo "Built Android audio, Station 1 modules, spotcmd and DNS helpers in $DIR"

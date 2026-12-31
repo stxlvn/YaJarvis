@@ -1714,7 +1714,11 @@ impl Store {
             Err(e) => return Err(e),
         };
         let Some(data) = data else {
-            let s = Settings { vol_scale: 2, ..Default::default() }; // новая установка — сразу в новой шкале громкости
+            let s = Settings {
+                vol_scale: 2,
+                alice_wake_channels: crate::hardware::is_android() && std::env::var_os("JARVIS_REV5_BRIDGE").is_some(),
+                ..Default::default()
+            };
             let hot = Arc::new(Hot::new(&s));
             let st = Store { inner: Arc::new(RwLock::new(s)), path: Arc::new(path), hot, secrets };
             st.save(&st.inner.read().unwrap())?;
@@ -1730,6 +1734,11 @@ impl Store {
         }
         let mut s: Settings = serde_json::from_value(raw).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         dirty |= migrate(&mut s);
+        // На Станции 1 запрос на следующую загрузку хранится в файле-флаге.
+        // Для голосовых функций важен фактический режим после проверки и отката.
+        if crate::vqe_ctl::android_station1() {
+            s.standalone_no_alice = crate::vqe_ctl::android_quiet_active();
+        }
         if s.auto_once < 1 || !contains(&data, b"\"auto_once\"") {
             // автообновление теперь по умолчанию: один раз включаем и тем, кто ставил раньше
             s.update_check = true;

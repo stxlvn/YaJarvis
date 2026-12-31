@@ -71,6 +71,7 @@
     const selected = new Set(draft.wake_words || []);
     const customList = (wakeProfiles || []).filter((w) => w.id);
     const knownCustom = new Set(customList.map((w) => "profile:" + w.id));
+    const localWake = Boolean(standalone?.vqe_socket || standalone?.quiet_no_alice);
     const options = [
       { value: "jarvis", label: "Джарвис", tag: "", available: true, needStandalone: false },
       {
@@ -78,14 +79,14 @@
         label: "Алиса",
         tag: "",
         available: Boolean(standalone?.alice_wake_available),
-        needStandalone: !standalone?.vqe_socket,
+        needStandalone: !localWake,
       },
       {
         value: "yandex",
         label: "Яндекс",
         tag: "",
         available: Boolean(standalone?.yandex_wake_available),
-        needStandalone: !standalone?.vqe_socket,
+        needStandalone: !localWake,
       },
       ...customList.map((wp) => ({
         value: "profile:" + wp.id,

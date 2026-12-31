@@ -129,6 +129,42 @@ impl Mic {
         last > 0 && now_ms().saturating_sub(last) < 3000
     }
 
+    /// Живая проверка входа: сколько кадров пришло за `wait` и есть ли в них звук.
+    /// Не зависит от jarvis-vqe, поэтому работает и на Android-колонке.
+    pub fn probe(&self, wait: Duration) -> serde_json::Value {
+        let (id, rx) = self.subscribe(64);
+        let deadline = Instant::now() + wait;
+        let (mut frames, mut sum, mut samples) = (0u64, 0f64, 0u64);
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            match rx.recv_timeout(left) {
+                Ok(frame) => {
+                    frames += 1;
+                    for &s in frame.iter() {
+                        let v = s as f64;
+                        sum += v * v;
+                    }
+                    samples += frame.len() as u64;
+                }
+                Err(_) => break,
+            }
+        }
+        self.unsubscribe(id);
+        let rms = if samples > 0 { (sum / samples as f64).sqrt() } else { 0.0 };
+        let level = (rms > 0.0 && !self.is_muted()).then(|| (20.0 * (rms / 32768.0).log10()).round());
+        let muted = self.is_muted();
+        serde_json::json!({
+            "frames": frames,
+            "online": self.online(),
+            "muted": muted,
+            "level_dbfs": level,
+            "heard": !muted && level.is_some_and(|l| l > -60.0),
+        })
+    }
+
     /// Счётчики приёма для диагностики: по ним видно, идёт ли звук от перехватчика прямо сейчас (#151).
     pub fn delivery(&self) -> serde_json::Value {
         let last = self.seen.load(Ordering::Relaxed);
@@ -158,7 +194,7 @@ impl Mic {
             let no_mic = std::path::Path::new("/data/opt/jarvisd/no-mic").exists();
             let no_alice = !no_mic
                 && (std::path::Path::new("/data/opt/jarvisd/no-alice").exists()
-                    || crate::vqe_ctl::is_standalone_vqe());
+                    || crate::vqe_ctl::standalone_active());
             let maps = crate::alice::voice_daemon_maps();
             let model_id = crate::hardware::station_model().id;
             let has_hifi_dsp = std::path::Path::new("/dev/hifi4dsp0").exists();
@@ -251,15 +287,9 @@ impl Mic {
 
     #[cfg(unix)]
     fn serve(&self) -> std::io::Result<()> {
-        use std::os::unix::{fs::{MetadataExt, PermissionsExt}, net::UnixDatagram};
-        if let Some(d) = self.path.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::remove_file(&self.path);
-        let sock = UnixDatagram::bind(&self.path)?;
+        use std::os::unix::fs::MetadataExt;
+        let sock = bind_unix_dgram(&self.path)?;
         self.opens.fetch_add(1, Ordering::Relaxed);
-        // maind пишет от root, но на других прошивках может быть другой пользователь
-        let _ = std::fs::set_permissions(&self.path, std::fs::Permissions::from_mode(0o666));
         let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
         let bound_ino = std::fs::metadata(&self.path).ok().map(|m| m.ino());
         let mut buf = [0u8; 4096];
@@ -359,7 +389,9 @@ impl MultiMic {
                     if wanted() && let Err(e) = multi().serve(&path, &wanted) {
                         log::info!("микрофон (три канала): {e} — повтор через 3 с");
                     }
-                    let _ = std::fs::remove_file(&path);
+                    if !path.as_os_str().as_encoded_bytes().starts_with(b"@") {
+                        let _ = std::fs::remove_file(&path);
+                    }
                     thread::sleep(Duration::from_secs(3));
                 }
             })
@@ -368,13 +400,7 @@ impl MultiMic {
 
     #[cfg(unix)]
     fn serve(&self, path: &Path, wanted: &dyn Fn() -> bool) -> std::io::Result<()> {
-        use std::os::unix::{fs::PermissionsExt, net::UnixDatagram};
-        if let Some(d) = path.parent() {
-            let _ = std::fs::create_dir_all(d);
-        }
-        let _ = std::fs::remove_file(path);
-        let sock = UnixDatagram::bind(path)?;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666));
+        let sock = bind_unix_dgram(path)?;
         sock.set_read_timeout(Some(Duration::from_secs(2)))?;
         let mut buf = [0u8; 6 * 1024];
         let mut frames = Vec::with_capacity(1024);
@@ -1324,6 +1350,34 @@ mod tests {
     use super::{MultiMic, classify_platformd_maps, output_state, parse_multi, quiet_chunk, why_from_state};
 
     #[test]
+    fn level_probe_reports_signal_silence_and_no_frames_and_unsubscribes() {
+        let mic = super::Mic::new("unused.sock".into(), Box::new(|| 0));
+        let empty = mic.probe(std::time::Duration::ZERO);
+        assert_eq!(empty["frames"], 0);
+        assert!(empty["level_dbfs"].is_null());
+        for muted in [false, true] {
+            mic.muted.store(muted, std::sync::atomic::Ordering::Release);
+            let input = mic.clone();
+            let producer = std::thread::spawn(move || {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                while input.subs.lock().unwrap().is_empty() {
+                    assert!(std::time::Instant::now() < deadline);
+                    std::thread::yield_now();
+                }
+                input.publish(vec![16384; 160]);
+            });
+            let reading = mic.probe(std::time::Duration::from_millis(300));
+            producer.join().unwrap();
+            assert_eq!(reading["frames"], 1);
+            assert_eq!(reading["muted"], muted);
+            assert_eq!(reading["heard"], !muted);
+            if muted { assert!(reading["level_dbfs"].is_null()); }
+            else { assert_eq!(reading["level_dbfs"].as_f64(), Some(-6.0)); }
+            assert!(mic.subs.lock().unwrap().is_empty());
+        }
+    }
+
+    #[test]
     fn stuck_output_state_fits_one_log_line() {
         let raw = "state: PREPARED\nowner_pid   : 812\ntrigger_time: 0.000000000\ndelay       : 0\navail       : 8192\navail_max   : 8192\n-----\nhw_ptr      : 0\nappl_ptr    : 8192\n";
         assert_eq!(output_state(raw), "state: PREPARED, owner_pid: 812, delay: 0, avail: 8192, hw_ptr: 0, appl_ptr: 8192");
@@ -1816,6 +1870,28 @@ impl RawMicBuf {
 }
 
 /// Приёмник сырых дорожек: помнит последние 3 с. `lanes` — сколько дорожек идёт в одной пачке.
+#[cfg(unix)]
+fn bind_unix_dgram(path: &Path) -> std::io::Result<std::os::unix::net::UnixDatagram> {
+    use std::os::unix::{fs::PermissionsExt, net::UnixDatagram};
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    if let Some(abs) = path.to_str().and_then(|s| s.strip_prefix('@')) {
+        #[cfg(target_os = "linux")]
+        use std::os::linux::net::SocketAddrExt;
+        #[cfg(target_os = "android")]
+        use std::os::android::net::SocketAddrExt;
+        let addr = std::os::unix::net::SocketAddr::from_abstract_name(abs.as_bytes())?;
+        return UnixDatagram::bind_addr(&addr);
+    }
+    if let Some(d) = path.parent() {
+        let _ = std::fs::create_dir_all(d);
+    }
+    let _ = std::fs::remove_file(path);
+    let sock = UnixDatagram::bind(path)?;
+    // maind пишет от root, но на других прошивках может быть другой пользователь
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o666));
+    Ok(sock)
+}
+
 pub fn spawn_raw_mic(path: PathBuf, lanes: usize) -> Arc<RawMicBuf> {
     let ring = RawMicBuf::new(16000 * 3 * lanes);
     #[cfg(unix)]
@@ -1824,17 +1900,12 @@ pub fn spawn_raw_mic(path: PathBuf, lanes: usize) -> Arc<RawMicBuf> {
         thread::Builder::new()
             .name("raw-mic".into())
             .spawn(move || {
-                use std::os::unix::{fs::{MetadataExt, PermissionsExt}, net::UnixDatagram};
+                use std::os::unix::fs::MetadataExt;
                 loop {
-                    if let Some(d) = path.parent() {
-                        let _ = std::fs::create_dir_all(d);
-                    }
-                    let _ = std::fs::remove_file(&path);
-                    let Ok(sock) = UnixDatagram::bind(&path) else {
+                    let Ok(sock) = bind_unix_dgram(&path) else {
                         thread::sleep(Duration::from_secs(3));
                         continue;
                     };
-                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666));
                     let _ = sock.set_read_timeout(Some(Duration::from_secs(2)));
                     let bound_ino = std::fs::metadata(&path).ok().map(|m| m.ino());
                     let mut buf = [0u8; 4096];

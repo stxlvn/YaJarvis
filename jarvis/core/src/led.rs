@@ -4085,6 +4085,22 @@ impl Leds {
         st.midi.plugin_ring.initialized = true;
         st.midi.plugin_ring.alice_music = alice_music;
         if alice_music { st.drop_plugin_ring(); }
+        // Только открытое кольцо Станции 1. Ядро ОС отдаёт блокировку при выходе
+        // даже после аварии, поэтому штатная подсветка не останется выключенной.
+        #[cfg(target_os = "linux")]
+        if RING.get().is_some() && crate::vqe_ctl::android_station1() {
+            static OWNER: Mutex<Option<std::fs::File>> = Mutex::new(None);
+            let mut owner = OWNER.lock().unwrap();
+            if draws {
+                *owner = None;
+            } else if owner.is_none()
+                && let Ok(f) = std::fs::OpenOptions::new().create(true).truncate(false)
+                    .write(true).open("/dev/jarvisd/ring-owner.jv")
+                && f.try_lock().is_ok()
+            {
+                *owner = Some(f);
+            }
+        }
         if st.firmware == draws && st.firmware_music == (draws && alice_music) {
             return;
         }

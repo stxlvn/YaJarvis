@@ -19,6 +19,10 @@ jobs:
           sh android/tests/audio.sh
           cc -std=c11 -O2 -Wall -Wextra -Werror android/tests/vqe_frames.c -o "$RUNNER_TEMP/vqe-frames"
           "$RUNNER_TEMP/vqe-frames"
+          sh -n station/jarvisd.sh
+          python3 -I android/tests/station1.py -v
+          cc -std=gnu11 -O2 -Wall -Wextra -Werror android/tests/ring_guard.c -ldl -o "$RUNNER_TEMP/test-ring"
+          (cd "$(mktemp -d)" && "$RUNNER_TEMP/test-ring")
           python3 -I android/tests/rev5.py -v
           python3 -I android/tests/bridge_loopback.py -v
   test:

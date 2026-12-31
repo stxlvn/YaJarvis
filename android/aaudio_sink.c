@@ -23,6 +23,7 @@ static void on_sig(int s) { (void)s; g_stop = 1; }
 static aaudio_result_t (*p_create)(AAudioStreamBuilder **);
 static aaudio_result_t (*p_bdel)(AAudioStreamBuilder *);
 static void (*p_setdir)(AAudioStreamBuilder *, int32_t);
+static void (*p_setdev)(AAudioStreamBuilder *, int32_t);
 static void (*p_setfmt)(AAudioStreamBuilder *, int32_t);
 static void (*p_setch)(AAudioStreamBuilder *, int32_t);
 static void (*p_setrate)(AAudioStreamBuilder *, int32_t);
@@ -54,6 +55,7 @@ static int load_aaudio(void **out_lib) {
     *(void **)&p_create = dlsym(h, "AAudio_createStreamBuilder");
     *(void **)&p_bdel = dlsym(h, "AAudioStreamBuilder_delete");
     *(void **)&p_setdir = dlsym(h, "AAudioStreamBuilder_setDirection");
+    *(void **)&p_setdev = dlsym(h, "AAudioStreamBuilder_setDeviceId");
     *(void **)&p_setfmt = dlsym(h, "AAudioStreamBuilder_setFormat");
     *(void **)&p_setch = dlsym(h, "AAudioStreamBuilder_setChannelCount");
     *(void **)&p_setrate = dlsym(h, "AAudioStreamBuilder_setSampleRate");
@@ -85,7 +87,7 @@ static int load_aaudio(void **out_lib) {
     return 0;
 }
 
-static AAudioStream *open_stream(int rate, int channels, int usage, int content, int perf, int buffer_bursts, int verbose) {
+static AAudioStream *open_stream(int rate, int channels, int usage, int content, int perf, int buffer_bursts, int verbose, int device_id) {
     AAudioStreamBuilder *b = NULL;
     aaudio_result_t r = p_create(&b);
     if (r != AAUDIO_OK || !b) {
@@ -93,6 +95,7 @@ static AAudioStream *open_stream(int rate, int channels, int usage, int content,
         return NULL;
     }
     if (p_setdir) p_setdir(b, AAUDIO_DIRECTION_OUTPUT);
+    if (device_id > 0 && p_setdev) p_setdev(b, device_id);
     /* Leave AAudio in its default shared mode alongside Alice. */
     p_setfmt(b, AAUDIO_FORMAT_PCM_I16);
     p_setch(b, channels);
@@ -169,11 +172,16 @@ int main(int argc, char **argv) {
     int buffer_bursts = 2;
     int mono_to_stereo = 0;
     int verbose = 0;
+    const char *device = getenv("AAUDIO_DEVICE_ID");
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--rate") == 0 && i + 1 < argc) rate = atoi(argv[++i]);
         else if (strcmp(argv[i], "--channels") == 0 && i + 1 < argc) channels = atoi(argv[++i]);
         else if (strcmp(argv[i], "--chunk") == 0 && i + 1 < argc) chunk_frames = atoi(argv[++i]);
+        else if (strcmp(argv[i], "--device") == 0) {
+            if (++i == argc) return 2;
+            device = argv[i];
+        }
         else if (strcmp(argv[i], "--usage") == 0 && i + 1 < argc) usage = atoi(argv[++i]);
         else if (strcmp(argv[i], "--content") == 0 && i + 1 < argc) content = atoi(argv[++i]);
         else if (strcmp(argv[i], "--perf") == 0 && i + 1 < argc) perf = atoi(argv[++i]);
@@ -181,9 +189,17 @@ int main(int argc, char **argv) {
         else if (strcmp(argv[i], "--mono-to-stereo") == 0) mono_to_stereo = 1;
         else if (strcmp(argv[i], "--verbose") == 0) verbose = 1;
         else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-            printf("Usage: %s [--rate HZ] [--channels N] [--chunk FRAMES] [--usage ID] [--content ID] [--perf ID] [--buffer-bursts N] [--mono-to-stereo] [--verbose]\n", argv[0]);
+            printf("Usage: %s [--rate HZ] [--channels N] [--chunk FRAMES] [--device ID] [--usage ID] [--content ID] [--perf ID] [--buffer-bursts N] [--mono-to-stereo] [--verbose]\n", argv[0]);
             return 0;
         }
+    }
+    int device_id = 0;
+    if (device && *device) {
+        char *end;
+        errno = 0;
+        long id = strtol(device, &end, 10);
+        if (errno || *end || id < 0 || id > INT32_MAX) return 2;
+        device_id = (int)id;
     }
     int out_channels = mono_to_stereo ? 2 : channels;
     if (mono_to_stereo && channels != 1) {
@@ -227,7 +243,10 @@ int main(int argc, char **argv) {
         if (frames == 0) break;
 
         if (!stream) {
-            stream = open_stream(rate, out_channels, usage, content, perf, buffer_bursts, verbose);
+            stream = open_stream(rate, out_channels, usage, content, perf, buffer_bursts, verbose, device_id);
+            // The chosen output (for example AUX) may have been disconnected.
+            if (!stream && device_id && p_setdev && !g_stop)
+                stream = open_stream(rate, out_channels, usage, content, perf, buffer_bursts, verbose, 0);
             if (!stream) {
                 rc = 1;
                 break;

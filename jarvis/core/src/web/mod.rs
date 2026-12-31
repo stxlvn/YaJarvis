@@ -429,6 +429,7 @@ pub fn router(app: App) -> Router {
         .route("/api/people/{id}/settings", post(people::settings))
         .route("/api/hw/room-eq", post(standalone::room_eq))
         .route("/api/hw/vqe", get(standalone::vqe_get))
+        .route("/api/hw/mic-level", post(standalone::mic_level))
         .route("/api/hw/loopback", post(standalone::hw_loopback))
         .route("/api/standalone/no-alice", post(standalone::no_alice))
         .route("/api/standalone/reboot", post(standalone::reboot))
@@ -988,6 +989,11 @@ pub async fn serve(app: App, addr: &str, explicit: bool) -> std::io::Result<()> 
     remote_access::restore(&app.data_dir).await;
     crate::multiroom::restore(&app).await;
     crate::multiroom::house::start(&app);
+    // На Android 6 нет supervisor. Публикуем порт для проверки тихого режима,
+    // не включая протокол обновлений supervisor.
+    if crate::vqe_ctl::android_station1() && app.data_dir.join(".station1").is_file() {
+        let _ = jarvis_station::atomic(std::path::Path::new("/dev/jarvisd/port"), port.to_string().as_bytes());
+    }
     if let Some(ready) = std::env::var_os("JARVIS_READY_PATH") {
         let ready_path = std::path::Path::new(&ready);
         if let Some(dir) = ready_path.parent() {

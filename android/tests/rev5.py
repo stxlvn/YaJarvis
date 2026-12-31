@@ -16,7 +16,7 @@ class Preview(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
         self.env = dict(PATH=f"{self.root}:/usr/bin:/bin", USER_ID="2000", PYTHON=sys.executable,
-                        MODEL="yandexstation_2", REV="5", SDK="28", ABI="arm64-v8a", AAUDIO="yes")
+                        MODEL="yandexstation_2", REV="5", SDK="28", ABI="arm64-v8a", AAUDIO="yes", FALLBACK="no")
         shutil.copy(Path(__file__).resolve().parents[1] / "max-rev5.sh", self.root)
         self.stub("id", 'echo "$USER_ID"')
         self.stub("getprop", """case "$1" in
@@ -30,6 +30,7 @@ class Preview(unittest.TestCase):
         self.stub("mini1-pcm", "exit 1")
         self.stub("vqe-bridge", """if [ "$1" = --help ]; then exit 0; fi
 echo "$$ $*" > bridge.started
+case "$*" in *--multi-sock*) if [ "$FALLBACK" = yes ]; then touch extra.failed; exit 3; fi ;; esac
 exec sleep 20""")
         self.stub("jarvisd", """if [ "$1" = --version ]; then echo 0.11.7; exit 0; fi
 test "$JARVIS_NO_AUTOUPDATE:$JARVIS_NO_COUNTER" = 1:1
@@ -91,7 +92,10 @@ exec "$PYTHON" -I -c 'import socket, time; s = [socket.socket(socket.AF_UNIX, so
                 if proc.poll() is not None:
                     self.fail("launcher stopped unexpectedly")
                 if (self.root / ".max-run/mic.sock").is_socket() and (
-                    mode == "--panel" or (self.root / "bridge.started").exists()
+                    mode == "--panel" or (self.root / "bridge.started").exists() and (
+                        self.env["FALLBACK"] == "no" or
+                        (self.root / "extra.failed").exists() and "--multi-sock" not in (self.root / "bridge.started").read_text()
+                    )
                 ):
                     break
                 time.sleep(0.05)
@@ -99,6 +103,10 @@ exec "$PYTHON" -I -c 'import socket, time; s = [socket.socket(socket.AF_UNIX, so
                 self.fail("launcher timed out")
             self.assertIn("-listen 127.0.0.1:8081", (self.root / "core.started").read_text())
             self.assertEqual((self.root / "bridge.started").exists(), mode == "--voice")
+            if mode == "--voice":
+                args = (self.root / "bridge.started").read_text()
+                self.assertEqual("--multi-sock" in args, self.env["FALLBACK"] == "no")
+                self.assertEqual("--raw-sock" in args, self.env["FALLBACK"] == "no")
             proc.terminate()
             self.assertEqual(proc.wait(timeout=4), 130)
             self.assertFalse((self.root / ".max-run").exists())
@@ -112,6 +120,10 @@ exec "$PYTHON" -I -c 'import socket, time; s = [socket.socket(socket.AF_UNIX, so
 
     def test_panel_only(self):
         self.launch("--panel")
+
+    def test_falls_back_when_extra_channels_time_out(self):
+        self.env["FALLBACK"] = "yes"
+        self.launch("--voice")
 
     def test_voice_and_stop(self):
         self.launch("--panel")

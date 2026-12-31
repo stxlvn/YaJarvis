@@ -686,7 +686,7 @@ pub(crate) fn draws_ring() -> bool {
 
 /// Кому рисовать: настройка включена и Алиса запущена. Блокирует на чтение /proc.
 pub(crate) fn ring_owner(wanted: bool) -> bool {
-    let draws = wanted && voice_daemon_running();
+    let draws = wanted && !crate::vqe_ctl::android_quiet_active() && voice_daemon_running();
     DRAWS_RING.store(draws, std::sync::atomic::Ordering::Relaxed);
     draws
 }

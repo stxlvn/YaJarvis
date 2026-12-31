@@ -78,7 +78,7 @@ impl ChildProcess {
         info: Value,
         settings: Map<String, Value>,
     ) -> Result<(Self, Value), String> {
-        let exe = crate::android_dns::plugin_exe(exe, data);
+        let exe = crate::android_dns::plugin_exe(exe, data).await;
         let (mut child, group) = Group::spawn(
             Command::new(&exe)
                 .current_dir(data)
@@ -216,7 +216,7 @@ async fn launch_rpc(
     info: Value,
     settings: Map<String, Value>,
 ) -> Result<(Child, Group, Connection, Value, super::ring::Lifetime), String> {
-    let exe = crate::android_dns::plugin_exe(exe, data);
+    let exe = crate::android_dns::plugin_exe(exe, data).await;
     let (mut child, group) = Group::spawn(
         Command::new(&exe)
             .current_dir(data)

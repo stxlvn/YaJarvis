@@ -288,6 +288,10 @@ pub async fn state(
     let wake_word = if wake_training { app.engine.listener.phrase() } else { crate::wake_profiles::DEFAULT_PHRASE.into() };
     let vqe_st = if crate::vqe_ctl::is_standalone_vqe() { cached_vqe_status().await } else { None };
     let vqe_active = vqe_st.is_some();
+    let station1_quiet = crate::vqe_ctl::android_station1();
+    let quiet_active = crate::vqe_ctl::android_quiet_active();
+    let quiet_desired = if station1_quiet { crate::vqe_ctl::android_quiet_desired(&app.data_dir) } else { s.standalone_no_alice };
+    let quiet_failure = if station1_quiet { crate::vqe_ctl::android_quiet_failure(&app.data_dir) } else { None };
     // После сбоя VQE могут отсутствовать оба процесса. Перезагрузка нужна лишь при конфликте режимов.
     let alice_running = !vqe_active
         && (crate::alice::voice_daemon_running() || crate::alice::android_running());
@@ -351,17 +355,19 @@ pub async fn state(
                      "timezone": s.timezone, "volume": s.volume, "music_volume": s.music_volume, "alice_duck": s.alice_duck, "alice_duck_db": s.alice_duck_db, "lan_only": s.lan_only, "backup_include_sensitive": s.backup_include_sensitive, "home_via": s.home_via,
                      "home_use": s.home_use_state(), "speaker_room": s.speaker_room, "double_tap_scene": &s.double_tap_scene, "alarm_prep": &s.alarm_prep, "local_domain": &s.local_domain, "dns_servers": &s.dns_servers, "dns_mode": crate::dns::Mode::effective(&s.dns_mode, &s.dns_servers).as_str(), "led": s.led, "train_mode": s.train_mode,
                      "language": s.language, "night": night, "modes": s.modes, "dnd_now": s.dnd(), "night_now": s.is_night(), "radio": !s.radio_off,
-                     "standalone_no_alice": s.standalone_no_alice, "zigbee_enabled": s.zigbee_enabled, "native_timers": s.native_timers,
+                     "standalone_no_alice": quiet_desired, "zigbee_enabled": s.zigbee_enabled, "native_timers": s.native_timers,
                      "alarm_button_only": s.alarm_button_only, "alarm_repeat": s.alarm_repeat, "reminder_repeat": s.reminder_repeat, "maintenance": s.maintenance, "watchdog": s.watchdog, "music_source": s.music_source,
                      "offline_home_commands": s.offline_home_commands,
                      "bio_thresholds": &s.bio_thresholds, "gemini_voice_likes": &s.gemini_voice_likes, "counteractivation_enabled": s.counteractivation_enabled,
                      "onboarded": s.onboarded},
         "panel": &s.panel,
         "standalone": {"vqe_socket": vqe_active, "alice_running": alice_running,
-                       "no_alice_supported": !crate::hardware::is_android(),
+                       "no_alice_supported": !crate::hardware::is_android()
+                            || (station1_quiet && (quiet_desired || quiet_active || crate::vqe_ctl::android_quiet_ready(&app.data_dir).is_ok())),
                        "vqe_fallback_raw": vqe_st.as_ref().is_some_and(|st| st.fallback_raw),
                        "vqe_preset": vqe_st.as_ref().map(|st| st.preset.as_str()).filter(|p| !p.is_empty()),
-                       "reboot_required": if s.standalone_no_alice { alice_running } else { vqe_active },
+                       "reboot_required": if station1_quiet { quiet_desired != quiet_active } else if s.standalone_no_alice { alice_running } else { vqe_active },
+                       "quiet_no_alice": quiet_active, "quiet_failed": quiet_failure, "requires_reboot": station1_quiet,
                        "bio_available": app.bio.available(), "timers_ringing": app.timers.is_ringing(),
                        "alarm_sound": super::standalone::default_alarm_sound_json(&app),
                        "offline_commands_available": app.engine.offline_commands_available(),

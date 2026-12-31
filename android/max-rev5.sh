@@ -56,23 +56,50 @@ trap 'cleanup' EXIT
 trap 'exit 130' INT TERM HUP
 export TMPDIR="$base"
 echo 'Local panel 127.0.0.1:8081. Ctrl+C stops this session.'
-./jarvisd -data "$base" -listen 127.0.0.1:8081 -mic "$run/mic.sock" &
+# Android 9 can deny filesystem sockets under /data/local/tmp. Use an
+# abstract namespace for this session only. The panel stays on loopback.
+mic_dir="$run"
+export JARVIS_REV5_BRIDGE=1
+if [ "$mode" = --voice ]; then
+    if [ "$version" != "0.11.7" ] && [ -r /proc/net/unix ] && [ -x /system/bin/linker64 ]; then
+        mic_dir="@yj-rev5-$$"
+    fi
+fi
+mic_sock="$mic_dir/mic.sock"
+socket_ready() {
+    case "$mic_sock" in
+        @*) grep -Fq " $mic_sock" /proc/net/unix 2>/dev/null ;;
+        *) [ -S "$mic_sock" ] ;;
+    esac
+}
+./jarvisd -data "$base" -listen 127.0.0.1:8081 -mic "$mic_sock" &
 core=$!
 if [ "$mode" = --voice ]; then
     echo 'Voice enabled for this session. The selected provider can receive speech after activation.'
     attempts=0
-    until [ -S "$run/mic.sock" ]; do
+    until socket_ready; do
         kill -0 "$core" 2>/dev/null || die 'Core failed to start'
         attempts=$((attempts+1))
         [ "$attempts" -le 15 ] || die 'Microphone socket did not appear'
         sleep 1
     done
-    ./vqe-bridge --sock "$run/mic.sock" --fallback-port 0 --first-frame-timeout 15 &
+    ./vqe-bridge --sock "$mic_sock" --raw-sock "$mic_dir/raw_mic.sock" --raw-gain 4 \
+        --multi-sock "$mic_dir/multi.sock" --fallback-port 0 --first-frame-timeout 15 &
     bridge=$!
+    basic=0
 fi
 while kill -0 "$core" 2>/dev/null; do
     if [ -n "$bridge" ]; then
-        kill -0 "$bridge" 2>/dev/null || die 'Microphone bridge stopped'
+        if ! kill -0 "$bridge" 2>/dev/null; then
+            rc=0
+            wait "$bridge" || rc=$?
+            bridge=''
+            [ "$basic" = 0 ] && [ "$rc" = 3 ] || die 'Microphone bridge stopped'
+            echo 'Extra channels unavailable, switching to the main channel.'
+            ./vqe-bridge --sock "$mic_sock" --fallback-port 0 --first-frame-timeout 15 &
+            bridge=$!
+            basic=1
+        fi
     fi
     sleep 1
 done

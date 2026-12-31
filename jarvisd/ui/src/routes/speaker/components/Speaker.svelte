@@ -138,6 +138,25 @@
 
   let modes = $derived(settings.modes || {});
   let vqe = $state.raw(null);
+  let measuring = $state(false);
+  let micResult = $state("");
+  async function measureMics() {
+    if (measuring) return;
+    measuring = true;
+    micResult = "";
+    void checkMics();
+    try {
+      const reading = await api("POST", "/api/hw/mic-level", {}, { signal });
+      if (reading.muted) micResult = "Микрофон выключен.";
+      else if (!reading.frames) micResult = "За 1,2 секунды звук от микрофона не поступил.";
+      else if (reading.level_dbfs == null) micResult = "Кадры поступают, сигнал нулевой.";
+      else micResult = reading.level_dbfs + " дБFS · " + (reading.heard ? "Сигнал есть." : "Тихо. Повторите проверку во время речи.");
+    } catch (error) {
+      if (!signal.aborted) micResult = error.message || "Не удалось измерить уровень.";
+    } finally {
+      measuring = false;
+    }
+  }
   function patchMode(key,value) {
     // Только изменённое: остальное с тех пор могли поменять голосом.
     return save("modes."+key,()=>({modes:{[key]:value}}),"Настройки сохранены");
@@ -235,16 +254,22 @@
     }
   }
   async function saveNoAlice(value) {
-    if (value && !await ask("Выключить Алису? Таймеры, громкость и умный дом будут работать напрямую через Джарвис. Джарвис перезапустится, это займёт около 20 секунд.")) {
-      return;
+    const delayed = Boolean(state.standalone?.requires_reboot);
+    if (value) {
+      const question = delayed
+        ? "Включить режим без Алисы? Он применится после перезагрузки колонки."
+        : "Выключить Алису? Таймеры, громкость и умный дом будут работать напрямую через Джарвис. Джарвис перезапустится, это займёт около 20 секунд.";
+      if (!await ask(question)) return;
     }
     void enqueue("standalone_no_alice", async () => {
       const res = await api("POST", "/api/standalone/no-alice", { enabled: value });
       state = { ...state, settings: { ...settings, standalone_no_alice: value } };
       if (res?.reboot_required) {
         void refresh();
-        if (!signal.aborted) toast("Флаг переключён — перезагрузите колонку кнопкой ниже");
-      } else if (!signal.aborted) {
+        if (!signal.aborted) toast(delayed
+          ? (value ? "Режим без Алисы включится после перезагрузки" : "Алиса вернётся после перезагрузки")
+          : "Флаг переключён — перезагрузите колонку кнопкой ниже");
+      } else if (!signal.aborted && !delayed) {
         toast(value ? "Выключаю Алису — Джарвис перезапустится" : "Возвращаю Алису — Джарвис перезапустится");
       }
     });
@@ -395,7 +420,12 @@
   {#if state.standalone?.no_alice_supported !== false}
   {@render toggle("Режим без Алисы", "standalone_no_alice", !!settings.standalone_no_alice,
     saveNoAlice,
-    "Таймеры, громкость, Bluetooth и умный дом — у Джарвиса. Переключается сразу; если микрофоны или часы не подхватятся, перезагрузите колонку.")}
+    state.standalone?.requires_reboot
+      ? "На этой колонке режим применяется после перезагрузки: Алиса перестанет отвечать, а слова активации будет слушать Джарвис. При сбое загрузка сама вернётся в обычный режим."
+      : "Таймеры, громкость, Bluetooth и умный дом — у Джарвиса. Переключается сразу; если микрофоны или часы не подхватятся, перезагрузите колонку.")}
+    {#if state.standalone?.quiet_failed}
+      <p class="muted">Прошлая попытка включить режим без Алисы не удалась — Алиса работает как обычно. {state.standalone.quiet_failed}</p>
+    {/if}
   {/if}
   {#if state.standalone?.reboot_required}
     <div class="f">
@@ -596,11 +626,14 @@
     "Отличает живой голос от телевизора. Нужен модуль jarvis-bio.")}
   <div class="f">
     <label for="mic-check">Микрофоны</label>
-    <button id="mic-check" type="button" class="btn" onclick={checkMics}>Проверить</button>
+    <button id="mic-check" type="button" class="btn" onclick={measureMics} disabled={measuring}>{measuring ? "Измеряю…" : "Проверить"}</button>
+    <small aria-live="polite">
+      {#if measuring}Говорите в течение 1,2 секунды.{:else if micResult}{micResult}{:else}Уровень звука измеряется без сохранения записи.{/if}
+    </small>
     <small>
       {#if vqe?.mic_health?.length}
         {#each vqe.mic_health as value,i}<span class:err={value<0.5}>{i ? " · " : ""}№{i+1} {Math.round(value*100)}%</span>{/each}{#if vqe.degraded || vqe.mic_health.some(v=>v<0.5)}<span class="err"> · низкая оценка, повторите проверку во время речи</span>{/if}
-      {:else}Штатная оценка микрофонов сейчас недоступна.{/if}
+      {:else if !micResult && !measuring}Штатная оценка микрофонов сейчас недоступна.{/if}
       {#if state.speaker?.mics?.levels?.length}
         {@const mics = state.speaker.mics}
         Всего: {mics.levels.length}{#if mics.broken?.length}, <b class="err">похоже, не работает №{mics.broken.join(", №")}</b>{/if}{#if mics.ambient_spl != null} · шум в комнате ≈ {Math.round(mics.ambient_spl)} дБ{/if}.

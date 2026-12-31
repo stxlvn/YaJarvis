@@ -180,6 +180,11 @@ impl Ear {
         name(self.recent.make_contiguous()).whispering(false) == Some(true)
     }
 
+    /// В последних кадрах необработанного микрофона отчётливо слышна звонкая речь (а не стук или гул).
+    pub fn spoken(&mut self) -> bool {
+        !self.off && name(self.recent.make_contiguous()).whispering(false) == Some(false)
+    }
+
     /// Начинается разговор. Вернёт, как сказали имя; `by_word` — его действительно сказали.
     pub fn wake(&mut self, by_word: bool) -> Option<Meter> {
         if self.off {
@@ -266,6 +271,29 @@ mod tests {
         assert!(ear.wake(true).is_some_and(|name| name.whispering(false) == Some(true)), "включили снова");
         ear.turn(true);
         assert!(ear.level().is_some(), "повторное «включено» разговор не сбивает");
+    }
+
+    #[test]
+    fn spoken_detects_faint_voiced_speech_behind_wall_and_rejects_whisper() {
+        let mut ear = Ear::default();
+        hear(&mut ear, &whisper(60.0), false, false);
+        assert!(!ear.spoken() && ear.whispered());
+
+        let mut voiced_ear = Ear::default();
+        let mut seed = 7u32;
+        let faint_voiced: Vec<i16> = (0..RATE * 2).map(|i| {
+            let t = i as f32 / RATE as f32;
+            let hum = (t * std::f32::consts::TAU * 50.0).sin() * 20.0;
+            let speech = if i > RATE {
+                ((t * std::f32::consts::TAU * 150.0).sin()
+                    + 0.5 * (t * std::f32::consts::TAU * 300.0).sin()) * 35.0
+            } else {
+                0.0
+            };
+            (hum + noise(&mut seed) * 2.0 + speech) as i16
+        }).collect();
+        hear(&mut voiced_ear, &faint_voiced, false, false);
+        assert!(voiced_ear.spoken() && !voiced_ear.whispered());
     }
 
     #[test]

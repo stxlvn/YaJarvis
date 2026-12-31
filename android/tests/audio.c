@@ -4,24 +4,29 @@
 #include <stdlib.h>
 #include <string.h>
 
-typedef struct AAudioStreamBuilder { int share, channels, rate, format; } Builder;
+typedef struct AAudioStreamBuilder { int share, channels, rate, format, device; } Builder;
 typedef struct AAudioStream { int frames; } Stream;
 static Builder builder;
 static Stream stream;
 
 int32_t AAudio_createStreamBuilder(Builder **b) {
     *b = &builder;
+    memset(&builder, 0, sizeof(builder));
+    memset(&stream, 0, sizeof(stream));
     builder.share = 1; /* AAudio defaults to SHARED; zero means EXCLUSIVE. */
     return 0;
 }
 int32_t AAudioStreamBuilder_delete(Builder *b) { (void)b; return 0; }
 void AAudioStreamBuilder_setDirection(Builder *b, int v) { (void)b; (void)v; }
+void AAudioStreamBuilder_setDeviceId(Builder *b, int v) { b->device = v; }
 void AAudioStreamBuilder_setSharingMode(Builder *b, int v) { b->share = v; }
 void AAudioStreamBuilder_setChannelCount(Builder *b, int v) { b->channels = v; }
 void AAudioStreamBuilder_setSampleRate(Builder *b, int v) { b->rate = v; }
 void AAudioStreamBuilder_setFormat(Builder *b, int v) { b->format = v; }
 int32_t AAudioStreamBuilder_openStream(Builder *b, Stream **s) {
-    printf("open %d %d %d %d\n", b->share, b->channels, b->rate, b->format);
+    if (b->device && getenv("DEVICE_GONE")) return -1;
+    if (b->device) printf("open %d %d %d %d dev=%d\n", b->share, b->channels, b->rate, b->format, b->device);
+    else printf("open %d %d %d %d\n", b->share, b->channels, b->rate, b->format);
     *s = &stream;
     return 0;
 }
