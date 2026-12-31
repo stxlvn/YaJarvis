@@ -270,7 +270,27 @@ impl WifiSetupManager {
     #[cfg(unix)]
     pub async fn toggle_from_button(self: &Arc<Self>) {
         if crate::hardware::is_android() {
-            log::info!("wifi_ap: на Станции Макс (Android) точка доступа настройки не поддерживается");
+            if crate::hardware::station_model().id != "max" { return; }
+            let Ok(_guard) = self.op_lock.try_lock() else { return };
+            // Ask the stock wizard to advertise setup to Home with Alice. Do
+            // not erase saved networks, toggle Wi-Fi, or reset panel access.
+            for action in ["com.yandex.tv.action.BLE_SETUP", "com.yandex.tv.action.WIFI_SETTINGS"] {
+                let mut cmd = tokio::process::Command::new("/system/bin/cmd");
+                cmd.args(["activity", "start-activity", "-W", "--user", "current",
+                          "-a", action, "-p", "com.yandex.tv.setupwizard"])
+                    .env_remove("LD_LIBRARY_PATH")
+                    .kill_on_drop(true);
+                let result = tokio::time::timeout(Duration::from_secs(8), cmd.output()).await;
+                let Ok(Ok(out)) = result else { break };
+                let stdout = String::from_utf8_lossy(&out.stdout);
+                if out.status.success() && stdout.lines().any(|line| line.trim() == "Status: ok") {
+                    log::info!("Wi-Fi: запущена настройка сети Макса ({action})");
+                    return;
+                }
+                if stdout.contains("Status: timeout") { break; }
+            }
+            log::warn!("Wi-Fi: не удалось открыть штатную настройку Макса");
+            self.engine.leds.flash_error();
             return;
         }
         let phase = self.inner.lock().unwrap().phase;

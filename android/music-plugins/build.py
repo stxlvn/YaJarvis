@@ -103,7 +103,7 @@ def package(src, out, *, sound=None, vk=None, target=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--out", type=Path, default=Path("build/release/music-max32.1"))
+    parser.add_argument("--out", type=Path, default=Path("build/release/music-max32.2"))
     parser.add_argument("--alsa-headers", required=True, type=Path, help="directory containing alsa/asoundlib.h")
     args = parser.parse_args()
     zig = os.environ.get("ZIG", "zig")

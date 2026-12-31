@@ -1,17 +1,17 @@
 diff --git a/Cargo.toml b/Cargo.toml
-index 4951fed..b162e7d 100644
+index 4951fed..3da591a 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -1,6 +1,6 @@
  [package]
  name = "vkpymusic"
 -version = "2.4.0"
-+version = "2.4.1-android.32.1"
++version = "2.4.1-android.32.2"
  edition = "2024"
  license = "MIT"
  description = "Проигрывание музыки ВКонтакте прямо на колонке YaJarvis."
 diff --git a/plugin.json b/plugin.json
-index f368bdd..4b6ed94 100644
+index f368bdd..5320090 100644
 --- a/plugin.json
 +++ b/plugin.json
 @@ -1,7 +1,7 @@
@@ -19,12 +19,12 @@ index f368bdd..4b6ed94 100644
    "id": "vkpymusic",
    "name": "VKpyMusic",
 -  "version": "2.4.0",
-+  "version": "2.4.1-android.32.1",
++  "version": "2.4.1-android.32.2",
    "description": "Проигрывание музыки ВКонтакте прямо на колонке: поиск треков, «Мой микс», стерео, выравнивание громкости, мультирум/EQ/Bluetooth, виджет на главной, запуск, пауза, стоп, громкость. Требуется VK-токен для аудио.",
    "author": "Moby812",
    "homepage": "https://github.com/Moby812/yajarvis-plugin-vkpymusic",
 diff --git a/src/player.rs b/src/player.rs
-index bfa1113..c922019 100644
+index bfa1113..21c69d7 100644
 --- a/src/player.rs
 +++ b/src/player.rs
 @@ -1,9 +1,9 @@
@@ -39,7 +39,187 @@ index bfa1113..c922019 100644
 
  use minimp3::{Decoder, Frame as Mp3Frame};
  use serde_json::{Value, json};
-@@ -1088,7 +1088,7 @@ impl Player {
+@@ -121,8 +121,13 @@ impl Repeat {
+     }
+ }
+
++type AutoRadio = Box<dyn Fn(&Track) -> Option<Refill> + Send>;
++
+ #[derive(Default)]
+ struct AplayControl {
++    // Пока доигрывает конечный список, можно заменить предложенные треки
++    // ручным выбором или повтором. После перехода это уже обычное радио.
++    auto_radio: Option<AutoRadio>,
+     repeat: Repeat,
+     // Уже сыгранная часть конечной очереди. Новые записи идут до следующего круга.
+     cycle: VecDeque<Track>,
+@@ -344,6 +349,7 @@ impl Player {
+     pub(crate) fn play_known(self: &Arc<Self>, id: &str) -> Option<Track> {
+         let mut gate = self.aplay_gate.lock().unwrap();
+         let track = self.take_removed(id).or_else(|| self.take_by_id(id))?;
++        self.discard_suggestions(&gate);
+         self.play_at_locked(track.clone(), 0.0, &mut gate);
+         Some(track)
+     }
+@@ -385,6 +391,8 @@ impl Player {
+         if let Err(e) = self.spawn_track(track, generation, offset, false, false) {
+             self.set_failed_locked(offset, false);
+             eprintln!("vkpymusic: не удалось запустить воспроизведение: {e}");
++        } else {
++            self.prepare_radio(gate);
+         }
+         self.emit_state_locked(gate);
+     }
+@@ -542,14 +550,40 @@ impl Player {
+     /// Играть очередь треков: первый сразу, остальные — в очередь.
+     /// `first` — первый трек, `rest` — последующие (например, популярное артиста).
+     pub fn play_queue(self: &Arc<Self>, first: Track, rest: Vec<Track>) {
++        self.play_selection(first, rest, None);
++    }
++
++    pub(crate) fn play_selection(self: &Arc<Self>, first: Track, rest: Vec<Track>, radio: Option<AutoRadio>) {
+         let mut gate = self.aplay_gate.lock().unwrap();
+         self.clear_refill();
++        gate.auto_radio = radio;
+         gate.cycle.clear();
+         *self.removed.lock().unwrap() = None;
+         *self.queue.lock().unwrap() = rest.into();
+         self.play_at_locked(first, 0.0, &mut gate);
+     }
+
++    // На последнем треке загружаем первую страницу заранее, чтобы «Дальше»
++    // заполнилось до конца песни. Вызов VK выполняется за пределами gate.
++    fn prepare_radio(self: &Arc<Self>, gate: &AplayControl) {
++        let Some(make) = &gate.auto_radio else { return };
++        if gate.repeat != Repeat::Off || self.queue_len() != 0 || self.has_refill() { return; }
++        let Some(source) = self.current_track().and_then(|t| make(&t)) else { return };
++        *self.refill.lock().unwrap() = Some(Arc::new(Mutex::new(source)));
++        let generation = self.generation.load(Ordering::SeqCst);
++        let player = Arc::clone(self);
++        let _ = std::thread::Builder::new().name("vk-auto-radio".into()).spawn(move || {
++            player.refill_for(Some(generation));
++        });
++    }
++
++    fn discard_suggestions(&self, gate: &AplayControl) {
++        if gate.auto_radio.is_some() && self.has_refill() {
++            self.clear_refill();
++            self.clear_queue();
++        }
++    }
++
+     /// Играть бесконечный поток: первый трек сразу, остальные — в очередь, а
+     /// когда очередь кончится, `load` подгрузит следующую порцию.
+     ///
+@@ -579,6 +613,7 @@ impl Player {
+     {
+         let mut gate = self.aplay_gate.lock().unwrap();
+         gate.cycle.clear();
++        gate.auto_radio = None;
+         *self.refill.lock().unwrap() = Some(Arc::new(Mutex::new(Refill {
+             append: next_append,
+             load: Box::new(load),
+@@ -596,6 +631,7 @@ impl Player {
+         let now = self.status();
+         if !now.playing || now.id != seed { return false; }
+         gate.cycle.clear();
++        gate.auto_radio = None;
+         *self.refill.lock().unwrap() = Some(Arc::new(Mutex::new(source)));
+         *self.removed.lock().unwrap() = None;
+         *self.queue.lock().unwrap() = rest.into();
+@@ -611,10 +647,12 @@ impl Player {
+         self.aplay_gate.lock().unwrap().repeat
+     }
+
+-    pub(crate) fn set_repeat(&self, repeat: Repeat) {
++    pub(crate) fn set_repeat(self: &Arc<Self>, repeat: Repeat) {
+         let mut gate = self.aplay_gate.lock().unwrap();
++        if repeat != Repeat::Off { self.discard_suggestions(&gate); }
+         gate.repeat = repeat;
+         if repeat != Repeat::All { gate.cycle.clear(); }
++        self.prepare_radio(&gate);
+         self.emit_state_locked(&mut gate);
+     }
+
+@@ -622,7 +660,8 @@ impl Player {
+         if at_end && gate.repeat == Repeat::One {
+             return self.current_track();
+         }
+-        let cycle = gate.repeat == Repeat::All && !self.has_refill();
++        let stream = self.has_refill();
++        let cycle = gate.repeat == Repeat::All && !stream;
+         let mut queue = self.queue.lock().unwrap();
+         if cycle && (at_end || !queue.is_empty() || !gate.cycle.is_empty()) {
+             if let Some(current) = self.current_track() {
+@@ -632,7 +671,9 @@ impl Player {
+                 std::mem::swap(&mut *queue, &mut gate.cycle);
+             }
+         }
+-        queue.pop_front()
++        let next = queue.pop_front();
++        if stream && next.is_some() { gate.auto_radio = None; }
++        next
+     }
+
+     pub fn clear_refill(&self) {
+@@ -723,6 +764,7 @@ impl Player {
+     pub fn previous(self: &Arc<Self>) -> bool {
+         let mut gate = self.aplay_gate.lock().unwrap();
+         let Some(track) = gate.previous.pop_front() else { return false };
++        self.discard_suggestions(&gate);
+         if gate.cycle.back().is_some_and(|t| t.id == track.id) {
+             gate.cycle.pop_back();
+         } else if gate.repeat == Repeat::All && !self.has_refill() {
+@@ -799,16 +841,19 @@ impl Player {
+     /// Удалить трек из очереди по индексу. Возвращает true, если удалён.
+     /// Удалённый трек сохраняется в `removed`, чтобы op `play_id` (клик по
+     /// треку в «Очереди») смог его найти и проиграть после удаления.
+-    pub fn unqueue(&self, index: usize) -> bool {
++    pub fn unqueue(self: &Arc<Self>, index: usize) -> bool {
+         self.unqueue_checked(index, None)
+     }
+
+-    pub fn unqueue_checked(&self, index: usize, expected: Option<&str>) -> bool {
++    pub fn unqueue_checked(self: &Arc<Self>, index: usize, expected: Option<&str>) -> bool {
++        let gate = self.aplay_gate.lock().unwrap();
+         let mut q = self.queue.lock().unwrap();
+         if q.get(index).is_some_and(|t| expected.is_none_or(|id| t.matches_id(id))) {
+             let removed = q.remove(index);
+             *self.removed.lock().unwrap() = removed;
+             self.cache.queue(&q);
++            drop(q);
++            self.prepare_radio(&gate);
+             true
+         } else {
+             false
+@@ -837,6 +882,7 @@ impl Player {
+         }
+         let track = q.remove(index).unwrap();
+         drop(q);
++        if self.has_refill() { gate.auto_radio = None; }
+         if cycle && let Some(old) = self.current_track() {
+             gate.cycle.push_back(old);
+         }
+@@ -863,6 +909,10 @@ impl Player {
+
+     /// Добавление из медиатеки не сбрасывает текущий трек или очередь.
+     pub fn enqueue_tracks(&self, tracks: impl IntoIterator<Item = Track>) {
++        let mut tracks = tracks.into_iter().peekable();
++        if tracks.peek().is_none() { return; }
++        let gate = self.aplay_gate.lock().unwrap();
++        self.discard_suggestions(&gate);
+         let mut q = self.queue.lock().unwrap();
+         q.extend(tracks);
+         self.cache.queue(&q);
+@@ -918,6 +968,7 @@ impl Player {
+     pub fn stop_and_clear(&self) {
+         let mut gate = self.aplay_gate.lock().unwrap();
+         self.stop_locked(&mut gate);
++        gate.auto_radio = None;
+         self.clear_refill();
+         self.clear_queue();
+         *self.removed.lock().unwrap() = None;
+@@ -1088,7 +1139,7 @@ impl Player {
                      }
                      let Some(sink) = output.as_mut() else { return Ok(false) };
                      write_pcm(sink, &pcm, rate, skip, &current, trace)
@@ -48,7 +228,7 @@ index bfa1113..c922019 100644
                      played += duration - skip;
                  }
                  skip = (skip - duration).max(0.0);
-@@ -1098,7 +1098,7 @@ impl Player {
+@@ -1098,7 +1149,7 @@ impl Player {
              if output.is_none() { return Err("нет данных MP3 для воспроизведения".into()); }
              if let Some(sink) = output.as_mut() {
                  sink.finish(trace, &current)
@@ -57,7 +237,7 @@ index bfa1113..c922019 100644
                  if !current() {
                      sink.normalizer.finalize(true);
                  }
-@@ -1190,7 +1190,7 @@ impl Player {
+@@ -1190,7 +1241,7 @@ impl Player {
              let Some(sink) = output.as_mut() else { return Ok(()) };
              let start_secs = if seg == start_seg { skip_in_first } else { 0.0 };
              write_pcm(sink, &pcm, sample_rate, start_secs, &current, trace)
@@ -66,7 +246,7 @@ index bfa1113..c922019 100644
              if seg + 1 < total {
                  *retry_at = Some(pl.segment_start(seg + 1));
                  trace.phase("hls-prepare", Some(seg + 2));
-@@ -1200,7 +1200,7 @@ impl Player {
+@@ -1200,7 +1251,7 @@ impl Player {
          if current() { return Ok(()); }
          if let Some(sink) = output.as_mut() {
              sink.finish(trace, &current)
@@ -75,7 +255,7 @@ index bfa1113..c922019 100644
              if !current() {
                  sink.normalizer.finalize(true);
              }
-@@ -1636,6 +1636,8 @@ impl<'a> AplaySink<'a> {
+@@ -1636,6 +1687,8 @@ impl<'a> AplaySink<'a> {
          let Some((_, w)) = self.child.as_mut() else {
              return Ok(());
          };
@@ -84,7 +264,7 @@ index bfa1113..c922019 100644
          let mut result = w.write_all(bytes);
          if result.as_ref().is_err_and(|e| e.kind() == io::ErrorKind::BrokenPipe) {
              match self.restart() {
-@@ -1729,7 +1731,7 @@ impl<'a> AplaySink<'a> {
+@@ -1729,7 +1782,7 @@ impl<'a> AplaySink<'a> {
          }
          let (child, stdin) =
              Self::start_child(player, &mut gate, self.start, self.device.as_deref()).map_err(|e| {
@@ -93,7 +273,7 @@ index bfa1113..c922019 100644
              })?;
          self.child = Some((child, stdin));
          Ok(true)
-@@ -1974,6 +1976,63 @@ fn pid_alive(_pid: u32) -> bool {
+@@ -1974,6 +2027,63 @@ fn pid_alive(_pid: u32) -> bool {
      false
  }
 
@@ -157,7 +337,7 @@ index bfa1113..c922019 100644
  fn aplay_path() -> &'static str {
      for candidate in ["/usr/bin/aplay", "/bin/aplay", "/usr/local/bin/aplay"] {
          if Path::new(candidate).exists() {
-@@ -2001,17 +2060,41 @@ fn aplay_args(device: Option<&str>) -> [String; 10] {
+@@ -2001,17 +2111,41 @@ fn aplay_args(device: Option<&str>) -> [String; 10] {
      ]
  }
 
@@ -209,7 +389,7 @@ index bfa1113..c922019 100644
      #[cfg(unix)]
      unsafe {
          use std::os::unix::process::CommandExt;
-@@ -2029,8 +2112,8 @@ fn spawn_aplay(device: Option<&str>) -> Result<(Child, ChildStdin), String> {
+@@ -2029,8 +2163,8 @@ fn spawn_aplay(device: Option<&str>) -> Result<(Child, ChildStdin), String> {
      }
      let mut child = cmd
          .spawn()
@@ -220,7 +400,7 @@ index bfa1113..c922019 100644
      Ok((child, stdin))
  }
 
-@@ -2391,6 +2474,78 @@ mod tests {
+@@ -2391,6 +2525,78 @@ mod tests {
          assert!(stop_flag.load(Ordering::Acquire));
      }
 
@@ -299,14 +479,115 @@ index bfa1113..c922019 100644
      #[test]
      fn aplay_starts_without_quiet_and_filters_only_benign_stderr() {
          let args = aplay_args(None);
+@@ -2540,6 +2746,85 @@ mod tests {
+         assert_eq!(log.skipped, 0);
+     }
+
++    #[test]
++    fn radio_is_ready_on_the_last_song_and_continues_at_eof() {
++        let p = Player::new();
++        let (send, received) = std::sync::mpsc::channel();
++        p.play_selection(track("a"), vec![track("b")], Some(Box::new(move |last| {
++            let seed = last.id.clone();
++            let send = send.clone();
++            Some(Refill { append: 0, load: Box::new(move |offset| {
++                send.send((seed.clone(), offset)).unwrap();
++                Ok((vec![track("b"), track("c"), track("c"), track("d")], Some(7)))
++            }) })
++        })));
++        assert!(!p.has_refill());
++        assert_eq!(p.queue_preview(1)[0].id, "b");
++        p.finish_track(p.generation.load(Ordering::SeqCst));
++        assert_eq!(received.recv_timeout(Duration::from_secs(2)).unwrap(), ("b".into(), 0));
++        let source = p.refill.lock().unwrap().clone().unwrap();
++        assert_eq!(source.lock().unwrap().append, 7);
++        assert_eq!(p.status().id, "b");
++        assert!(p.can_next());
++        assert_eq!(p.queue_len(), 2);
++        assert_eq!(p.queue_preview(1)[0].id, "c");
++        p.finish_track(p.generation.load(Ordering::SeqCst));
++        assert_eq!(p.status().id, "c");
++        assert_eq!(p.queue_preview(1)[0].id, "d");
++        assert!(received.try_recv().is_err());
++        p.stop_and_clear();
++    }
++
++    #[test]
++    fn repeat_and_manual_queue_take_priority_over_suggestions() {
++        let p = Player::new();
++        p.set_repeat(Repeat::All);
++        p.play_selection(track("only"), vec![], Some(Box::new(|_| Some(Refill {
++            append: 0, load: Box::new(|_| Ok((vec![track("suggested")], None))),
++        }))));
++        assert!(!p.has_refill());
++        p.finish_track(p.generation.load(Ordering::SeqCst));
++        assert_eq!(p.status().id, "only");
++        p.set_repeat(Repeat::Off);
++        assert!(p.can_next());
++        p.enqueue_tracks([track("manual")]);
++        assert!(!p.has_refill());
++        assert_eq!(p.queue_len(), 1);
++        assert!(p.next());
++        assert_eq!(p.status().id, "manual");
++        assert!(p.has_refill());
++        p.set_repeat(Repeat::One);
++        assert!(!p.has_refill());
++        assert_eq!(p.queue_len(), 0);
++        p.stop_and_clear();
++    }
++
++    #[test]
++    fn late_suggestions_cannot_overwrite_a_new_playlist() {
++        let p = Player::new();
++        let (started, wait) = std::sync::mpsc::channel();
++        let (release, blocked) = std::sync::mpsc::channel();
++        let blocked = Arc::new(Mutex::new(blocked));
++        p.play_selection(track("only"), vec![], Some(Box::new(move |_| {
++            let started = started.clone();
++            let blocked = Arc::clone(&blocked);
++            Some(Refill { append: 0, load: Box::new(move |_| {
++                started.send(()).unwrap();
++                blocked.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
++                Ok((vec![track("stale")], None))
++            }) })
++        })));
++        wait.recv_timeout(Duration::from_secs(2)).unwrap();
++        let old = p.refill.lock().unwrap().clone().unwrap();
++        p.play_queue(track("new"), vec![track("keep")]);
++        release.send(()).unwrap();
++        drop(old.lock().unwrap());
++        assert_eq!(p.status().id, "new");
++        assert_eq!(p.queue_len(), 1);
++        assert_eq!(p.queue_preview(1)[0].id, "keep");
++        p.stop_and_clear();
++    }
++
+     #[test]
+     fn repeat_one_only_restarts_on_natural_end() {
+         let p = Player::new();
 diff --git a/src/plugin.rs b/src/plugin.rs
-index e0b9d22..7e85c7f 100644
+index e0b9d22..bec5f21 100644
 --- a/src/plugin.rs
 +++ b/src/plugin.rs
-@@ -70,6 +70,25 @@ impl LibraryCache {
+@@ -70,6 +70,40 @@ impl LibraryCache {
              .map(|(_, t)| t.clone())
      }
 
++    // У старой панели в play_id нет индекса. Восстанавливаем порядок, только
++    // если трек однозначно относится к одному свежему списку.
++    fn library_tail(&self, id: &str) -> Vec<Track> {
++        let lists = self.opened.iter().map(|(_, at, page)| (at, page))
++            .chain(self.liked.iter().map(|(at, page)| (at, page)));
++        let mut matches = lists.filter(|(at, _)| at.elapsed() < LIBRARY_CACHE_TTL)
++            .flat_map(|(_, page)| page.entries.iter().enumerate()
++                .filter(move |(_, t)| t.matches_id(id))
++                .map(move |(i, _)| &page.entries[i+1..]));
++        match (matches.next(), matches.next()) {
++            (Some(tail), None) => tail.to_vec(),
++            _ => Vec::new(),
++        }
++    }
++
 +    // Resolve only the IDs from this click. Searches from other tabs may have
 +    // updated cache order, and audio URLs must never come from the panel.
 +    fn search_selection(&self, id: &str, next: &Value) -> Result<(Track, Vec<Track>), String> {
@@ -329,7 +610,44 @@ index e0b9d22..7e85c7f 100644
      fn bind_account(&mut self, user: i64, dir: &Path) {
          self.account = Some(user);
          if dir.as_os_str().is_empty() { return; }
-@@ -1869,7 +1888,15 @@ fn handle_music(
+@@ -1536,6 +1570,22 @@ fn resolve_track_id(player: &Player, library: &Mutex<LibraryCache>, raw: &Value)
+     Ok(ids.pop().unwrap_or(id))
+ }
+
++fn radio_source(mut radio: mix::TrackRadio, token: String, append: u32) -> crate::player::Refill {
++    crate::player::Refill {
++        append,
++        load: Box::new(move |offset| {
++            radio.page(&token, offset).map(|(tracks, next)| (tracks, Some(next)))
++        }),
++    }
++}
++
++fn play_list(player: &Arc<Player>, first: Track, rest: Vec<Track>, token: &str) {
++    let token = token.to_owned();
++    player.play_selection(first, rest, Some(Box::new(move |last| {
++        mix::TrackRadio::new(last).ok().map(|radio| radio_source(radio, token.clone(), 0))
++    })));
++}
++
+ /// Обработать RPC-запрос "music" от ядра (контракт provides: ["music"]).
+ fn handle_music(
+     op: &str,
+@@ -1658,12 +1708,7 @@ fn handle_music(
+             let (page, offset) = radio.page(&tk, 0)?;
+             let mut tracks = page.into_iter();
+             let first = tracks.next().ok_or("VK не нашёл похожих треков.")?;
+-            let source = crate::player::Refill {
+-                append: offset,
+-                load: Box::new(move |offset| {
+-                    radio.page(&tk, offset).map(|(tracks, next)| (tracks, Some(next)))
+-                }),
+-            };
++            let source = radio_source(radio, tk, offset);
+             if !player.start_radio(&seed.id, first.clone(), tracks.collect(), source) {
+                 return Err("Трек уже сменился. Запустите подборку ещё раз.".into());
+             }
+@@ -1869,12 +1914,23 @@ fn handle_music(
              let msg = ensure_token(creds, token, data_dir);
              if !msg.is_empty() { return Err(msg); }
              let t = current_token(token);
@@ -340,13 +658,24 @@ index e0b9d22..7e85c7f 100644
 +                    cache.for_token(&t);
 +                    cache.search_selection(&id, ids)?
 +                };
-+                player.play_queue(track.clone(), rest);
++                play_list(player, track.clone(), rest, &t);
 +                track
-+            } else if let Some(track) = player.play_known(&id) {
++            } else if player.can_next() && let Some(track) = player.play_known(&id) {
                  track
              } else {
-                 let track = known_catalog_track(library, &t, &id)?
-@@ -1924,6 +1951,9 @@ fn handle_music(
+-                let track = known_catalog_track(library, &t, &id)?
+-                    .ok_or("Трек не найден.")?;
+-                player.play(track.clone());
++                let track = match player.take_removed(&id).or_else(|| cached_playback_track(player, &id)) {
++                    Some(track) => track,
++                    None => known_catalog_track(library, &t, &id)?.ok_or("Трек не найден.")?,
++                };
++                let rest = library.lock().unwrap().library_tail(&id);
++                play_list(player, track.clone(), rest, &t);
+                 track
+             };
+             sync_liked(player, &t, library);
+@@ -1924,6 +1980,9 @@ fn handle_music(
              if let Some(index) = args["index"].as_u64() {
                  let i = usize::try_from(index).map_err(|_| "Неверная позиция в плейлисте.")?;
                  if i >= tracks.len() { return Err("Неверная позиция в плейлисте.".into()); }
@@ -356,7 +685,60 @@ index e0b9d22..7e85c7f 100644
                  tracks.drain(..i);
              } else if args["shuffle"] == true {
                  shuffle_tracks(&mut tracks);
-@@ -2348,7 +2378,9 @@ mod tests {
+@@ -1933,7 +1992,7 @@ fn handle_music(
+             if queued {
+                 player.enqueue_tracks(tracks);
+             } else {
+-                player.play_queue(tracks.remove(0), tracks);
++                play_list(player, tracks.remove(0), tracks, &t);
+                 if key != LIKED_SECTION { sync_liked(player, &t, library); }
+             }
+             Ok(json!({
+@@ -2336,6 +2395,43 @@ mod tests {
+         assert!(call("repeat", json!({"mode":"other"})).is_err());
+     }
+
++    #[test]
++    fn saved_playlist_and_legacy_id_expose_the_same_tail_in_snapshot() {
++        let player = Player::new();
++        let token = Arc::new(Mutex::new("mock".into()));
++        let creds = Arc::new(Mutex::new(Creds::default()));
++        let playlist = vk::playlist_from(&json!({"owner_id":-2,"id":18,"title":"Saved","count":3})).unwrap();
++        let key = playlist.key();
++        let entries = (1..=3).map(|id| Track { audio_id: 0, ..sample_track(id) }).collect();
++        let page = vk::LibraryPage { entries, partial: false };
++        let cache = Mutex::new(LibraryCache {
++            token: "mock".into(),
++            listing: Some((Instant::now(), vk::LibraryPage { entries: vec![playlist], partial: false })),
++            opened: VecDeque::from([(key.clone(), Instant::now(), page.clone())]),
++            ..LibraryCache::default()
++        });
++        let call = |op, args| handle_music(op, &args, &player, &token, &creds, Path::new(""), 20, &cache);
++        for (op, args) in [
++            ("play_id", json!({"id":"vktrack:2:42"})),
++            ("play_playlist", json!({"id":key,"index":1,"expected":"vktrack:2:42"})),
++        ] {
++            call(op, args).unwrap();
++            let snapshot = call("snapshot", Value::Null).unwrap();
++            assert_eq!(snapshot["value"]["queue"], 1);
++            assert_eq!(snapshot["value"]["can_next"], true);
++            assert_eq!(snapshot["value"]["next"][0]["ID"], "vktrack:3:42");
++            player.stop_and_clear();
++        }
++        call("play_id", json!({"id":"vktrack:2:42"})).unwrap();
++        assert_eq!(player.queue_preview(1)[0].id, "vktrack:3:42");
++        player.stop_and_clear();
++        let mut cache = cache.lock().unwrap();
++        cache.liked = Some((Instant::now(), page));
++        assert!(cache.library_tail("vktrack:2:42").is_empty());
++        cache.opened.clear();
++        assert_eq!(cache.library_tail("vktrack:2:42")[0].id, "vktrack:3:42");
++    }
++
+     #[test]
+     fn liked_uses_displayed_order_and_queues_without_replacing_playback() {
+         let player = Player::new();
+@@ -2348,7 +2444,9 @@ mod tests {
              ..LibraryCache::default()
          });
          let call = |args| handle_music("play_liked", &args, &player, &token, &creds, std::path::Path::new(""), 20, &cache);
@@ -367,7 +749,7 @@ index e0b9d22..7e85c7f 100644
          assert_eq!(result["value"]["ID"], "vktrack:203:42");
          assert!(player.status().liked);
          assert_eq!(player.queue_len(), 2);
-@@ -2713,6 +2745,34 @@ mod tests {
+@@ -2713,6 +2811,34 @@ mod tests {
          assert!(known_catalog_track(&cache, "another-token", "vktrack:-1:3").unwrap().is_none());
      }
 
@@ -402,12 +784,12 @@ index e0b9d22..7e85c7f 100644
      #[test]
      fn search_for_player_handles_empty_results_and_propagates_errors() {
          let cache = Mutex::new(LibraryCache::default());
-@@ -2778,7 +2838,7 @@ mod tests {
+@@ -2778,7 +2904,7 @@ mod tests {
      #[test]
      fn manifest_declares_api_2_min_core_permissions_and_panel_actions() {
          let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
 -        assert_eq!(manifest["version"], "2.4.0");
-+        assert_eq!(manifest["version"], "2.4.1-android.32.1");
++        assert_eq!(manifest["version"], "2.4.1-android.32.2");
          assert_eq!(manifest["api"], 2);
          assert_eq!(manifest["min_core"], "0.11.2");
          assert_eq!(manifest["types"], json!(["music", "widget"]));

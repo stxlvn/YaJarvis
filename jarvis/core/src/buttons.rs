@@ -111,6 +111,36 @@ fn undo_of(code: u16) -> ButtonAction {
 /// Касания в пределах одного опроса сенсора (~50 мс шаг) считаем одновременными.
 const SAME_SAMPLE: Duration = Duration::from_millis(25);
 
+/// Only actual switch edges count. Restoring EVIOCGSW after an overrun or
+/// opening the device at boot must never launch network setup.
+#[cfg(any(target_os = "linux", test))]
+#[derive(Default)]
+struct MaxWifiGesture {
+    last: Option<bool>,
+    presses: VecDeque<Instant>,
+    fired: Option<Instant>,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl MaxWifiGesture {
+    fn edge(&mut self, muted: bool, at: Instant) -> bool {
+        if self.last.replace(muted) == Some(muted) { return false; }
+        if self.fired.is_some_and(|t| at.duration_since(t) < Duration::from_secs(15)) {
+            return false;
+        }
+        if self.presses.back().is_some_and(|&t| at.duration_since(t) < Duration::from_millis(80)) {
+            self.presses.clear();
+            return false;
+        }
+        self.presses.retain(|&t| at.duration_since(t) <= Duration::from_secs(4));
+        self.presses.push_back(at);
+        if self.presses.len() < 4 { return false; }
+        self.presses.clear();
+        self.fired = Some(at);
+        true
+    }
+}
+
 #[derive(Default)]
 pub struct ButtonResolver {
     seq: Seq,
@@ -901,6 +931,8 @@ fn watch_inner(devs: Vec<std::path::PathBuf>, on_action: Box<dyn Fn(ButtonAction
     };
 
     let mut fds: Vec<OwnedFd> = Vec::new();
+    let max = crate::hardware::is_android() && crate::hardware::station_model().id == "max";
+    let mut wifi_gestures = Vec::new();
     let mut latches = Vec::new();
     let mut rotary = Vec::new();
     let mut bt_remote = Vec::new();
@@ -956,6 +988,12 @@ fn watch_inner(devs: Vec<std::path::PathBuf>, on_action: Box<dyn Fn(ButtonAction
             }
             bt_remote.push(is_bt);
             rotary.push(is_rotary);
+            let max_switch = max && matches!(switch, Some(MicLatch::Switch))
+                && input_name(fd).as_deref() == Some("gpio_keypad");
+            wifi_gestures.push(max_switch.then(|| MaxWifiGesture {
+                last: switch.and_then(|latch| latch.read(fd)),
+                ..Default::default()
+            }));
             latches.push(switch);
             fds.push(owned);
         }
@@ -1084,9 +1122,21 @@ fn watch_inner(devs: Vec<std::path::PathBuf>, on_action: Box<dyn Fn(ButtonAction
                             if latches[i].is_some_and(|latch| latch.matches_event(typ, code)) {
                                 if matches!(val, 0 | 1) {
                                     on_action(ButtonAction::MicSwitch(val == 1));
+                                    if let Some(gesture) = &mut wifi_gestures[i] {
+                                        if in_call {
+                                            gesture.presses.clear();
+                                            gesture.last = Some(val == 1);
+                                        } else if gesture.edge(val == 1, Instant::now()) {
+                                            on_action(ButtonAction::WifiSetup);
+                                        }
+                                    }
                                 }
                             } else if typ == 0 && code == 3 {
                                 // SYN_DROPPED: restore the latched state after an input overrun.
+                                if let Some(gesture) = &mut wifi_gestures[i] {
+                                    gesture.presses.clear();
+                                    gesture.last = latches[i].and_then(|latch| latch.read(p.fd));
+                                }
                                 if let Some(muted) = latches[i].and_then(|latch| latch.read(p.fd)) {
                                     on_action(ButtonAction::MicSwitch(muted));
                                 }
@@ -1121,6 +1171,7 @@ fn watch_inner(devs: Vec<std::path::PathBuf>, on_action: Box<dyn Fn(ButtonAction
                     pfds.remove(i);
                     bt_remote.remove(i);
                     rotary.remove(i);
+                    wifi_gestures.remove(i);
                     latches.remove(i);
                     fds.remove(i);
                 }
@@ -1255,6 +1306,33 @@ mod tests {
         // два «громче» подряд — сначала
         let mut s = Seq::default();
         assert!(!(0..8).any(|i| s.press(KEY_VOLUME_UP, at(i * 300))));
+    }
+
+    #[test]
+    fn max_wifi_counts_four_real_edges_from_either_mic_state() {
+        for initial in [true, false] {
+            let mut gesture = MaxWifiGesture { last: Some(initial), ..Default::default() };
+            let now = Instant::now();
+            assert!(!gesture.edge(initial, now));
+            for i in 1..=8 {
+                let t = now + Duration::from_millis(500*i);
+                let state = initial ^ (i%2 != 0);
+                assert_eq!(gesture.edge(state, t), i == 4);
+                assert!(!gesture.edge(state, t));
+            }
+            assert_eq!(gesture.last, Some(initial));
+        }
+    }
+
+    #[test]
+    fn max_wifi_rejects_bounce_and_slow_sequences() {
+        for times in [[0, 40, 300, 600], [0, 1000, 2000, 4001]] {
+            let mut g = MaxWifiGesture::default();
+            let start = Instant::now();
+            for (i, ms) in times.into_iter().enumerate() {
+                assert!(!g.edge(i%2==0, start + Duration::from_millis(ms)));
+            }
+        }
     }
 
     #[test]

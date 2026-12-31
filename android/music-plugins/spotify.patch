@@ -1,5 +1,5 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 3a21ef2..3af1799 100644
+index 3a21ef2..700ffbc 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -2,6 +2,18 @@
@@ -117,7 +117,7 @@ index 3a21ef2..3af1799 100644
  [[package]]
  name = "spotify-plugin"
 -version = "0.3.9"
-+version = "0.3.10-android.32.1"
++version = "0.3.10-android.32.2"
  dependencies = [
   "base64",
 + "flate2",
@@ -161,14 +161,14 @@ index 3a21ef2..3af1799 100644
  name = "zmij"
  version = "1.0.23"
 diff --git a/Cargo.toml b/Cargo.toml
-index a507680..e1848cd 100644
+index a507680..4362fd2 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
 @@ -1,6 +1,6 @@
  [package]
  name = "spotify-plugin"
 -version = "0.3.9"
-+version = "0.3.10-android.32.1"
++version = "0.3.10-android.32.2"
  edition = "2024"
  license = "MIT"
 
@@ -195,10 +195,10 @@ index 0000000..2c16267
 +}
 diff --git a/extras/android/sink.c b/extras/android/sink.c
 new file mode 100644
-index 0000000..2373b55
+index 0000000..e4f2ea5
 --- /dev/null
 +++ b/extras/android/sink.c
-@@ -0,0 +1,220 @@
+@@ -0,0 +1,224 @@
 +// ALSA output for Soloist on Android. The Android process supplies the clock.
 +// A bounded socket keeps the writer within a few periods of the speaker.
 +#define _GNU_SOURCE
@@ -245,6 +245,7 @@ index 0000000..2373b55
 +    SND_PCM_IOPLUG_HW_BUFFER_BYTES = 5,
 +    SND_PCM_IOPLUG_HW_PERIODS = 6,
 +};
++#define SND_PCM_IOPLUG_FLAG_BOUNDARY_WA (1U << 2)
 +#define SND_PCM_IOPLUG_VERSION ((1U << 16) | (0U << 8) | 2U)
 +typedef struct snd_pcm_ioplug snd_pcm_ioplug_t;
 +typedef struct snd_pcm_ioplug_callback {
@@ -314,7 +315,9 @@ index 0000000..2373b55
 +}
 +
 +static snd_pcm_sframes_t position(snd_pcm_ioplug_t *io) {
-+    return io->buffer_size ? (snd_pcm_sframes_t)(io->appl_ptr % io->buffer_size) : 0;
++    // A primed stream may write a whole buffer before the next poll. Modulo
++    // buffer_size would make that look like zero progress and stall ALSA.
++    return (snd_pcm_sframes_t)io->appl_ptr;
 +}
 +
 +static snd_pcm_sframes_t transfer(snd_pcm_ioplug_t *io, const snd_pcm_channel_area_t *areas,
@@ -396,6 +399,7 @@ index 0000000..2373b55
 +    if (!out) return -ENOMEM;
 +    snd_pcm_ioplug_t *io = &out->io;
 +    io->version = SND_PCM_IOPLUG_VERSION;
++    io->flags = SND_PCM_IOPLUG_FLAG_BOUNDARY_WA;
 +    io->name = "YaJarvis Android";
 +    io->callback = &callbacks;
 +    io->private_data = out;
@@ -420,7 +424,7 @@ index 0000000..2373b55
 +}
 +SND_PCM_PLUGIN_SYMBOL(jarvis);
 diff --git a/plugin.json b/plugin.json
-index 9797dbe..ad80092 100644
+index 9797dbe..e823b94 100644
 --- a/plugin.json
 +++ b/plugin.json
 @@ -1,7 +1,7 @@
@@ -428,7 +432,7 @@ index 9797dbe..ad80092 100644
    "id": "spotify",
    "name": "Spotify",
 -  "version": "0.3.9",
-+  "version": "0.3.10-android.32.1",
++  "version": "0.3.10-android.32.2",
    "description": "Spotify голосом и в «Плеере»: лайки, плейлисты, поиск, рекомендации. Играет на самой колонке через Soloist, нужен Spotify Premium.",
    "kind": "rust",
    "arch": "arm64",
@@ -692,10 +696,10 @@ index ffd1afb..070d0b1 100644
                      if done == Stage::Newest {
 diff --git a/src/setup/android.rs b/src/setup/android.rs
 new file mode 100644
-index 0000000..71bd597
+index 0000000..d55ff0d
 --- /dev/null
 +++ b/src/setup/android.rs
-@@ -0,0 +1,724 @@
+@@ -0,0 +1,726 @@
 +//! Private Android player. No station-wide installer, boot scripts or changes to Alice.
 +//! Soloist stays in the plugin process group. Only the handle we own can stop it.
 +use super::{Job, Order, Setup, Stage, free_kb};
@@ -1140,6 +1144,8 @@ index 0000000..71bd597
 +        .env("ALSA_PLUGIN_DIR", plugins)
 +        .env("APULSE_PLAYBACK_DEVICE", "default")
 +        .env("APULSE_EXTERNAL_VOLUME", "0")
++        // Bound decoded audio queued before uncork and after seeks.
++        .env("APULSE_MAX_TLENGTH_MS", "300")
 +        .env("APULSE_YIELD_PATH", base.join("unused-yield"))
 +        .env("JARVIS_ANDROID_SINK", sink)
 +        .stdout(Stdio::piped())
