@@ -111,15 +111,12 @@ fn undo_of(code: u16) -> ButtonAction {
 /// Касания в пределах одного опроса сенсора (~50 мс шаг) считаем одновременными.
 const SAME_SAMPLE: Duration = Duration::from_millis(25);
 
-/// gpio_keypad на Максе rev5 отдаёт KEY_VOICECOMMAND для Алисы, а для
-/// микрофона только положение SW_MUTE_DEVICE. Отпускания кнопки у него нет.
-/// Распознаём завершённый интервал отключения, не сам факт долгого mute.
+/// На Максе микрофон — фиксируемый SW_MUTE_DEVICE. Длительность можно
+/// измерить только у «Алисы» (KEY_VOICECOMMAND) на том же gpio_keypad.
 #[cfg(any(target_os = "linux", test))]
 #[derive(Default)]
 struct MaxButtons {
-    last: Option<bool>,
-    edge: Option<Instant>,
-    muted_at: Option<Instant>,
+    muted: Option<bool>,
     down: Option<Instant>,
     released: Option<Instant>,
     taps: u8,
@@ -128,26 +125,28 @@ struct MaxButtons {
 #[cfg(any(target_os = "linux", test))]
 impl MaxButtons {
     fn reset(&mut self, muted: Option<bool>) {
-        *self = Self { last: muted, ..Self::default() };
+        *self = Self { muted, ..Self::default() };
     }
 
-    fn mic(&mut self, muted: bool, at: Instant) -> bool {
-        if self.last.replace(muted) == Some(muted) { return false; }
-        self.taps = 0;
-        self.down = None;
-        let prev = self.edge.replace(at);
-        if muted {
-            // Четыре быстрых переключения принадлежат штатному Bluetooth.
-            self.muted_at = prev.is_none_or(|t| at.duration_since(t) >= Duration::from_secs(2)).then_some(at);
-            return false;
+    fn mic(&mut self, muted: bool) {
+        if self.muted != Some(muted) {
+            // Микрофон должен быть выключен до нажатия и всё время удержания.
+            self.reset(Some(muted));
         }
-        self.muted_at.take().is_some_and(|t| {
-            (Duration::from_secs(5)..=Duration::from_secs(8)).contains(&at.duration_since(t))
-        })
     }
 
-    fn alice(&mut self, value: i32, at: Instant) {
-        self.muted_at = None;
+    fn wifi_hold(&mut self, now: Instant) -> Option<ButtonAction> {
+        if self.muted == Some(true)
+            && self.down.is_some_and(|t| now.duration_since(t) >= Duration::from_secs(5))
+        {
+            // Срабатываем один раз. Отпускание после удержания не считается тапом.
+            self.reset(self.muted);
+            return Some(ButtonAction::WifiSetup);
+        }
+        None
+    }
+
+    fn alice(&mut self, value: i32, at: Instant) -> Option<ButtonAction> {
         match value {
             1 if self.down.is_none() => {
                 if self.released.is_some_and(|t| at.duration_since(t) > Duration::from_millis(650)) {
@@ -156,19 +155,27 @@ impl MaxButtons {
                 self.down = Some(at);
             }
             0 => {
-                let Some(t) = self.down.take() else { return };
+                // Отпускание точно на границе между двумя опросами.
+                if let Some(action) = self.wifi_hold(at) {
+                    return Some(action);
+                }
+                let t = self.down.take()?;
                 if !(Duration::from_millis(30)..=Duration::from_millis(500)).contains(&at.duration_since(t)) {
                     self.taps = 0;
-                    return;
+                    return None;
                 }
                 self.taps = self.taps.saturating_add(1);
                 self.released = Some(at);
             }
             _ => {}
         }
+        None
     }
 
     fn tick(&mut self, now: Instant) -> Option<ButtonAction> {
+        if let Some(action) = self.wifi_hold(now) {
+            return Some(action);
+        }
         if self.taps == 0 || self.down.is_some()
             || self.released.is_none_or(|t| now.duration_since(t) <= Duration::from_millis(650)) {
             return None;
@@ -1032,7 +1039,7 @@ fn watch_inner(devs: Vec<std::path::PathBuf>, on_action: Box<dyn Fn(ButtonAction
             let max_switch = max && matches!(switch, Some(MicLatch::Switch))
                 && input_name(fd).as_deref() == Some("gpio_keypad");
             max_buttons.push(max_switch.then(|| MaxButtons {
-                last: switch.and_then(|latch| latch.read(fd)),
+                muted: switch.and_then(|latch| latch.read(fd)),
                 ..Default::default()
             }));
             latches.push(switch);
@@ -1098,13 +1105,6 @@ fn watch_inner(devs: Vec<std::path::PathBuf>, on_action: Box<dyn Fn(ButtonAction
                 let rc = unsafe { libc::poll(pfds.as_mut_ptr(), pfds.len() as _, timeout) };
                 for act in resolver.tick(Instant::now()) {
                     on_action(act);
-                }
-                for buttons in max_buttons.iter_mut().flatten() {
-                    if in_call {
-                        buttons.reset(buttons.last);
-                    } else if let Some(act) = buttons.tick(Instant::now()) {
-                        on_action(act);
-                    }
                 }
                 for act in ring.tick(Instant::now()) {
                     on_action(act);
@@ -1173,8 +1173,8 @@ fn watch_inner(devs: Vec<std::path::PathBuf>, on_action: Box<dyn Fn(ButtonAction
                                     if let Some(gesture) = &mut max_buttons[i] {
                                         if in_call {
                                             gesture.reset(Some(val == 1));
-                                        } else if gesture.mic(val == 1, Instant::now()) {
-                                            on_action(ButtonAction::WifiSetup);
+                                        } else {
+                                            gesture.mic(val == 1);
                                         }
                                     }
                                 }
@@ -1204,7 +1204,9 @@ fn watch_inner(devs: Vec<std::path::PathBuf>, on_action: Box<dyn Fn(ButtonAction
                                     continue;
                                 }
                                 if code == KEY_ACTION && let Some(gesture) = &mut max_buttons[i] {
-                                    gesture.alice(val, Instant::now());
+                                    if let Some(act) = gesture.alice(val, Instant::now()) {
+                                        on_action(act);
+                                    }
                                     continue;
                                 }
                                 for act in resolver.handle(code, val, Instant::now()) {
@@ -1224,6 +1226,14 @@ fn watch_inner(devs: Vec<std::path::PathBuf>, on_action: Box<dyn Fn(ButtonAction
                     max_buttons.remove(i);
                     latches.remove(i);
                     fds.remove(i);
+                }
+                // Сначала обрабатываем отпускание, смену mute и SYN_DROPPED из очереди.
+                for buttons in max_buttons.iter_mut().flatten() {
+                    if crate::multiroom::house::in_call() {
+                        buttons.reset(buttons.muted);
+                    } else if let Some(act) = buttons.tick(Instant::now()) {
+                        on_action(act);
+                    }
                 }
             }
         })
@@ -1359,22 +1369,59 @@ mod tests {
     }
 
     #[test]
-    fn max_mic_switch_never_steals_bluetooth_or_an_indefinite_mute() {
+    fn max_wifi_requires_muted_mic_and_five_seconds_of_alice() {
         let start = Instant::now();
         let at = |ms| start + Duration::from_millis(ms);
-        for ms in [50, 4000, 5000, 6000, 8000, 8100, 60000] {
+        for muted in [None, Some(false), Some(true)] {
             let mut keys = MaxButtons::default();
-            keys.reset(Some(false));
-            assert!(!keys.mic(true, at(0)));
-            assert!(!keys.mic(true, at(40)));
-            assert_eq!(keys.mic(false, at(ms)), (5000..=8000).contains(&ms));
-            assert!(!keys.mic(false, at(ms+1)));
+            keys.reset(muted);
+            assert_eq!(keys.alice(1, at(0)), None);
+            assert_eq!(keys.alice(2, at(2100)), None);
+            assert_eq!(keys.tick(at(4999)), None);
+            assert_eq!(keys.tick(at(5000)), (muted == Some(true)).then_some(ButtonAction::WifiSetup));
+            assert_eq!(keys.tick(at(11000)), None);
+            assert_eq!(keys.alice(0, at(12000)), None);
+            assert_eq!(keys.tick(at(13000)), None);
         }
+    }
+
+    #[test]
+    fn max_wifi_release_between_polls_and_repeat_to_cancel() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
         let mut keys = MaxButtons::default();
-        for i in 0..4 { assert!(!keys.mic(i%2==0, at(i*350))); }
-        assert!(keys.tick(at(7000)).is_none());
-        keys.reset(Some(true));
-        assert!(!keys.mic(false, at(6000)));
+        keys.mic(true);
+        assert_eq!(keys.alice(1, at(0)), None);
+        assert_eq!(keys.alice(0, at(4999)), None);
+        assert_eq!(keys.tick(at(5001)), None);
+        for t in [6000, 12000] {
+            assert_eq!(keys.alice(1, at(t)), None);
+            assert_eq!(keys.alice(0, at(t + 5000)), Some(ButtonAction::WifiSetup));
+            assert_eq!(keys.tick(at(t + 5100)), None);
+        }
+    }
+
+    #[test]
+    fn max_mic_alone_never_starts_wifi_and_switch_changes_cancel_hold() {
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        let mut keys = MaxButtons::default();
+        for i in 0..4 { keys.mic(i%2==0); }
+        keys.mic(true);
+        assert_eq!(keys.tick(at(6000)), None);
+        keys.mic(false);
+        assert_eq!(keys.tick(at(6100)), None);
+        for t in [7000, 14000, 21000] {
+            keys.mic(t != 7000);
+            assert_eq!(keys.alice(1, at(t)), None);
+            match t {
+                7000 => keys.mic(true),
+                14000 => keys.mic(false),
+                _ => keys.reset(Some(true)), // звонок или потеря событий ввода
+            }
+            assert_eq!(keys.tick(at(t + 5000)), None);
+            assert_eq!(keys.alice(0, at(t + 5500)), None);
+        }
     }
 
     #[test]
@@ -1383,6 +1430,7 @@ mod tests {
         let at = |ms| start + Duration::from_millis(ms);
         for n in 1..=5 {
             let mut keys = MaxButtons::default();
+            keys.mic(true);
             for i in 0..n {
                 keys.alice(1, at(i*350));
                 keys.alice(2, at(i*350+30));

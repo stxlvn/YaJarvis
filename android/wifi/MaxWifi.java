@@ -5,6 +5,9 @@ import java.io.*;
 import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.util.*;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 public final class MaxWifi {
     private static final String AP = "YaJarvis-Setup";
@@ -51,10 +54,10 @@ public final class MaxWifi {
         config.getField("hiddenSSID").setBoolean(c, hidden);
         BitSet keys = (BitSet)field(c, "allowedKeyManagement");
         keys.clear();
-        // WifiConfiguration.KeyMgmt on Pie: NONE=0, WPA_PSK=1, WPA2_PSK=4.
-        keys.set(ap ? 4 : password.isEmpty() ? 0 : 1);
-        if (!password.isEmpty())
-            config.getField("preSharedKey").set(c, ap ? password : "\"" + password + "\"");
+        // The setup AP is always open. Only a destination network may need a PSK.
+        boolean secured = !ap && !password.isEmpty();
+        keys.set(secured ? 1 : 0); // WifiConfiguration.KeyMgmt: WPA_PSK / NONE
+        if (secured) config.getField("preSharedKey").set(c, "\"" + password + "\"");
         return c;
     }
 
@@ -83,8 +86,9 @@ public final class MaxWifi {
 
     private static void stopAp() throws Exception {
         if (!owned) return;
-        if (!(Boolean)call(wifi, "stopSoftAp") || !waitState("getWifiApState", 11, 48))
-            throw new IOException();
+        int state = (Integer)call(wifi, "getWifiApState");
+        if (state == 12 || state == 13) call(wifi, "stopSoftAp");
+        if (state != 14 && !waitState("getWifiApState", 11, 48)) throw new IOException();
         owned = false;
         if (!waitState("getWifiState", 3, 24)) {
             if (!(Boolean)call(wifi, "setWifiEnabled", true) || !waitState("getWifiState", 3, 48))
@@ -129,14 +133,32 @@ public final class MaxWifi {
         }
     }
 
+    private static String awaitCommand() throws Exception {
+        // Keep cleanup on the session thread even if Android shuts down the AP.
+        FutureTask<String> command = new FutureTask<>(() -> input.readLine());
+        Thread reader = new Thread(command);
+        reader.setDaemon(true);
+        reader.start();
+        for (;;) {
+            try {
+                return command.get(1, TimeUnit.SECONDS);
+            } catch (TimeoutException pending) {
+                if ((Integer)call(wifi, "getWifiApState") != 13) {
+                    System.out.println("LOST");
+                    System.out.flush();
+                    return null;
+                }
+            }
+        }
+    }
+
     private static void session() throws Exception {
         if ((Integer)call(wifi, "getWifiApState") != 11 || (Integer)call(wifi,"getWifiState") != 3)
             throw new IOException();
         original = (Integer)call(call(wifi,"getConnectionInfo"),"getNetworkId");
-        String pin = input.readLine();
-        if (pin == null || !pin.matches("[0-9]{10}")) throw new IOException();
+        if (!"OPEN".equals(input.readLine())) throw new IOException();
         scan();
-        Object ap = network(AP, pin, true, false);
+        Object ap = network(AP, "", true, false);
         boolean success = false;
         try {
             owned = (Boolean)call(wifi, "startSoftAp", ap);
@@ -146,7 +168,7 @@ public final class MaxWifi {
             Thread.sleep(2000);
             System.out.println("READY");
             System.out.flush();
-            String op = input.readLine();
+            String op = awaitCommand();
             if (!"JOIN".equals(op) && !"HIDDEN".equals(op)) return;
             String name = input.readLine(), password = input.readLine();
             if (name == null || password == null) return;

@@ -1,6 +1,6 @@
 //! Адаптер автономной точки доступа `YaJarvis-Setup` для Яндекс Станции Макс (Android 9).
 //! Работает через встроенный `MaxWifi.dex` (`WifiManager`) под существующим root-процессом `jarvisd`.
-//! Одноразовый PIN никогда не пишется в журнал.
+//! Точка доступа открытая (без пароля Wi-Fi), список сетей снимается через `iw` до поднятия SoftAP.
 
 use super::{ScanEntry, WifiSetupManager};
 use std::net::Ipv4Addr;
@@ -27,6 +27,11 @@ use tokio::{
 
 #[cfg(target_os = "linux")]
 const MAX_WIFI_DEX: &[u8] = include_bytes!("../../../../android/wifi/MaxWifi.dex");
+#[cfg(target_os = "linux")]
+const WIFI_RESTORE: &str = "max-wifi.restore";
+#[cfg(target_os = "linux")]
+const WIFI_PACKAGE: &str = "com.yandex.tv.services.privileged";
+const WIFI_SERVICE: &str = "com.yandex.tv.services.privileged/.wifi.WifiService";
 
 #[allow(dead_code)]
 pub(super) enum Request {
@@ -45,22 +50,103 @@ pub(super) fn ensure_dex(data_dir: &Path) -> Result<PathBuf, String> {
     Ok(dest)
 }
 
-#[cfg(any(target_os = "linux", test))]
-pub(super) fn generate_pin() -> Result<String, String> {
-    let mut out = String::with_capacity(10);
-    let mut buf = [0u8; 32];
-    while out.len() < 10 {
-        getrandom::fill(&mut buf).map_err(|e| format!("генерация PIN: {e}"))?;
-        for &b in &buf {
-            if b < 250 {
-                out.push((b'0' + (b % 10)) as char);
-                if out.len() == 10 {
-                    break;
-                }
-            }
+// Save only a setting we actually change. A component disabled by the owner
+// must stay disabled, including after a crash or a normal jarvisd restart.
+fn wifi_restore_action(dump: &str) -> Option<&'static str> {
+    if !dump.contains(WIFI_SERVICE) { return None; }
+    let (_, user) = dump.split_once("User 0:")?;
+    let mut group = "";
+    for line in user.lines().map(str::trim) {
+        if line.starts_with("User ") { break; }
+        if line.ends_with(':') { group = line; }
+        if line == "com.yandex.tv.services.privileged.wifi.WifiService" || line == WIFI_SERVICE {
+            return (group == "enabledComponents:").then_some("enable");
         }
     }
-    Ok(out)
+    Some("default-state")
+}
+
+#[cfg(target_os = "linux")]
+fn set_wifi_service(action: &str) -> bool {
+    std::process::Command::new("/system/bin/timeout")
+        .args(["5", "/system/bin/pm", action, "--user", "0", WIFI_SERVICE])
+        .env_remove("LD_LIBRARY_PATH")
+        .output()
+        .is_ok_and(|out| out.status.success() && String::from_utf8_lossy(&out.stdout).contains("new state:"))
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn restore_yandex_wifi_watchdog(data_dir: &Path) {
+    let path = data_dir.join(WIFI_RESTORE);
+    let Ok(action) = std::fs::read_to_string(&path) else { return };
+    if matches!(action.as_str(), "default-state" | "enable") && set_wifi_service(&action) {
+        let _ = std::fs::remove_file(path);
+        log::info!("wifi_ap(max): исходное состояние сервиса Wi-Fi восстановлено");
+    } else {
+        log::warn!("wifi_ap(max): не удалось восстановить сервис Wi-Fi, повтор при запуске");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn pause_yandex_wifi_watchdog(data_dir: &Path) {
+    let path = data_dir.join(WIFI_RESTORE);
+    if path.exists() { return; }
+    let Ok(out) = std::process::Command::new("/system/bin/timeout")
+        .args(["5", "/system/bin/dumpsys", "package", WIFI_PACKAGE])
+        .env_remove("LD_LIBRARY_PATH")
+        .output() else { return };
+    if !out.status.success() { return; }
+    let Some(action) = wifi_restore_action(&String::from_utf8_lossy(&out.stdout)) else { return };
+    if crate::settings::write_atomic(&path, action.as_bytes(), 0o600).is_err() { return; }
+    if set_wifi_service("disable") {
+        log::info!("wifi_ap(max): сервис Wi-Fi временно приостановлен");
+    } else {
+        log::warn!("wifi_ap(max): не удалось приостановить сервис Wi-Fi");
+        restore_yandex_wifi_watchdog(data_dir);
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+pub(super) fn parse_iw_scan(raw: &str) -> Vec<ScanEntry> {
+    raw.split("\nBSS ").enumerate().filter_map(|(i, bss)| {
+        if i == 0 && !bss.starts_with("BSS ") {
+            return None;
+        }
+        let (mut freq, mut signal, mut ssid) = (None, None, None);
+        let mut secured = false;
+        for line in bss.lines().skip(1).map(str::trim_start) {
+            if let Some(rest) = line.strip_prefix("freq:") {
+                freq = rest.split_whitespace().next()?.parse::<f32>().ok();
+            } else if let Some(rest) = line.strip_prefix("signal:") {
+                signal = rest.split_whitespace().next()?.parse::<f32>().ok();
+            } else if let Some(rest) = line.strip_prefix("SSID:") {
+                ssid = Some(crate::wifi::decode_wpa_ssid(rest.strip_prefix(' ').unwrap_or(rest)));
+            } else if line.starts_with("RSN:") || line.starts_with("WPA:")
+                || (line.starts_with("capability:") && line.contains("Privacy"))
+            {
+                secured = true;
+            }
+        }
+        let ssid = ssid?;
+        if ssid.is_empty() || ssid.chars().any(char::is_control) { return None; }
+        Some(ScanEntry { ssid, signal: signal? as i32, secured, freq: freq?.round() as u32 })
+    }).collect()
+}
+
+#[cfg(target_os = "linux")]
+async fn scan_iw_wlan0() -> Vec<ScanEntry> {
+    for (mode, seconds) in [("scan", 6), ("dump", 3)] {
+        let mut iw = Command::new("/system/bin/iw");
+        iw.kill_on_drop(true).args(["dev", "wlan0", "scan"]);
+        if mode == "dump" { iw.arg("dump"); }
+        if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(seconds), iw.output()).await
+            && out.status.success()
+        {
+            let entries = parse_iw_scan(&String::from_utf8_lossy(&out.stdout));
+            if !entries.is_empty() { return entries; }
+        }
+    }
+    Vec::new()
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -224,14 +310,9 @@ async fn run_session(
     prev_sta_ip: Option<Ipv4Addr>,
     mut req_rx: oneshot::Receiver<Request>,
 ) {
-    let pin = match generate_pin() {
-        Ok(p) => p,
-        Err(e) => {
-            log::warn!("wifi_ap(max): {e}");
-            finish_state(&mgr, Some(e), true).await;
-            return;
-        }
-    };
+    let mut scan: Vec<ScanEntry> = scan_iw_wlan0().await;
+    let dir = mgr.maintenance.data_dir.clone();
+    let _ = tokio::task::spawn_blocking(move || pause_yandex_wifi_watchdog(&dir)).await;
 
     mgr.mdns.set_ap_active(true);
     tokio::time::sleep(Duration::from_millis(350)).await;
@@ -263,7 +344,7 @@ async fn run_session(
     let mut lines = BufReader::new(stdout).lines();
 
     if let Some(ref mut sin) = child_stdin {
-        if sin.write_all(format!("{pin}\n").as_bytes()).await.is_err() || sin.flush().await.is_err() {
+        if sin.write_all(b"OPEN\n").await.is_err() || sin.flush().await.is_err() {
             let _ = child.kill().await;
             finish_state(&mgr, Some("Не удалось передать параметры точке доступа".into()), true).await;
             return;
@@ -271,7 +352,6 @@ async fn run_session(
     }
 
     // Ждём список сетей и READY (до 35 с) или раннюю отмену.
-    let mut scan: Vec<ScanEntry> = Vec::new();
     let mut ready = false;
     let mut cancelled_early = false;
     let start_deadline = tokio::time::Instant::now() + Duration::from_secs(35);
@@ -423,21 +503,35 @@ async fn run_session(
         mgr.inner.lock().unwrap().phase = SetupPhase::ApActive;
     }
     log::info!("wifi_ap(max): точка доступа «{AP_SSID}» поднята на {ap_ip}:{portal_port} (сетей: {scan_count})");
+    let ap_deadline = tokio::time::Instant::now() + AP_TIMEOUT;
     mgr.engine.leds.show(Mode::Bluetooth, "#f59e0b", 65, AP_TIMEOUT);
 
     {
         let eng = mgr.engine.clone();
-        let pin_spoken = pin.clone();
-        let _ = tokio::task::spawn_blocking(move || eng.play_wifi_max_ready(&pin_spoken, ap_ip, portal_port)).await;
+        let _ = tokio::task::spawn_blocking(move || eng.play_wifi_max_ready(ap_ip, portal_port)).await;
     }
 
-    let wait_res = tokio::time::timeout(AP_TIMEOUT, &mut req_rx).await;
-    let action = match wait_res {
-        Ok(Ok(req)) => req,
-        Ok(Err(_)) => Request::Cancel,
-        Err(_) => {
-            log::info!("wifi_ap(max): таймаут 10 минут — возвращаюсь в обычный Wi-Fi");
-            Request::Cancel
+    let mut child_lost = false;
+    let action = loop {
+        tokio::select! {
+            req = &mut req_rx => break req.unwrap_or(Request::Cancel),
+            line = lines.next_line() => match line {
+                Ok(Some(l)) if l.trim() == "LOST" => {
+                    log::warn!("wifi_ap(max): точка доступа остановлена извне — завершаю сеанс");
+                    child_lost = true;
+                    break Request::Cancel;
+                }
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => {
+                    log::warn!("wifi_ap(max): процесс MaxWifi завершился извне — завершаю сеанс");
+                    child_lost = true;
+                    break Request::Cancel;
+                }
+            },
+            _ = tokio::time::sleep_until(ap_deadline) => {
+                log::info!("wifi_ap(max): таймаут 10 минут — возвращаюсь в обычный Wi-Fi");
+                break Request::Cancel;
+            }
         }
     };
 
@@ -518,13 +612,15 @@ async fn run_session(
             if let Some(ref iface) = manual_iface {
                 cleanup_manual_net(iface).await;
             }
-            if let Some(mut sin) = child_stdin.take() {
-                let _ = sin.write_all(b"CANCEL\n").await;
-                let _ = sin.flush().await;
+            if !child_lost {
+                if let Some(mut sin) = child_stdin.take() {
+                    let _ = sin.write_all(b"CANCEL\n").await;
+                    let _ = sin.flush().await;
+                }
             }
             reap_child(&mut child).await;
             mgr.engine.leds.set(Mode::Off);
-            log::info!("wifi_ap(max): точка доступа отключена, восстановлен обычный Wi-Fi");
+            log::info!("wifi_ap(max): точка доступа отключена, возврат к обычному Wi-Fi");
             finish_state(&mgr, None, false).await;
         }
     }
@@ -540,6 +636,8 @@ async fn reap_child(child: &mut tokio::process::Child) {
 
 #[cfg(target_os = "linux")]
 async fn finish_state(mgr: &Arc<WifiSetupManager>, err: Option<String>, flash_fail: bool) {
+    let dir = mgr.maintenance.data_dir.clone();
+    let _ = tokio::task::spawn_blocking(move || restore_yandex_wifi_watchdog(&dir)).await;
     if flash_fail {
         mgr.engine.leds.flash_error();
     }
@@ -568,14 +666,51 @@ mod tests {
     use tokio::net::TcpListener;
 
     #[test]
-    fn generates_ten_digit_non_constant_pin() {
-        let p1 = generate_pin().unwrap();
-        let p2 = generate_pin().unwrap();
-        assert_eq!(p1.len(), 10);
-        assert_eq!(p2.len(), 10);
-        assert!(p1.bytes().all(|b| b.is_ascii_digit()));
-        assert!(p2.bytes().all(|b| b.is_ascii_digit()));
-        assert_ne!(p1, p2);
+    fn watchdog_preserves_existing_component_overrides() {
+        let base = format!("{WIFI_SERVICE} filter\n    User 0: installed=true\n");
+        assert_eq!(wifi_restore_action("User 0: installed=true"), None);
+        assert_eq!(wifi_restore_action(&base), Some("default-state"));
+        for (group, action) in [("enabled", Some("enable")), ("disabled", None)] {
+            let dump = format!("{base}      {group}Components:\n        com.yandex.tv.services.privileged.wifi.WifiService\n");
+            assert_eq!(wifi_restore_action(&dump), action);
+        }
+    }
+
+    #[test]
+    fn parses_iw_scan_entries() {
+        let sample = "\
+BSS 02:00:00:00:00:01(on wlan0) -- associated
+\tfreq: 5180
+\tcapability: ESS Privacy ShortPreamble SpectrumMgmt (0x0131)
+\tsignal: -37.00 dBm
+\tSSID: Office_5G
+\tRSN:\t * Version: 1
+BSS 02:00:00:00:00:02(on wlan0)
+\tfreq: 2412.0
+\tcapability: ESS ShortPreamble (0x0021)
+\tsignal: -85.50 dBm
+\tSSID: \\xd0\\x93\\xd0\\xbe\\xd1\\x81\\xd1\\x82\\xd1\\x8c
+\tWPA:\t * Version: 1
+BSS 02:00:00:00:00:03(on wlan0)
+\tfreq: 2412
+\tcapability: ESS ShortSlotTime (0x0401)
+\tsignal: -94.00 dBm
+\tSSID: OpenNet
+BSS 02:00:00:00:00:04(on wlan0)
+\tfreq: 2412
+\tcapability: ESS Privacy (0x0411)
+\tsignal: -86.00 dBm
+\tSSID:
+";
+        let got = parse_iw_scan(sample);
+        assert_eq!(
+            got,
+            vec![
+                ScanEntry { ssid: "Office_5G".into(), signal: -37, secured: true, freq: 5180 },
+                ScanEntry { ssid: "Гость".into(), signal: -85, secured: true, freq: 2412 },
+                ScanEntry { ssid: "OpenNet".into(), signal: -94, secured: false, freq: 2412 },
+            ]
+        );
     }
 
     #[test]
@@ -729,6 +864,15 @@ mod tests {
         s.read_to_string(&mut resp).await.unwrap();
         assert!(resp.starts_with("HTTP/1.1 302"));
         assert!(resp.to_ascii_lowercase().contains("location: http://192.168.43.1:8081/"));
+        // A Max setup client cannot invoke maintenance, even with a direct POST.
+        for path in ["/setup/sale-prep", "/setup/alice/rebind"] {
+            let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+            let req = format!("POST {path} HTTP/1.1\r\nHost: 192.168.43.1:8081\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            s.write_all(req.as_bytes()).await.unwrap();
+            let mut resp = String::new();
+            s.read_to_string(&mut resp).await.unwrap();
+            assert!(resp.starts_with("HTTP/1.1 302"));
+        }
         srv.abort();
 
         let _ = std::fs::remove_dir_all(dir);

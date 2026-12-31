@@ -492,6 +492,10 @@ pub(crate) fn local_ip(ip: IpAddr) -> bool {
 
 /// Общие правила для всех запросов.
 async fn guard(State(app): State<App>, ConnectInfo(peer): ConnectInfo<SocketAddr>, req: Request, next: Next) -> Response {
+    // Clients of the open setup network should only see its separate Wi-Fi portal.
+    if app.wifi_setup.max_setup_active() && !peer.ip().to_canonical().is_loopback() {
+        return (StatusCode::FORBIDDEN, "Панель временно закрыта на время настройки Wi-Fi").into_response();
+    }
     let (lan_only, https_only) = app.store.with(|s| (s.lan_only, s.https_only));
     if lan_only && !local_ip(peer.ip()) {
         return (StatusCode::FORBIDDEN, "Доступ только из домашней сети").into_response();

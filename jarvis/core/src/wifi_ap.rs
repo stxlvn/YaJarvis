@@ -198,6 +198,10 @@ impl WifiSetupManager {
         self.inner.lock().unwrap().phase != SetupPhase::Idle
     }
 
+    pub(super) fn max_setup_active(&self) -> bool {
+        is_max_wifi() && self.is_active()
+    }
+
     pub fn state(&self) -> WifiSetupState {
         let st = self.inner.lock().unwrap();
         WifiSetupState {
@@ -233,6 +237,7 @@ impl WifiSetupManager {
             if let Err(e) = max::ensure_dex(&self.maintenance.data_dir) {
                 log::warn!("wifi_ap: не удалось подготовить MaxWifi.dex: {e}");
             }
+            max::restore_yandex_wifi_watchdog(&self.maintenance.data_dir);
         }
         let mgr = self.clone();
         self.engine.rt.spawn(async move {
@@ -272,7 +277,7 @@ impl WifiSetupManager {
                                 let eng = mgr.engine.clone();
                                 eng.leds.show(Mode::Bluetooth, "#f59e0b", 65, Duration::from_secs(8));
                                 let _ = tokio::task::spawn_blocking(move || {
-                                    eng.play_wifi_prompt(WifiPrompt::NoConn);
+                                    eng.play_wifi_prompt(if is_max_wifi() { WifiPrompt::MaxNoConn } else { WifiPrompt::NoConn });
                                 })
                                 .await;
                             }
@@ -1631,7 +1636,7 @@ async fn portal_sale_prep_handler(
 }
 
 pub fn portal_router(mgr: Arc<WifiSetupManager>, allow_loopback: bool) -> Router {
-    portal_router_on(mgr, Ipv4Addr::from(AP_IP), 80, allow_loopback)
+    portal_routes(mgr, Ipv4Addr::from(AP_IP), 80, allow_loopback, true)
 }
 
 pub(super) fn portal_router_on(
@@ -1640,15 +1645,28 @@ pub(super) fn portal_router_on(
     port: u16,
     allow_loopback: bool,
 ) -> Router {
+    portal_routes(mgr, ap_ip, port, allow_loopback, false)
+}
+
+fn portal_routes(
+    mgr: Arc<WifiSetupManager>,
+    ap_ip: Ipv4Addr,
+    port: u16,
+    allow_loopback: bool,
+    maintenance: bool,
+) -> Router {
     let net = PortalNet { ip: ap_ip, port, allow_loopback };
-    Router::new()
+    let mut router = Router::new();
+    if maintenance {
+        router = router.route("/setup/alice/rebind", post(portal_rebind_alice_handler))
+            .route("/setup/sale-prep", post(portal_sale_prep_handler));
+    }
+    router
         .route("/", get(portal_root))
         .route("/setup/wifi/status", get(portal_status_handler))
         .route("/setup/wifi/rescan", post(portal_rescan_handler))
         .route("/setup/wifi/connect", post(portal_connect_handler))
         .route("/setup/wifi/cancel", post(portal_cancel_handler))
-        .route("/setup/alice/rebind", post(portal_rebind_alice_handler))
-        .route("/setup/sale-prep", post(portal_sale_prep_handler))
         .route("/hotspot-detect.html", get(portal_probe))
         .route("/library/test/success.html", get(portal_probe))
         .route("/generate_204", get(portal_probe))
