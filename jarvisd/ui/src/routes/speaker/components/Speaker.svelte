@@ -240,7 +240,10 @@
   let wifiApStarting = $state(false);
   async function startWifiAp() {
     if (wifiApStarting) return;
-    if (!await ask("Включить точку доступа YaJarvis-Setup? Колонка временно отключится от текущего Wi-Fi (до 10 минут или до выбора новой сети).")) {
+    const prompt = state.speaker?.wifi_ap_max
+      ? "Включить YaJarvis-Setup? Макс временно отключится от Wi-Fi и вслух назовёт одноразовый пароль и адрес страницы. Убедитесь, что рядом нет посторонних. Без выбора сети через 10 минут Макс вернётся к прежней сети."
+      : "Включить точку доступа YaJarvis-Setup? Колонка временно отключится от текущего Wi-Fi (до 10 минут или до выбора новой сети).";
+    if (!await ask(prompt)) {
       return;
     }
     wifiApStarting = true;
@@ -507,7 +510,11 @@
     <button id="wifi-ap" type="button" class="btn" disabled={wifiApStarting} onclick={startWifiAp}>
       {wifiApStarting ? "Включаю…" : "Включить точку доступа"}
     </button>
-    <small>Колонка включит сеть YaJarvis-Setup для настройки. То же — 5 нажатий кнопки микрофона.</small>
+    {#if state.speaker?.wifi_ap_max}
+      <small>Выключите микрофон на 5–8 секунд и снова включите. Макс назовёт пароль сети YaJarvis-Setup и адрес страницы. Подключитесь с телефона и оставайтесь в сети без интернета. Четыре быстрых нажатия микрофона включают Bluetooth.</small>
+    {:else}
+      <small>Колонка включит сеть YaJarvis-Setup для настройки. То же — 5 нажатий кнопки микрофона.</small>
+    {/if}
   </div>
   {/if}
 {/snippet}

@@ -5204,6 +5204,17 @@ impl Engine {
         self.play_wifi_prompt(crate::sounds::WifiPrompt::Ok);
     }
 
+    pub fn play_wifi_max_ready(&self, pin: &str, ip: std::net::Ipv4Addr, port: u16) {
+        match crate::sounds::compose_max_wifi_ready(pin, ip, port, crate::sounds::NATIVE_RATE) {
+            Ok(s) => {
+                self.play_direct_sound(&s, "озвучки пароля и адреса точки доступа");
+                return;
+            }
+            Err(e) => log::warn!("wifi_ap: не удалось собрать озвучку точки доступа: {e}"),
+        }
+        self.play_wifi_prompt(crate::sounds::WifiPrompt::ApReady);
+    }
+
     /// Шаг кнопкой всегда обновляет индикацию. В тихом режиме сигнал отключён.
     pub fn volume_step_feedback(&self, level: f64, dir: i64) {
         self.leds.flash_volume_step(level, dir);

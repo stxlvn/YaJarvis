@@ -35,6 +35,13 @@ use std::path::Path;
 use std::process::Command;
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
 
+#[cfg(any(target_os = "linux", test))]
+mod max;
+
+fn is_max_wifi() -> bool {
+    crate::hardware::is_android() && crate::hardware::station_model().id == "max"
+}
+
 pub const AP_SSID: &str = "YaJarvis-Setup";
 pub const AP_IP: [u8; 4] = [192, 168, 4, 1];
 pub const AP_IP_STR: &str = "192.168.4.1";
@@ -82,6 +89,8 @@ struct Inner {
     tasks: Vec<JoinHandle<()>>,
     #[cfg(target_os = "linux")]
     generation: u64,
+    #[cfg(target_os = "linux")]
+    max_request: Option<tokio::sync::oneshot::Sender<max::Request>>,
 }
 
 impl Default for Inner {
@@ -96,6 +105,8 @@ impl Default for Inner {
             tasks: Vec::new(),
             #[cfg(target_os = "linux")]
             generation: 0,
+            #[cfg(target_os = "linux")]
+            max_request: None,
         }
     }
 }
@@ -208,6 +219,7 @@ impl WifiSetupManager {
             "password_required": password_required,
             "panel_port": self.effective_panel_port(),
             "mdns_domain": self.mdns.active_domain(),
+            "max_wifi": is_max_wifi(),
         })
     }
 
@@ -215,6 +227,12 @@ impl WifiSetupManager {
     pub fn spawn_boot_watchdog(self: &Arc<Self>) {
         if !cfg!(target_os = "linux") {
             return;
+        }
+        #[cfg(target_os = "linux")]
+        if is_max_wifi() {
+            if let Err(e) = max::ensure_dex(&self.maintenance.data_dir) {
+                log::warn!("wifi_ap: не удалось подготовить MaxWifi.dex: {e}");
+            }
         }
         let mgr = self.clone();
         self.engine.rt.spawn(async move {
@@ -269,30 +287,6 @@ impl WifiSetupManager {
 
     #[cfg(unix)]
     pub async fn toggle_from_button(self: &Arc<Self>) {
-        if crate::hardware::is_android() {
-            if crate::hardware::station_model().id != "max" { return; }
-            let Ok(_guard) = self.op_lock.try_lock() else { return };
-            // Ask the stock wizard to advertise setup to Home with Alice. Do
-            // not erase saved networks, toggle Wi-Fi, or reset panel access.
-            for action in ["com.yandex.tv.action.BLE_SETUP", "com.yandex.tv.action.WIFI_SETTINGS"] {
-                let mut cmd = tokio::process::Command::new("/system/bin/cmd");
-                cmd.args(["activity", "start-activity", "-W", "--user", "current",
-                          "-a", action, "-p", "com.yandex.tv.setupwizard"])
-                    .env_remove("LD_LIBRARY_PATH")
-                    .kill_on_drop(true);
-                let result = tokio::time::timeout(Duration::from_secs(8), cmd.output()).await;
-                let Ok(Ok(out)) = result else { break };
-                let stdout = String::from_utf8_lossy(&out.stdout);
-                if out.status.success() && stdout.lines().any(|line| line.trim() == "Status: ok") {
-                    log::info!("Wi-Fi: запущена настройка сети Макса ({action})");
-                    return;
-                }
-                if stdout.contains("Status: timeout") { break; }
-            }
-            log::warn!("Wi-Fi: не удалось открыть штатную настройку Макса");
-            self.engine.leds.flash_error();
-            return;
-        }
         let phase = self.inner.lock().unwrap().phase;
         match phase {
             SetupPhase::Idle => {
@@ -325,8 +319,10 @@ impl WifiSetupManager {
         #[cfg(target_os = "linux")]
         {
             if crate::hardware::is_android() {
-                let _ = play_prompt;
-                return Err("Точка доступа настройки Wi-Fi не поддерживается на Android".into());
+                if crate::hardware::station_model().id != "max" {
+                    return Err("На этой модели нет автономной настройки Wi-Fi".into());
+                }
+                return max::start(self.clone());
             }
             self.teardown_servers().await;
             let wpa_path = resolve_wpa_path(&self.inner);
@@ -438,6 +434,13 @@ impl WifiSetupManager {
 
     pub async fn stop_ap(self: &Arc<Self>) -> Result<(), String> {
         let _guard = self.op_lock.lock().await;
+        #[cfg(target_os = "linux")]
+        if crate::hardware::is_android() {
+            if let Some(tx) = self.inner.lock().unwrap().max_request.take() {
+                let _ = tx.send(max::Request::Cancel);
+            }
+            return Ok(());
+        }
         self.teardown_servers().await;
         #[cfg(target_os = "linux")]
         {
@@ -461,6 +464,13 @@ impl WifiSetupManager {
 
     pub async fn stop_servers_for_reboot(&self) {
         let _guard = self.op_lock.lock().await;
+        #[cfg(target_os = "linux")]
+        if crate::hardware::is_android() {
+            if let Some(tx) = self.inner.lock().unwrap().max_request.take() {
+                let _ = tx.send(max::Request::Cancel);
+            }
+            return;
+        }
         self.teardown_servers().await;
         {
             let mut st = self.inner.lock().unwrap();
@@ -1274,6 +1284,11 @@ pub fn handle_dhcp_packet(pkt: &[u8], leases: &mut HashMap<[u8; 6], u8>) -> Opti
 
 #[cfg(target_os = "linux")]
 async fn bind_dhcp_socket() -> Result<tokio::net::UdpSocket, String> {
+    bind_dhcp_socket_on("wlan0").await
+}
+
+#[cfg(target_os = "linux")]
+pub(super) async fn bind_dhcp_socket_on(iface_name: &str) -> Result<tokio::net::UdpSocket, String> {
     #[cfg(unix)]
     {
         use std::os::unix::io::FromRawFd;
@@ -1288,14 +1303,15 @@ async fn bind_dhcp_socket() -> Result<tokio::net::UdpSocket, String> {
             libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_BROADCAST, (&yes as *const libc::c_int).cast(), 4);
             #[cfg(target_os = "linux")]
             {
-                let iface = b"wlan0\0";
-                let _ = libc::setsockopt(
-                    fd,
-                    libc::SOL_SOCKET,
-                    libc::SO_BINDTODEVICE,
-                    iface.as_ptr().cast(),
-                    iface.len() as libc::socklen_t,
-                );
+                if let Ok(iface) = std::ffi::CString::new(iface_name) {
+                    let _ = libc::setsockopt(
+                        fd,
+                        libc::SOL_SOCKET,
+                        libc::SO_BINDTODEVICE,
+                        iface.as_ptr().cast(),
+                        iface.as_bytes_with_nul().len() as libc::socklen_t,
+                    );
+                }
             }
         }
         let addr = libc::sockaddr_in {
@@ -1427,18 +1443,26 @@ async fn run_dns_server(sock: tokio::net::UdpSocket, mut cancel: watch::Receiver
 // Captive Portal HTTP server (Axum on 192.168.4.1:80, 192.168.4.0/24 only)
 // ============================================================================
 
-fn in_ap_subnet(ip: IpAddr, allow_loopback: bool) -> bool {
+#[derive(Clone, Copy)]
+struct PortalNet {
+    ip: Ipv4Addr,
+    port: u16,
+    allow_loopback: bool,
+}
+
+fn in_ap_subnet_of(ip: IpAddr, ap_ip: Ipv4Addr, allow_loopback: bool) -> bool {
+    let ap = ap_ip.octets();
     match ip {
         IpAddr::V4(v4) => {
             if allow_loopback && v4.is_loopback() {
                 return true;
             }
             let o = v4.octets();
-            o[0] == AP_IP[0] && o[1] == AP_IP[1] && o[2] == AP_IP[2]
+            o[0] == ap[0] && o[1] == ap[1] && o[2] == ap[2]
         }
         IpAddr::V6(v6) => {
             if let Some(v4) = v6.to_ipv4_mapped() {
-                return in_ap_subnet(IpAddr::V4(v4), allow_loopback);
+                return in_ap_subnet_of(IpAddr::V4(v4), ap_ip, allow_loopback);
             }
             allow_loopback && v6.is_loopback()
         }
@@ -1446,12 +1470,12 @@ fn in_ap_subnet(ip: IpAddr, allow_loopback: bool) -> bool {
 }
 
 async fn ap_subnet_guard(
-    State(allow_loopback): State<bool>,
+    State(net): State<PortalNet>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     req: Request,
     next: Next,
 ) -> Response {
-    if !in_ap_subnet(peer.ip(), allow_loopback) {
+    if !in_ap_subnet_of(peer.ip(), net.ip, net.allow_loopback) {
         return (StatusCode::FORBIDDEN, "Доступ только из сети настройки Я-Джарвис").into_response();
     }
     let mut resp = next.run(req).await;
@@ -1460,21 +1484,26 @@ async fn ap_subnet_guard(
     resp
 }
 
-fn portal_redirect() -> Response {
+fn portal_redirect_to(ap_ip: Ipv4Addr, port: u16) -> Response {
+    let loc = if port == 80 {
+        format!("http://{ap_ip}/")
+    } else {
+        format!("http://{ap_ip}:{port}/")
+    };
     Response::builder()
         .status(StatusCode::FOUND)
-        .header(header::LOCATION, format!("http://{AP_IP_STR}/"))
+        .header(header::LOCATION, loc)
         .header(header::CACHE_CONTROL, "no-store")
         .body(Body::empty())
         .unwrap()
 }
 
-fn host_is_portal(headers: &axum::http::HeaderMap) -> bool {
+fn host_is_portal_for(headers: &axum::http::HeaderMap, ap_ip: Ipv4Addr) -> bool {
     let Some(raw) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else {
         return true;
     };
     let host = raw.split(':').next().unwrap_or(raw).trim();
-    host.is_empty() || host == AP_IP_STR
+    host.is_empty() || host == ap_ip.to_string()
 }
 
 fn safe_inline_json(v: &Value) -> String {
@@ -1487,16 +1516,20 @@ fn safe_inline_json(v: &Value) -> String {
         .replace('\u{2029}', "\\u2029")
 }
 
-async fn portal_root(State(mgr): State<Arc<WifiSetupManager>>, req: Request) -> Response {
-    if !host_is_portal(req.headers()) {
-        return portal_redirect();
+async fn portal_root(
+    State(mgr): State<Arc<WifiSetupManager>>,
+    axum::Extension(net): axum::Extension<PortalNet>,
+    req: Request,
+) -> Response {
+    if !host_is_portal_for(req.headers(), net.ip) {
+        return portal_redirect_to(net.ip, net.port);
     }
     let init = safe_inline_json(&mgr.portal_status());
     Html(PORTAL_HTML.replace("__INIT_JSON__", &init)).into_response()
 }
 
-async fn portal_probe() -> Response {
-    portal_redirect()
+async fn portal_probe(axum::Extension(net): axum::Extension<PortalNet>) -> Response {
+    portal_redirect_to(net.ip, net.port)
 }
 
 async fn portal_status_handler(State(mgr): State<Arc<WifiSetupManager>>) -> Json<Value> {
@@ -1507,7 +1540,7 @@ async fn portal_rescan_handler(State(mgr): State<Arc<WifiSetupManager>>) -> Json
     #[cfg_attr(not(target_os = "linux"), allow(unused_mut))]
     let mut rescanned = false;
     #[cfg(target_os = "linux")]
-    {
+    if !is_max_wifi() {
         match tokio::task::spawn_blocking(nl80211::rescan_in_ap).await {
             Ok(Ok((fresh, triggered))) => {
                 rescanned = triggered;
@@ -1537,6 +1570,7 @@ async fn portal_rescan_handler(State(mgr): State<Arc<WifiSetupManager>>) -> Json
 async fn portal_connect_handler(State(mgr): State<Arc<WifiSetupManager>>, Json(v): Json<Value>) -> Response {
     let ssid_raw = v["ssid"].as_str().unwrap_or("");
     let psk = v["psk"].as_str().unwrap_or("").to_string();
+    let hidden = v["hidden"].as_bool().unwrap_or(false);
     let forget_old = v["forget_old"].as_bool().unwrap_or(false);
 
     let ssid = match wifi::validate_ssid(ssid_raw) {
@@ -1546,6 +1580,19 @@ async fn portal_connect_handler(State(mgr): State<Arc<WifiSetupManager>>, Json(v
     if let Err(e) = wifi::validate_psk(&psk) {
         return (StatusCode::BAD_REQUEST, Json(json!({"error": e}))).into_response();
     }
+
+    #[cfg(target_os = "linux")]
+    if is_max_wifi() {
+        let tx = mgr.inner.lock().unwrap().max_request.take();
+        let Some(tx) = tx else {
+            return (StatusCode::CONFLICT, Json(json!({"error": "Уже подключаюсь к сети"}))).into_response();
+        };
+        if tx.send(max::Request::Join { ssid, psk, hidden }).is_err() {
+            return (StatusCode::CONFLICT, Json(json!({"error": "Уже подключаюсь к сети"}))).into_response();
+        }
+        return (StatusCode::OK, Json(json!({"ok": true}))).into_response();
+    }
+    let _ = hidden;
 
     let phase = mgr.inner.lock().unwrap().phase;
     if phase == SetupPhase::Connecting {
@@ -1584,6 +1631,16 @@ async fn portal_sale_prep_handler(
 }
 
 pub fn portal_router(mgr: Arc<WifiSetupManager>, allow_loopback: bool) -> Router {
+    portal_router_on(mgr, Ipv4Addr::from(AP_IP), 80, allow_loopback)
+}
+
+pub(super) fn portal_router_on(
+    mgr: Arc<WifiSetupManager>,
+    ap_ip: Ipv4Addr,
+    port: u16,
+    allow_loopback: bool,
+) -> Router {
+    let net = PortalNet { ip: ap_ip, port, allow_loopback };
     Router::new()
         .route("/", get(portal_root))
         .route("/setup/wifi/status", get(portal_status_handler))
@@ -1602,7 +1659,8 @@ pub fn portal_router(mgr: Arc<WifiSetupManager>, allow_loopback: bool) -> Router
         .route("/canonical.html", get(portal_probe))
         .route("/success.txt", get(portal_probe))
         .fallback(any(portal_probe))
-        .layer(middleware::from_fn_with_state(allow_loopback, ap_subnet_guard))
+        .layer(axum::Extension(net))
+        .layer(middleware::from_fn_with_state(net, ap_subnet_guard))
         .with_state(mgr)
 }
 
@@ -1849,7 +1907,7 @@ input::placeholder{color:var(--fg3);opacity:1}
       </div>
     </section>
 
-    <section class="card">
+    <section class="card" id="forgetCard">
       <label class="opt-row">
         <span class="sw">
           <input type="checkbox" id="forget">
@@ -1862,7 +1920,7 @@ input::placeholder{color:var(--fg3);opacity:1}
       </label>
     </section>
 
-    <section class="card">
+    <section class="card" id="maintenanceCard">
       <button type="button" class="net" id="svcBtn" aria-expanded="false">
         <svg class="ic sig-ic" viewBox="0 0 24 24" aria-hidden="true">
           <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/>
@@ -2038,7 +2096,7 @@ async function connectTo(ssid, psk, btn) {
     const r = await fetch("/setup/wifi/connect", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ssid, psk, forget_old: $("forget").checked }),
+      body: JSON.stringify({ ssid, psk, hidden: btn === $("hidGo"), forget_old: $("forget").checked }),
     });
     const d = await r.json().catch(() => ({}));
     if (!r.ok) {
@@ -2341,6 +2399,11 @@ try {
     const d = JSON.parse(initRaw);
     if (Array.isArray(d.networks)) nets = d.networks;
     applyMeta(d);
+    if (d.max_wifi) {
+      $("forgetCard").style.display = "none";
+      $("maintenanceCard").style.display = "none";
+      $("refBtn").style.display = "none";
+    }
     if (d.error) showErr(d.error);
   }
 } catch {}

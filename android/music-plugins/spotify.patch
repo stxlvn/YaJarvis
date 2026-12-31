@@ -1,11 +1,11 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 3a21ef2..700ffbc 100644
+index 3a21ef2..20d5ee0 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -2,6 +2,18 @@
  # It is not intended for manual editing.
  version = 4
-
+ 
 +[[package]]
 +name = "adler2"
 +version = "2.0.1"
@@ -24,7 +24,7 @@ index 3a21ef2..700ffbc 100644
 @@ -54,6 +66,15 @@ dependencies = [
   "libc",
  ]
-
+ 
 +[[package]]
 +name = "crc32fast"
 +version = "1.5.6"
@@ -40,7 +40,7 @@ index 3a21ef2..700ffbc 100644
 @@ -101,12 +122,34 @@ dependencies = [
   "windows-sys 0.61.2",
  ]
-
+ 
 +[[package]]
 +name = "filetime"
 +version = "0.2.30"
@@ -56,7 +56,7 @@ index 3a21ef2..700ffbc 100644
  version = "0.1.15"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
-
+ 
 +[[package]]
 +name = "flate2"
 +version = "1.2.0"
@@ -75,7 +75,7 @@ index 3a21ef2..700ffbc 100644
 @@ -302,6 +345,16 @@ version = "2.8.3"
  source = "registry+https://github.com/rust-lang/crates.io-index"
  checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
-
+ 
 +[[package]]
 +name = "miniz_oxide"
 +version = "0.9.1"
@@ -92,7 +92,7 @@ index 3a21ef2..700ffbc 100644
 @@ -479,6 +532,22 @@ dependencies = [
   "libc",
  ]
-
+ 
 +[[package]]
 +name = "simd-adler32"
 +version = "0.3.10"
@@ -112,12 +112,8 @@ index 3a21ef2..700ffbc 100644
  [[package]]
  name = "smallvec"
  version = "1.16.6"
-@@ -508,14 +577,16 @@ dependencies = [
-
- [[package]]
- name = "spotify-plugin"
--version = "0.3.9"
-+version = "0.3.10-android.32.2"
+@@ -511,11 +580,13 @@ name = "spotify-plugin"
+ version = "0.3.9"
  dependencies = [
   "base64",
 + "flate2",
@@ -133,7 +129,7 @@ index 3a21ef2..700ffbc 100644
 @@ -554,6 +625,16 @@ dependencies = [
   "syn",
  ]
-
+ 
 +[[package]]
 +name = "tar"
 +version = "0.4.47"
@@ -150,7 +146,7 @@ index 3a21ef2..700ffbc 100644
 @@ -881,6 +962,12 @@ dependencies = [
   "syn",
  ]
-
+ 
 +[[package]]
 +name = "zlib-rs"
 +version = "0.6.10"
@@ -161,27 +157,41 @@ index 3a21ef2..700ffbc 100644
  name = "zmij"
  version = "1.0.23"
 diff --git a/Cargo.toml b/Cargo.toml
-index a507680..4362fd2 100644
+index a507680..ef2fb78 100644
 --- a/Cargo.toml
 +++ b/Cargo.toml
-@@ -1,6 +1,6 @@
- [package]
- name = "spotify-plugin"
--version = "0.3.9"
-+version = "0.3.10-android.32.2"
- edition = "2024"
- license = "MIT"
-
 @@ -23,6 +23,9 @@ ureq = { version = "2", default-features = false, features = ["tls", "socks-prox
  sha2 = "0.10"
  base64 = "0.22"
-
+ 
 +flate2 = "1"
 +tar = { version = "0.4", default-features = false }
 +
  [dev-dependencies]
  tokio = { version = "1", default-features = false, features = ["rt", "macros", "io-util", "process", "time", "net", "sync"] }
-
+ 
+diff --git a/README.md b/README.md
+index d4fb197..370c63a 100644
+--- a/README.md
++++ b/README.md
+@@ -35,7 +35,7 @@
+ 
+ - Колонка Яндекс с рутом и YaJarvis 0.11.9 или новее. Для 0.11.3–0.11.8 подходит версия плагина [0.3.6](https://github.com/n3d27/yajarvis-spotify/releases/tag/v0.3.6), для 0.11.0–0.11.2 — [0.3.4](https://github.com/n3d27/yajarvis-spotify/releases/tag/v0.3.4), для 0.10.28–0.10.39 — [0.3.3](https://github.com/n3d27/yajarvis-spotify/releases/tag/v0.3.3), для 0.10.16–0.10.27 — 0.1.x.
+ - Spotify Premium и свой аккаунт Spotify.
+-- Soloist на колонке — официальный плеер Spotify, без него музыке неоткуда играть. Если его ещё нет, плагин поставит его сам: нужен только ключ со страницы https://developer.spotify.com/dashboard/soloist и около 40 МБ места на колонке. Ставится сторонний пакет [soloist-station-lite](https://github.com/Horohi/soloist-station-lite).
++- Soloist на колонке — официальный плеер Spotify, без него музыке неоткуда играть. Если его ещё нет, плагин поставит его сам: нужен только ключ со страницы https://developer.spotify.com/dashboard/soloist и около 40 МБ места на колонке (на Android — около 80 МБ и до 100 МБ под кэш). На Linux ставится сторонний пакет [soloist-station-lite](https://github.com/Horohi/soloist-station-lite). На Android-станциях (Макс, Станция 1) плагин запускает официальный Soloist рядом с собой и выводит звук через проигрыватель YaJarvis (`aaudio-sink` / `mini1-pcm`), не меняя системный автозапуск и настройки Алисы.
+ 
+ ## Установка
+ 
+@@ -124,7 +124,7 @@ cargo test
+ scripts/release.sh
+ ```
+ 
+-Для `scripts/release.sh` нужен rustup с целью `aarch64-unknown-linux-musl` и zig (для C-зависимостей). Скрипт соберёт `dist/jarvis-plugin-arm64.zip`.
++Для `scripts/release.sh` нужен rustup с целью `aarch64-unknown-linux-musl` и zig (для C-зависимостей и модуля вывода звука Android `libasound_module_pcm_jarvis.so`). Скрипт соберёт `dist/jarvis-plugin-arm64.zip`.
+ 
+ ## Вопросы и ошибки
+ 
 diff --git a/extras/android/alsa.conf b/extras/android/alsa.conf
 new file mode 100644
 index 0000000..2c16267
@@ -195,10 +205,10 @@ index 0000000..2c16267
 +}
 diff --git a/extras/android/sink.c b/extras/android/sink.c
 new file mode 100644
-index 0000000..e4f2ea5
+index 0000000..2efe4d7
 --- /dev/null
 +++ b/extras/android/sink.c
-@@ -0,0 +1,224 @@
+@@ -0,0 +1,282 @@
 +// ALSA output for Soloist on Android. The Android process supplies the clock.
 +// A bounded socket keeps the writer within a few periods of the speaker.
 +#define _GNU_SOURCE
@@ -212,6 +222,7 @@ index 0000000..e4f2ea5
 +#include <string.h>
 +#include <sys/socket.h>
 +#include <sys/time.h>
++#include <sys/un.h>
 +#include <sys/wait.h>
 +#include <unistd.h>
 +#if __has_include(<alsa/pcm_external.h>)
@@ -307,10 +318,51 @@ index 0000000..e4f2ea5
 +struct output {
 +    snd_pcm_ioplug_t io;
 +    pid_t pid;
++    int relay_mode;
++    char sock_path[sizeof(((struct sockaddr_un *)0)->sun_path)];
 +};
 +
 +static int start_stop(snd_pcm_ioplug_t *io) {
 +    (void)io;
++    return 0;
++}
++
++static int connect_relay_fd(const char *sock_path) {
++    if (!sock_path || sock_path[0] != '/') return -EINVAL;
++    struct sockaddr_un addr;
++    size_t len = strlen(sock_path);
++    if (len >= sizeof(addr.sun_path)) return -ENAMETOOLONG;
++    int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
++    if (s < 0) return -errno;
++    int bytes = 4096;
++    struct timeval limit = {.tv_sec = 2};
++    setsockopt(s, SOL_SOCKET, SO_SNDBUF, &bytes, sizeof(bytes));
++    if (setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &limit, sizeof(limit)) < 0) {
++        int e = errno;
++        close(s);
++        return -e;
++    }
++    memset(&addr, 0, sizeof(addr));
++    addr.sun_family = AF_UNIX;
++    memcpy(addr.sun_path, sock_path, len + 1);
++    if (connect(s, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
++        int e = errno;
++        close(s);
++        return -e;
++    }
++    return s;
++}
++
++static int stop_stream(snd_pcm_ioplug_t *io) {
++    struct output *out = io->private_data;
++    if (!out->relay_mode || io->poll_fd < 0) return 0;
++    // apulse calls snd_pcm_drop() on pa_stream_flush() (for example on seek).
++    // Replacing the socket atomically sends EOF on the old stream and opens a fresh one.
++    int fresh = connect_relay_fd(out->sock_path);
++    if (fresh >= 0) {
++        (void)dup3(fresh, io->poll_fd, O_CLOEXEC);
++        close(fresh);
++    }
 +    return 0;
 +}
 +
@@ -341,24 +393,26 @@ index 0000000..e4f2ea5
 +
 +static int finish(snd_pcm_ioplug_t *io) {
 +    struct output *out = io->private_data;
-+    close(io->poll_fd);
++    if (io->poll_fd >= 0) close(io->poll_fd);
 +    // Allow the sink to drain. Only reap the child we created.
-+    for (int i = 0; i < 80; ++i) {
-+        int rc = waitpid(out->pid, NULL, WNOHANG);
-+        if (rc == out->pid || (rc < 0 && errno != EINTR)) break;
-+        if (i == 60) kill(out->pid, SIGTERM);
-+        usleep(10000);
-+    }
-+    if (waitpid(out->pid, NULL, WNOHANG) == 0) {
-+        kill(out->pid, SIGKILL);
-+        while (waitpid(out->pid, NULL, 0) < 0 && errno == EINTR) {}
++    if (out->pid > 0) {
++        for (int i = 0; i < 80; ++i) {
++            int rc = waitpid(out->pid, NULL, WNOHANG);
++            if (rc == out->pid || (rc < 0 && errno != EINTR)) break;
++            if (i == 60) kill(out->pid, SIGTERM);
++            usleep(10000);
++        }
++        if (waitpid(out->pid, NULL, WNOHANG) == 0) {
++            kill(out->pid, SIGKILL);
++            while (waitpid(out->pid, NULL, 0) < 0 && errno == EINTR) {}
++        }
 +    }
 +    free(out);
 +    return 0;
 +}
 +
 +static const snd_pcm_ioplug_callback_t callbacks = {
-+    .start = start_stop, .stop = start_stop, .pointer = position, .transfer = transfer, .close = finish,
++    .start = start_stop, .stop = stop_stream, .pointer = position, .transfer = transfer, .close = finish,
 +};
 +
 +static int launch(struct output *out, char *path, int mono) {
@@ -392,9 +446,9 @@ index 0000000..e4f2ea5
 +SND_PCM_PLUGIN_DEFINE_FUNC(jarvis) {
 +    (void)root; (void)conf;
 +    if (stream != SND_PCM_STREAM_PLAYBACK) return -EINVAL;
++    char *relay = getenv("JARVIS_ANDROID_RELAY_SOCK");
 +    char *path = getenv("JARVIS_ANDROID_SINK");
-+    if (!path || *path != '/') return -EINVAL;
-+    const int mono = strcmp(strrchr(path, '/') + 1, "mini1-pcm") == 0;
++    int mono = 0;
 +    struct output *out = calloc(1, sizeof(*out));
 +    if (!out) return -ENOMEM;
 +    snd_pcm_ioplug_t *io = &out->io;
@@ -404,8 +458,22 @@ index 0000000..e4f2ea5
 +    io->callback = &callbacks;
 +    io->private_data = out;
 +    io->poll_events = POLLOUT;
-+    int rc = launch(out, path, mono);
-+    if (rc < 0) { free(out); return rc; }
++    io->poll_fd = -1;
++    int rc;
++    if (relay && *relay == '/') {
++        size_t len = strlen(relay);
++        if (len >= sizeof(out->sock_path)) { free(out); return -ENAMETOOLONG; }
++        out->relay_mode = 1;
++        memcpy(out->sock_path, relay, len + 1);
++        rc = connect_relay_fd(out->sock_path);
++        if (rc < 0) { free(out); return rc; }
++        io->poll_fd = rc;
++    } else {
++        if (!path || *path != '/') { free(out); return -EINVAL; }
++        mono = strcmp(strrchr(path, '/') + 1, "mini1-pcm") == 0;
++        rc = launch(out, path, mono);
++        if (rc < 0) { free(out); return rc; }
++    }
 +    rc = snd_pcm_ioplug_create(io, name, stream, mode);
 +    if (rc < 0) { finish(io); return rc; }
 +    unsigned access[] = {SND_PCM_ACCESS_RW_INTERLEAVED, SND_PCM_ACCESS_MMAP_INTERLEAVED}, format = SND_PCM_FORMAT_S16_LE;
@@ -414,8 +482,8 @@ index 0000000..e4f2ea5
 +        (rc = snd_pcm_ioplug_set_param_list(io, SND_PCM_IOPLUG_HW_FORMAT, 1, &format)) < 0 ||
 +        (rc = snd_pcm_ioplug_set_param_minmax(io, SND_PCM_IOPLUG_HW_CHANNELS, channels, channels)) < 0 ||
 +        (rc = snd_pcm_ioplug_set_param_minmax(io, SND_PCM_IOPLUG_HW_RATE, 48000, 48000)) < 0 ||
-+        (rc = snd_pcm_ioplug_set_param_minmax(io, SND_PCM_IOPLUG_HW_PERIOD_BYTES, 256, 8192)) < 0 ||
-+        (rc = snd_pcm_ioplug_set_param_minmax(io, SND_PCM_IOPLUG_HW_PERIODS, 2, 4)) < 0) {
++        (rc = snd_pcm_ioplug_set_param_minmax(io, SND_PCM_IOPLUG_HW_PERIOD_BYTES, 256, 4096)) < 0 ||
++        (rc = snd_pcm_ioplug_set_param_minmax(io, SND_PCM_IOPLUG_HW_PERIODS, 2, 3)) < 0) {
 +        snd_pcm_ioplug_delete(io);
 +        return rc;
 +    }
@@ -424,7 +492,7 @@ index 0000000..e4f2ea5
 +}
 +SND_PCM_PLUGIN_SYMBOL(jarvis);
 diff --git a/plugin.json b/plugin.json
-index 9797dbe..e823b94 100644
+index 9797dbe..7807815 100644
 --- a/plugin.json
 +++ b/plugin.json
 @@ -1,7 +1,7 @@
@@ -432,16 +500,233 @@ index 9797dbe..e823b94 100644
    "id": "spotify",
    "name": "Spotify",
 -  "version": "0.3.9",
-+  "version": "0.3.10-android.32.2",
++  "version": "0.3.10-android.33",
    "description": "Spotify голосом и в «Плеере»: лайки, плейлисты, поиск, рекомендации. Играет на самой колонке через Soloist, нужен Spotify Premium.",
    "kind": "rust",
    "arch": "arm64",
+diff --git a/scripts/release.sh b/scripts/release.sh
+index cb0bd8d..3c59972 100755
+--- a/scripts/release.sh
++++ b/scripts/release.sh
+@@ -1,16 +1,17 @@
+ #!/bin/sh
+-# Сборка dist/jarvis-plugin-arm64.zip (plugin.json + spotify-plugin) под aarch64 musl.
+-# Нужно: rustup с целью aarch64-unknown-linux-musl; zig в PATH (для C-зависимостей); zip.
++# Сборка dist/jarvis-plugin-arm64.zip (plugin.json + spotify-plugin + модуль звука Android) под aarch64.
++# Нужно: rustup с целью aarch64-unknown-linux-musl; zig в PATH (для C-зависимостей и модуля ALSA); zip.
+ set -eu
+ cd "$(dirname "$0")/.."
+ TARGET=aarch64-unknown-linux-musl
++MODULE=libasound_module_pcm_jarvis.so
+ LIMIT=$((4 * 1024 * 1024))
+ 
++SHIM=$(mktemp -d)
++trap 'rm -rf "$SHIM"' EXIT
+ if command -v zig >/dev/null 2>&1; then
+     # cc-rs делит CC по пробелам, а путь к репозиторию может их содержать:
+     # кладём обёртки в каталог без пробелов.
+-    SHIM=$(mktemp -d)
+-    trap 'rm -rf "$SHIM"' EXIT
+     cp scripts/zcc.sh "$SHIM/zcc"
+     cp scripts/zar.sh "$SHIM/zar"
+     chmod 755 "$SHIM/zcc" "$SHIM/zar"
+@@ -25,19 +26,46 @@ export CARGO_ENCODED_RUSTFLAGS="--remap-path-prefix=$CARGO_HOME_DIR=/cargo${SEP}
+ cargo build --release --target "$TARGET"
+ 
+ BIN="target/$TARGET/release/spotify-plugin"
+-# ELF: магия 7f 45 4c 46, e_machine (смещение 18, little-endian) = 0xB7 (183, AArch64).
+-magic=$(dd if="$BIN" bs=1 count=4 2>/dev/null | od -An -tx1 | tr -d ' \n')
+-machine=$(dd if="$BIN" bs=1 skip=18 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')
+-[ "$magic" = "7f454c46" ] || { echo "не ELF: $BIN" >&2; exit 1; }
+-[ "$machine" = "b700" ] || { echo "не aarch64 (e_machine=$machine)" >&2; exit 1; }
++check_elf() {
++    # ELF: магия 7f 45 4c 46, e_machine (смещение 18, little-endian) = 0xB7 (183, AArch64).
++    magic=$(dd if="$1" bs=1 count=4 2>/dev/null | od -An -tx1 | tr -d ' \n')
++    machine=$(dd if="$1" bs=1 skip=18 count=2 2>/dev/null | od -An -tx1 | tr -d ' \n')
++    [ "$magic" = "7f454c46" ] || { echo "не ELF: $1" >&2; exit 1; }
++    [ "$machine" = "b700" ] || { echo "не aarch64 (e_machine=$machine): $1" >&2; exit 1; }
++}
++check_elf "$BIN"
+ echo "ELF aarch64 OK"
+ 
++command -v zig >/dev/null 2>&1 || { echo "нужен zig для сборки $MODULE" >&2; exit 1; }
++cat > "$SHIM/alsa.c" << 'EOF'
++int snd_pcm_ioplug_create(void) { return 0; }
++int snd_pcm_ioplug_delete(void) { return 0; }
++int snd_pcm_ioplug_set_param_list(void) { return 0; }
++int snd_pcm_ioplug_set_param_minmax(void) { return 0; }
++EOF
++cat > "$SHIM/alsa.map" << 'EOF'
++ALSA_0.9 {
++  global:
++    snd_pcm_ioplug_create;
++    snd_pcm_ioplug_delete;
++    snd_pcm_ioplug_set_param_list;
++    snd_pcm_ioplug_set_param_minmax;
++  local: *;
++};
++EOF
++zig cc -target aarch64-linux-gnu.2.34 -fPIC -shared -Wl,-soname,libasound.so.2 \
++    -Wl,--version-script="$SHIM/alsa.map" "$SHIM/alsa.c" -o "$SHIM/libasound.so.2"
++
+ rm -rf dist
+ mkdir -p dist/pkg
++zig cc -target aarch64-linux-gnu.2.34 -Wall -Wextra -Werror -fPIC -DPIC -shared -Oz -s \
++    extras/android/sink.c "$SHIM/libasound.so.2" -o "dist/pkg/$MODULE"
++check_elf "dist/pkg/$MODULE"
+ cp plugin.json dist/pkg/
+ cp "$BIN" dist/pkg/spotify-plugin
+ chmod 755 dist/pkg/spotify-plugin
+-(cd dist/pkg && zip -q -X ../jarvis-plugin-arm64.zip plugin.json spotify-plugin)
++chmod 644 "dist/pkg/$MODULE"
++(cd dist/pkg && zip -q -X ../jarvis-plugin-arm64.zip plugin.json spotify-plugin "$MODULE")
+ rm -rf dist/pkg
+ 
+ SIZE=$(wc -c < dist/jarvis-plugin-arm64.zip | tr -d ' ')
+diff --git a/src/events.rs b/src/events.rs
+index 94c6b4f..327ce1d 100644
+--- a/src/events.rs
++++ b/src/events.rs
+@@ -60,10 +60,25 @@ impl Events {
+     }
+ 
+     async fn send(&mut self, command: &str) -> Option<()> {
+-        let text = json!({"type": "command", "command": command}).to_string();
+-        // Маска обязательна, нулевая данных не меняет. Команды короче 126 байт: длина в одном байте.
+-        let mut frame = vec![0x81, 0x80 | text.len() as u8, 0, 0, 0, 0];
+-        frame.extend(text.as_bytes());
++        self.send_json(&json!({"type": "command", "command": command})).await
++    }
++
++    async fn send_json(&mut self, payload: &Value) -> Option<()> {
++        let text = payload.to_string();
++        let bytes = text.as_bytes();
++        // Маска обязательна, нулевая данных не меняет.
++        let mut frame = Vec::with_capacity(bytes.len() + 8);
++        frame.push(0x81);
++        if bytes.len() < 126 {
++            frame.push(0x80 | bytes.len() as u8);
++        } else if bytes.len() <= u16::MAX as usize {
++            frame.push(0x80 | 126);
++            frame.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
++        } else {
++            return None;
++        }
++        frame.extend_from_slice(&[0, 0, 0, 0]);
++        frame.extend_from_slice(bytes);
+         self.stream.write_all(&frame).await.ok()
+     }
+ 
+@@ -106,21 +121,22 @@ impl Events {
+ /// нагрузкой больше секунды. `None` — команда не для этого пути или не вышло: нужен `control.sh`.
+ /// Ответ на паузу значит, что динамик свободен: Soloist закрывает его вместе с событием `paused`.
+ pub async fn command(addr: &str, op: &Op) -> Option<()> {
+-    let name = match op {
+-        Op::Pause => "pause",
+-        Op::Resume => "play",
+-        Op::Next => "skip_next",
++    let (name, payload) = match op {
++        Op::Pause => ("pause", json!({"type": "command", "command": "pause"})),
++        Op::Resume => ("play", json!({"type": "command", "command": "play"})),
++        Op::Next => ("skip_next", json!({"type": "command", "command": "skip_next"})),
++        Op::Seek(ms) => ("seek", json!({"type": "command", "command": "seek", "position_ms": ms})),
+         _ => return None,
+     };
+     let mut sent = false;
+-    match tokio::time::timeout(COMMAND_WAIT, dispatch(addr, name, &mut sent)).await {
++    match tokio::time::timeout(COMMAND_WAIT, dispatch(addr, name, &payload, &mut sent)).await {
+         Ok(done) => done,
+         // Ответ опоздал, но трек, скорее всего, уже сменился: повтор перескочил бы ещё один.
+         Err(_) => (sent && *op == Op::Next).then_some(()),
+     }
+ }
+ 
+-async fn dispatch(addr: &str, name: &str, sent: &mut bool) -> Option<()> {
++async fn dispatch(addr: &str, name: &str, payload: &Value, sent: &mut bool) -> Option<()> {
+     let mut ws = Events::handshake(addr).await?;
+     let (mut accepted, mut sounding) = (false, false);
+     loop {
+@@ -133,7 +149,7 @@ async fn dispatch(addr: &str, name: &str, sent: &mut bool) -> Option<()> {
+                     if v["is_active"] == false {
+                         return None;
+                     }
+-                    ws.send(name).await?;
++                    ws.send_json(payload).await?;
+                     *sent = true;
+                 }
+             }
+@@ -163,3 +179,65 @@ fn parse(text: &[u8]) -> Option<SpotState> {
+     let v: Value = serde_json::from_str(text).ok()?;
+     if v["type"] == "playback_state" { parse_state(&v) } else { None }
+ }
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use tokio::net::TcpListener;
++
++    async fn send_server_text(stream: &mut TcpStream, text: &str) {
++        let bytes = text.as_bytes();
++        let mut frame = vec![0x81, bytes.len() as u8];
++        frame.extend_from_slice(bytes);
++        stream.write_all(&frame).await.unwrap();
++    }
++
++    #[tokio::test]
++    async fn direct_ws_seek_sends_position_ms_and_waits_for_command_result() {
++        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let addr = listener.local_addr().unwrap().to_string();
++        let server = tokio::spawn(async move {
++            let (sock, _) = listener.accept().await.unwrap();
++            let mut reader = BufReader::new(sock);
++            let mut line = String::new();
++            loop {
++                line.clear();
++                reader.read_line(&mut line).await.unwrap();
++                if line == "\r\n" {
++                    break;
++                }
++            }
++            let mut sock = reader.into_inner();
++            sock.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
++                .await
++                .unwrap();
++            send_server_text(&mut sock, r#"{"type":"playback_state","status":"playing","is_active":true}"#).await;
++
++            let mut hdr = [0u8; 2];
++            sock.read_exact(&mut hdr).await.unwrap();
++            assert_eq!(hdr[0], 0x81);
++            assert_ne!(hdr[1] & 0x80, 0);
++            let len = match hdr[1] & 0x7f {
++                126 => {
++                    let mut ext = [0u8; 2];
++                    sock.read_exact(&mut ext).await.unwrap();
++                    u16::from_be_bytes(ext) as usize
++                }
++                n => n as usize,
++            };
++            let mut mask = [0u8; 4];
++            sock.read_exact(&mut mask).await.unwrap();
++            let mut body = vec![0u8; len];
++            sock.read_exact(&mut body).await.unwrap();
++            for (i, b) in body.iter_mut().enumerate() {
++                *b ^= mask[i % 4];
++            }
++            let received: Value = serde_json::from_slice(&body).unwrap();
++            assert_eq!(received, json!({"type": "command", "command": "seek", "position_ms": 42500}));
++            send_server_text(&mut sock, r#"{"type":"command_result","command":"seek"}"#).await;
++        });
++
++        assert_eq!(command(&addr, &Op::Seek(42_500)).await, Some(()));
++        server.await.unwrap();
++    }
++}
 diff --git a/src/keys.rs b/src/keys.rs
 index c58cd48..69781e5 100644
 --- a/src/keys.rs
 +++ b/src/keys.rs
 @@ -72,6 +72,9 @@ pub const DEFAULT_SOLOIST_DIR: &str = "/data/opt/soloist";
-
+ 
  /// Папка Soloist из настроек плагина.
  pub fn soloist_dir(settings: &Map<String, Value>) -> String {
 +    if crate::setup::android::managed() {
@@ -451,11 +736,11 @@ index c58cd48..69781e5 100644
          .get("soloist_dir")
          .and_then(Value::as_str)
 diff --git a/src/login.rs b/src/login.rs
-index 14f5bfe..7362800 100644
+index 14f5bfe..7330c12 100644
 --- a/src/login.rs
 +++ b/src/login.rs
 @@ -729,6 +729,11 @@ fn key_form(csrf: &str, button: &str) -> String {
-
+ 
  fn soloist_step(o: &mut String, v: &View, csrf: &str) {
      let key_page = format!("<a href=\"{SOLOIST_KEY}\" target=_blank rel=noreferrer>developer.spotify.com/dashboard/soloist</a>");
 +    if setup::android::enabled() && !setup::android::managed() {
@@ -479,7 +764,7 @@ index 14f5bfe..7362800 100644
 @@ -773,6 +781,24 @@ fn soloist_step(o: &mut String, v: &View, csrf: &str) {
      }
  }
-
+ 
 +fn android_step(o: &mut String, v: &View, csrf: &str, key_page: &str) {
 +    failed(o, &v.stage);
 +    if v.soloist {
@@ -520,7 +805,7 @@ index 14f5bfe..7362800 100644
 +    if !setup::android::enabled() { o.push_str("<div class=card><h3>Удалить и сам плагин</h3><p>Сначала удалите Soloist здесь: вместе с плагином он не удаляется. Потом в панели Джарвиса откройте Настройки → Плагины → Spotify и внизу нажмите <kbd>Удалить</kbd>.</p></div>"); }
      o.push_str(&format!("<div class=card><h3>Закрыть плагину доступ к аккаунту</h3><p>Доступ отзывают в самом Spotify: <a href=\"{APPS}\" target=_blank rel=noreferrer>spotify.com/account/apps</a>. Приложение можно удалить в <a href=\"{DASHBOARD}\" target=_blank rel=noreferrer>панели разработчика</a>.</p></div>"));
  }
-
+ 
 @@ -1009,8 +1037,8 @@ impl Login {
              stage: self.setup.stage(),
              step,
@@ -532,7 +817,28 @@ index 14f5bfe..7362800 100644
              expiry: self.setup.expiry(),
          };
          Response { status: 200, body: render(&v), cookie, location: None }
-@@ -1240,7 +1268,7 @@ impl Login {
+@@ -1208,11 +1236,20 @@ impl Login {
+         self.setup.via(proxy);
+     }
+ 
++    /// Пускать ли звук Soloist на Android через сокет плагина.
++    pub fn soloist_duck(&self, on: bool) {
++        self.setup.set_duck(on);
++    }
++
+     /// Окружение запущенного Soloist. `None` — не запущен или прямо сейчас ставится и меняется.
+     pub fn soloist_env(&self, proc: &std::path::Path) -> Option<Vec<u8>> {
+         if self.soloist_changing() {
+             return None;
+         }
++        if setup::android::managed() {
++            let pid = self.setup.android_pid()?;
++            return std::fs::read(proc.join(pid.to_string()).join("environ")).ok();
++        }
+         let pid = std::fs::read_to_string(self.soloist_file("data/soloist.pid")).ok()?;
+         std::fs::read(proc.join(pid.trim()).join("environ")).ok()
+     }
+@@ -1240,7 +1277,7 @@ impl Login {
              Ok(order) => {
                  // Уже стоит — второй раз качать незачем, меняем только ключ.
                  let script = self.soloist_file("start.sh");
@@ -541,8 +847,8 @@ index 14f5bfe..7362800 100644
                      self.setup.change_key(order, script);
                  } else {
                      self.setup.start(order);
-@@ -1253,7 +1281,7 @@ impl Login {
-
+@@ -1253,7 +1290,7 @@ impl Login {
+ 
      /// Кнопка «Обновить Soloist».
      fn update(&self) -> Flash {
 -        if !self.soloist_file("stop.sh").is_file() || !self.soloist_file("version").is_file() {
@@ -550,7 +856,7 @@ index 14f5bfe..7362800 100644
              return Flash::Err("Этот Soloist не умеет обновляться сам: обновите его тем же способом, каким ставили.".into());
          }
          self.setup.update(self.soloist_file(""));
-@@ -1273,7 +1301,7 @@ impl Login {
+@@ -1273,7 +1310,7 @@ impl Login {
              return Flash::Err("Soloist ещё ставится или меняется. Дождитесь конца и попробуйте снова.".into());
          }
          let script = self.soloist_file("uninstall.sh");
@@ -560,64 +866,855 @@ index 14f5bfe..7362800 100644
          }
          let mut flash = Flash::None;
 diff --git a/src/plugin.rs b/src/plugin.rs
-index 522ec19..e2ceee7 100644
+index 522ec19..27e7edb 100644
 --- a/src/plugin.rs
 +++ b/src/plugin.rs
-@@ -166,7 +166,7 @@ impl Ctx {
+@@ -166,7 +166,8 @@ impl Ctx {
          let dir = keys::soloist_dir(settings);
          let (keys, _) = Keys::resolve_full(settings, Path::new(&dir), Path::new(DATA_DIR));
          let soloist = soloist.unwrap_or_else(|| Arc::new(Soloist::new(&dir)));
 -        let duck = !settings.get("pause").and_then(Value::as_bool).unwrap_or(false);
-+        let duck = !setup::android::enabled() && !settings.get("pause").and_then(Value::as_bool).unwrap_or(false);
++        let duck = (!setup::android::enabled() || setup::android::supports_relay())
++            && !settings.get("pause").and_then(Value::as_bool).unwrap_or(false);
          Ctx { keys, soloist, store: Path::new(DATA_DIR).join(keys::TOKEN_FILE), dir: dir.into(), duck }
      }
-
-@@ -1402,7 +1402,7 @@ async fn guide_soloist(state: Arc<Mutex<Shared>>, login: Arc<Login>, root: Strin
+ 
+@@ -493,7 +494,8 @@ impl Shared {
+     /// Команда Soloist в очередь: ответ ядру её не ждёт.
+     fn order(&self, op: Op) {
+         // Запуск идёт через `control.sh`: прямая команда обогнала бы его, и музыка заиграла бы после паузы.
+-        let quick = self.flags.lock().unwrap().launched.is_none_or(|at| at.elapsed() >= LAUNCH_SETTLES);
++        let quick = setup::android::managed()
++            || self.flags.lock().unwrap().launched.is_none_or(|at| at.elapsed() >= LAUNCH_SETTLES);
+         let _ = self.queue.send(Order { soloist: self.ctx.soloist.clone(), op, quick });
+     }
+ 
+@@ -683,6 +685,7 @@ impl Shared {
+             return;
          }
-         // Soloist ещё играет в петлю, а забирать звук оттуда уже некому: музыки не слышно, ждать её конца незачем.
+         let c = &self.ctx;
++        let started = Instant::now();
+         let reach = c.soloist.reach().await;
+         let logged_out = matches!(reach, Reach::LoggedOut);
+         let now = Instant::now();
+@@ -695,6 +698,12 @@ impl Shared {
+             self.mind_silence(sp);
+         }
+         let mut cached = self.cache.seen.lock().unwrap();
++        // Пока шёл опрос, оптимистичная перемотка или событие WS успели записать более свежее состояние.
++        if cached.at.is_some_and(|at| at > started) {
++            drop(cached);
++            self.cache.busy.store(false, Ordering::Release);
++            return;
++        }
+         if seen.sp.is_some() {
+             seen.good = Some(now);
+         } else if let (Some(last), Some(good)) = (cached.sp.clone(), cached.good)
+@@ -1125,9 +1134,31 @@ impl Shared {
+             Req::Next => self.skip(Op::Next).await.map(|()| json!(true)),
+             Req::Prev => self.skip(Op::Prev).await.map(|()| json!(true)),
+             Req::Seek { delta, abs } => {
+-                let pos = self.seen().sp.map_or(0, |s| s.pos_ms);
+-                match music::seek_target(pos, delta, abs) {
+-                    Some(ms) => self.transport(Op::Seek(ms)).await.map(|()| json!(true)),
++                let seen = {
++                    let s = self.seen();
++                    if s.at.is_none() { self.seen_fresh().await } else { s }
++                };
++                if let Some(e) = seen.err {
++                    return Err(e);
++                }
++                let pos_ms = seen.sp.as_ref().map_or(0, |s| s.pos_ms);
++                match music::seek_target(pos_ms, delta, abs) {
++                    Some(ms) => {
++                        {
++                            let mut cached = self.cache.seen.lock().unwrap();
++                            if let Some(sp) = cached.sp.as_mut() {
++                                sp.pos_ms = ms;
++                                let now = Some(Instant::now());
++                                cached.at = now;
++                                cached.good = now;
++                            }
++                        }
++                        if let Some(relay) = &self.relay {
++                            relay.flush();
++                        }
++                        self.order(Op::Seek(ms));
++                        Ok(json!(true))
++                    }
+                     None => Err(UNKNOWN.into()),
+                 }
+             }
+@@ -1378,12 +1409,18 @@ async fn watch_soloist(state: Arc<Mutex<Shared>>, addr: String, core: HostLink,
+ /// Держит Soloist запущенным так, как просят настройки: через VPN, если он включён для Spotify, и со звуком
+ /// через плагин, если музыку просили приглушать. То и другое плеер узнаёт только при запуске, поэтому
+ /// его приходится перезапускать: один раз и когда музыки не слышно. Если ничего не включали, не трогает.
+-async fn guide_soloist(state: Arc<Mutex<Shared>>, login: Arc<Login>, root: String, core: HostLink) {
++async fn guide_soloist(
++    state: Arc<Mutex<Shared>>,
++    login: Arc<Login>,
++    root: String,
++    core: HostLink,
++    initial_sound: Option<Vec<tokio::task::JoinHandle<()>>>,
++) {
+     let file = PathBuf::from(DATA_DIR).join(PROXY_FILE);
+     let proc = PathBuf::from(format!("{root}/proc"));
+     let mut road = net::road();
+     let mut proxy: Option<Proxy> = None;
+-    let mut sound: Option<[tokio::task::JoinHandle<()>; 2]> = None;
++    let mut sound: Option<Vec<tokio::task::JoinHandle<()>>> = initial_sound;
+     let mut tries = 0;
+     loop {
+         let sh = state.lock().unwrap().clone();
+@@ -1400,29 +1437,56 @@ async fn guide_soloist(state: Arc<Mutex<Shared>>, login: Arc<Login>, root: Strin
+             login.soloist_via(vpn.then(|| r.url.clone()));
+             right = !vpn || uses(&r.url);
+         }
+-        // Soloist ещё играет в петлю, а забирать звук оттуда уже некому: музыки не слышно, ждать её конца незачем.
++        // Soloist ещё играет в петлю/сокет, а забирать звук оттуда уже некому: музыки не слышно, ждать её конца незачем.
          let mut unheard = false;
 -        if let Some(env) = &env
-+        if !setup::android::enabled() && let Some(env) = &env
-             && let Some(on) = relay::arrange(&sh.ctx.dir, &root, sh.ctx.duck)
-         {
-             let fits = relay::fits(env, on);
-@@ -1550,6 +1550,7 @@ const PCM_WAIT: Duration = Duration::from_secs(4);
-
+-            && let Some(on) = relay::arrange(&sh.ctx.dir, &root, sh.ctx.duck)
+-        {
+-            let fits = relay::fits(env, on);
+-            unheard = !on && !fits;
+-            right &= fits;
+-        }
+-        match (sound.is_some(), relay_setup(&sh.ctx.dir).is_some()) {
+-            (false, true) => {
+-                sound = start_relay(&sh.ctx.dir, core.clone()).map(|(volume, task)| {
+-                    sh.speaker.shared.store(true, Ordering::Relaxed);
+-                    state.lock().unwrap().relay = Some(volume.clone());
+-                    [task, tokio::spawn(mind_alice(sh.speaker.clone(), sh.level.clone(), volume))]
+-                });
++        if setup::android::managed() {
++            let want_relay = sh.ctx.duck && setup::android::supports_relay();
++            match (sound.is_some(), want_relay) {
++                (false, true) => {
++                    sound = start_android_relay(core.clone()).map(|(volume, task)| {
++                        sh.speaker.shared.store(true, Ordering::Relaxed);
++                        state.lock().unwrap().relay = Some(volume);
++                        vec![task]
++                    });
++                }
++                (true, false) => {
++                    sh.speaker.shared.store(false, Ordering::Relaxed);
++                    state.lock().unwrap().relay = None;
++                    sound.take().into_iter().flatten().for_each(|t| t.abort());
++                    let _ = std::fs::remove_file(setup::android::relay_sock());
++                }
++                _ => {}
+             }
+-            (true, false) => {
+-                sh.speaker.shared.store(false, Ordering::Relaxed);
+-                state.lock().unwrap().relay = None;
+-                sound.take().into_iter().flatten().for_each(|t| t.abort());
++            let relay_ready = sound.is_some() && want_relay;
++            login.soloist_duck(relay_ready);
++            if let Some(env) = &env {
++                let fits = setup::android::fits(env, relay_ready);
++                unheard = !relay_ready && !fits;
++                right &= fits;
++            }
++        } else if !setup::android::enabled() {
++            if let Some(env) = &env
++                && let Some(on) = relay::arrange(&sh.ctx.dir, &root, sh.ctx.duck)
++            {
++                let fits = relay::fits(env, on);
++                unheard = !on && !fits;
++                right &= fits;
++            }
++            match (sound.is_some(), relay_setup(&sh.ctx.dir).is_some()) {
++                (false, true) => {
++                    sound = start_relay(&sh.ctx.dir, core.clone()).map(|(volume, task)| {
++                        sh.speaker.shared.store(true, Ordering::Relaxed);
++                        state.lock().unwrap().relay = Some(volume.clone());
++                        vec![task, tokio::spawn(mind_alice(sh.speaker.clone(), sh.level.clone(), volume))]
++                    });
++                }
++                (true, false) => {
++                    sh.speaker.shared.store(false, Ordering::Relaxed);
++                    state.lock().unwrap().relay = None;
++                    sound.take().into_iter().flatten().for_each(|t| t.abort());
++                }
++                _ => {}
+             }
+-            _ => {}
+         }
+         // Пока Soloist перезапускается, его окружения не видно: это ещё не успех. А пока ядро не сказало, какой
+         // дорогой идти, не перезапускаем: он ушёл бы мимо VPN.
+@@ -1455,8 +1519,29 @@ fn spawn_queue(
+ ) -> tokio::sync::mpsc::UnboundedSender<Order> {
+     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Order>();
+     tokio::spawn(async move {
+-        while let Some(Order { soloist, op, quick }) = rx.recv().await {
++        let mut carry: Option<Order> = None;
++        loop {
++            let mut order = match carry.take() {
++                Some(o) => o,
++                None => match rx.recv().await {
++                    Some(o) => o,
++                    None => break,
++                },
++            };
++            // Склеиваем подряд идущие перемотки: Soloist получает только последнюю позицию.
++            if matches!(order.op, Op::Seek(_)) {
++                while let Ok(next) = rx.try_recv() {
++                    if matches!(next.op, Op::Seek(_)) {
++                        order = next;
++                    } else {
++                        carry = Some(next);
++                        break;
++                    }
++                }
++            }
++            let Order { soloist, op, quick } = order;
+             let pause = matches!(op, Op::Pause);
++            let seek = matches!(op, Op::Seek(_));
+             if quick && op == Op::Resume {
+                 speaker.free().await;
+             }
+@@ -1474,7 +1559,7 @@ fn spawn_queue(
+                 Ok(()) => {}
+                 Err(e) => eprintln!("spotify-плагин: {e}"),
+             }
+-            if rx.is_empty() {
++            if carry.is_none() && rx.is_empty() && !(direct && seek) {
+                 // Свежее состояние после серии команд, мимо `busy`: опрос мог начаться до команды.
+                 let sp = soloist.now().await.filter(|s| !s.status.is_empty());
+                 let mut seen = cache.seen.lock().unwrap();
+@@ -1550,6 +1635,7 @@ const PCM_WAIT: Duration = Duration::from_secs(4);
+ 
  /// Ретранслятор, если он настроен: команды входа и выхода. Тесты подменяют их через окружение.
  fn relay_setup(dir: &Path) -> Option<(Vec<String>, Vec<String>)> {
 +    if setup::android::enabled() { return None; }
      let split = |cmd: String| cmd.split_whitespace().map(String::from).collect::<Vec<_>>();
      let aplay = std::env::var("JARVIS_SPOTIFY_APLAY").map(split).unwrap_or_else(|_| relay::aplay_command());
      match std::env::var("JARVIS_SPOTIFY_CAPTURE") {
-@@ -1611,6 +1612,7 @@ async fn mind_alice(speaker: Arc<Speaker>, level: Arc<tokio::sync::watch::Sender
-
+@@ -1570,6 +1656,26 @@ fn start_relay(dir: &Path, core: HostLink) -> Option<(relay::Volume, tokio::task
+     Some((volume.clone(), relay::spawn(capture, volume, aplay, core)))
+ }
+ 
++/// Звук Soloist на Android через приватный Unix-сокет в ядро и затем в `aaudio-sink`.
++fn start_android_relay(core: HostLink) -> Option<(relay::Volume, tokio::task::JoinHandle<()>)> {
++    let sink = setup::android::aaudio_sink()?;
++    let sock = setup::android::relay_sock();
++    let listener = match relay::bind_android(&sock) {
++        Ok(l) => l,
++        Err(e) => {
++            eprintln!("spotify-плагин: сокет звука Spotify не открылся: {e}");
++            return None;
++        }
++    };
++    eprintln!("spotify-плагин: звук Spotify идёт через ядро");
++    let volume = relay::Volume::default();
++    let core: relay::Core = Arc::new(move |method, params| {
++        let core = core.clone();
++        Box::pin(async move { core.call(method, params, PCM_WAIT).await })
++    });
++    Some((volume.clone(), relay::spawn_android(listener, volume, sink, core)))
++}
++
+ /// Как часто смотреть, не заговорила ли Алиса.
+ const ALICE_EVERY: Duration = Duration::from_millis(100);
+ 
+@@ -1611,6 +1717,7 @@ async fn mind_alice(speaker: Arc<Speaker>, level: Arc<tokio::sync::watch::Sender
+ 
  /// Плагин удаляют, а Soloist остаётся: дальше он играет сам, без петли и прокси, которые держал плагин.
  async fn release_soloist(dir: &std::path::Path, root: &str, login: &Login) {
 +    if setup::android::enabled() { return; }
      let env = login.soloist_env(&PathBuf::from(format!("{root}/proc"))).unwrap_or_default();
      let looped = relay::arrange(dir, root, false) == Some(false) && !relay::fits(&env, false);
      let proxied = crate::proxy::saved(&PathBuf::from(DATA_DIR).join(PROXY_FILE)).is_some_and(|url| relay::has_var(&env, &format!("ALL_PROXY={url}")));
-@@ -1654,6 +1656,7 @@ impl SpotifyPlugin {
+@@ -1636,9 +1743,22 @@ impl SpotifyPlugin {
+         let addr = settings.get("soloist_ws").and_then(Value::as_str).unwrap_or(WS_ADDR).to_string();
+         let root = settings.get("root_dir").and_then(Value::as_str).unwrap_or("");
+         let speaker = Arc::new(Speaker::new(root));
++        let ctx = Ctx::build(settings, None);
++        let initial_duck = ctx.duck;
++        let mut initial_sound: Option<Vec<tokio::task::JoinHandle<()>>> = None;
++        let mut initial_relay: Option<relay::Volume> = None;
++        if let Some(core) = core.clone()
++            && setup::android::supports_relay()
++            && initial_duck
++            && let Some((volume, task)) = start_android_relay(core)
++        {
++            speaker.shared.store(true, Ordering::Relaxed);
++            initial_relay = Some(volume);
++            initial_sound = Some(vec![task]);
++        }
+         let state = Arc::new(Mutex::new(Shared {
+-            ctx: Arc::new(Ctx::build(settings, None)),
+-            relay: None,
++            ctx: Arc::new(ctx),
++            relay: initial_relay.clone(),
+             flags: Arc::new(Mutex::new(Flags::default())),
+             cache: cache.clone(),
+             shelf: Arc::new(Mutex::new(Shelf::default())),
+@@ -1654,12 +1774,14 @@ impl SpotifyPlugin {
          let st = state.clone();
          let on_change: OnChange = Box::new(move |settings| keys_changed(&st, settings));
          let setup = Setup::new(setup::Env { work: format!("{root}/tmp/soloist-setup").into(), ..Default::default() });
++        setup.set_duck(if setup::android::managed() { initial_relay.is_some() } else { initial_duck });
 +        if setup::android::installed() { setup.reroute(&setup::android::home()); }
          let login = Arc::new(Login::new(PathBuf::from(DATA_DIR), settings.clone(), web::Base::default(), on_change).with_setup(setup));
          let watch = core.clone().map(|core| tokio::spawn(watch_soloist(state.clone(), addr, core, login.clone())));
          if let Some(core) = core.clone() {
+             tokio::spawn(net::follow(core.clone()));
+         }
+-        let guide = core.clone().map(|core| tokio::spawn(guide_soloist(state.clone(), login.clone(), root.to_string(), core)));
++        let guide = core.clone().map(|core| tokio::spawn(guide_soloist(state.clone(), login.clone(), root.to_string(), core, initial_sound)));
+         let p = SpotifyPlugin { state, login, server: Mutex::new(None), core, watch, guide, root: root.to_string() };
+         p.apply(settings, true);
+         p
+@@ -1861,6 +1983,9 @@ impl Plugin for SpotifyPlugin {
+         if let Some(h) = &self.watch {
+             h.abort();
+         }
++        if let Some(h) = &self.guide {
++            h.abort();
++        }
+     }
+ }
+ 
+diff --git a/src/relay.rs b/src/relay.rs
+index f712c03..125e858 100644
+--- a/src/relay.rs
++++ b/src/relay.rs
+@@ -12,13 +12,14 @@
+ use base64::{Engine, engine::general_purpose::STANDARD as B64};
+ use jarvis_plugin_sdk::{Value, json};
+ use std::future::Future;
+-use std::path::Path;
++use std::path::{Path, PathBuf};
+ use std::pin::Pin;
+ use std::process::Stdio;
+-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
++use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+ use std::sync::{Arc, Mutex};
+ use std::time::{Duration, Instant};
+ use tokio::io::{AsyncReadExt, AsyncWriteExt};
++use tokio::net::{UnixListener, UnixStream};
+ 
+ /// Вызов метода ядра: `music.pcm`, `music.state`. `Err` — ядро его не умеет или занято.
+ pub type Core = Arc<dyn Fn(&'static str, Value) -> Pin<Box<dyn Future<Output = Result<Value, String>> + Send>> + Send + Sync>;
+@@ -27,6 +28,8 @@ pub type Core = Arc<dyn Fn(&'static str, Value) -> Pin<Box<dyn Future<Output = R
+ pub const NORMAL: f32 = 0.95;
+ /// 40 мс S16_LE 48 кГц стерео.
+ const CHUNK: usize = 7680;
++/// ~21,3 мс S16_LE 48 кГц стерео (2 × 512 фреймов `aaudio-sink`, base64 = 5464 байта <= 30720).
++const ANDROID_CHUNK: usize = 4096;
+ /// Один сэмпл обоих каналов: порции для ядра кратны ему.
+ const FRAME: usize = 4;
+ const WRITE_TIMEOUT: Duration = Duration::from_secs(3);
+@@ -167,10 +170,17 @@ pub fn available(soloist_dir: &Path) -> bool {
+     std::fs::read_to_string(soloist_dir.join(SOLOIST_CONF)).is_ok_and(|c| c.contains("Loopback"))
+ }
+ 
+-/// Громкость, которую задаёт ядро через `volume`, когда последний раз был слышен звук, говорит ли Алиса и подключён
+-/// ли сейчас к общему микшеру наш `aplay`.
++/// Громкость, которую задаёт ядро через `volume`, когда последний раз был слышен звук, говорит ли Алиса,
++/// подключён ли сейчас к общему микшеру наш вывод и счётчик сброса буфера при перемотке.
+ #[derive(Clone)]
+-pub struct Volume(Arc<AtomicU32>, Arc<Mutex<Option<Instant>>>, Arc<AtomicU32>, Arc<AtomicBool>);
++pub struct Volume(
++    Arc<AtomicU32>,
++    Arc<Mutex<Option<Instant>>>,
++    Arc<AtomicU32>,
++    Arc<AtomicBool>,
++    Arc<AtomicU64>,
++    Arc<tokio::sync::Notify>,
++);
+ 
+ /// Как ядро приглушает музыку под голосом (`music_gain` в YaJarvis): доля громкости и потолок.
+ const DUCK_RATIO: f32 = 0.22;
+@@ -178,7 +188,14 @@ const DUCK_MAX: f32 = 0.18;
+ 
+ impl Default for Volume {
+     fn default() -> Self {
+-        Volume(Arc::new(AtomicU32::new(NORMAL.to_bits())), Arc::default(), Arc::new(AtomicU32::new(f32::INFINITY.to_bits())), Arc::default())
++        Volume(
++            Arc::new(AtomicU32::new(NORMAL.to_bits())),
++            Arc::default(),
++            Arc::new(AtomicU32::new(f32::INFINITY.to_bits())),
++            Arc::default(),
++            Arc::default(),
++            Arc::default(),
++        )
+     }
+ }
+ 
+@@ -195,6 +212,14 @@ impl Volume {
+         let cap = full.map_or(f32::INFINITY, |v| (v * DUCK_RATIO).min(DUCK_MAX));
+         self.2.store(cap.to_bits(), Ordering::Relaxed);
+     }
++    /// Немедленно сбросить старый буфер вывода (перемотка).
++    pub fn flush(&self) {
++        self.4.fetch_add(1, Ordering::Release);
++        self.5.notify_waiters();
++    }
++    fn flush_seq(&self) -> u64 {
++        self.4.load(Ordering::Acquire)
++    }
+     /// Soloist сейчас играет через плагин. Одного конфига мало: обновление Soloist переписывает
+     /// `start.sh`, и он снова занимает динамик сам.
+     pub fn live(&self) -> bool {
+@@ -257,14 +282,22 @@ impl Told {
+     }
+ }
+ 
++/// Куда плагин выводит возвращённый ядром PCM.
++#[derive(Clone, Debug)]
++pub enum OutputSink {
++    Alsa(Vec<String>),
++    Android(PathBuf),
++}
++
+ /// Бесконечный цикл: держит `arecord` на loopback, при звуке открывает вывод, после тишины
+ /// отпускает его. Упавший `arecord` перезапускается.
+ pub fn spawn(capture: Vec<String>, volume: Volume, aplay: Vec<String>, core: Core) -> tokio::task::JoinHandle<()> {
++    let sink = OutputSink::Alsa(aplay);
+     tokio::spawn(async move {
+         let mut told = Told::default();
+         loop {
+             let began = Instant::now();
+-            if let Err(e) = run(&capture, &volume, &aplay, &core).await
++            if let Err(e) = run(&capture, &volume, &sink, &core).await
+                 && told.news(&e.to_string(), volume.heard_since(began), Instant::now())
+             {
+                 eprintln!("spotify-плагин: звук Spotify: {e}");
+@@ -274,7 +307,199 @@ pub fn spawn(capture: Vec<String>, volume: Volume, aplay: Vec<String>, core: Cor
+     })
+ }
+ 
+-async fn run(capture: &[String], volume: &Volume, aplay: &[String], core: &Core) -> std::io::Result<()> {
++/// Открывает приватный Unix-сокет, в который `libasound_module_pcm_jarvis.so` шлёт PCM Soloist на Android.
++pub fn bind_android(sock_path: &Path) -> std::io::Result<UnixListener> {
++    if let Some(parent) = sock_path.parent() {
++        std::fs::create_dir_all(parent)?;
++    }
++    match std::fs::remove_file(sock_path) {
++        Ok(()) => {}
++        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
++        Err(e) => return Err(e),
++    }
++    let listener = UnixListener::bind(sock_path)?;
++    use std::os::unix::fs::PermissionsExt;
++    std::fs::set_permissions(sock_path, std::fs::Permissions::from_mode(0o600))?;
++    Ok(listener)
++}
++
++/// Бесконечный цикл приёма PCM от Soloist через Unix-сокет на Android -> `music.pcm` -> `aaudio-sink`.
++pub fn spawn_android(listener: UnixListener, volume: Volume, sink: PathBuf, core: Core) -> tokio::task::JoinHandle<()> {
++    let sink = OutputSink::Android(sink);
++    tokio::spawn(async move {
++        run_android(listener, &volume, &sink, &core).await;
++    })
++}
++
++async fn run_android(listener: UnixListener, volume: &Volume, sink: &OutputSink, core: &Core) {
++    let mut told = Told::default();
++    let mut pending: Option<UnixStream> = None;
++    loop {
++        let stream = match pending.take() {
++            Some(s) => s,
++            None => match listener.accept().await {
++                Ok((s, _)) => s,
++                Err(e) => {
++                    if told.news(&e.to_string(), false, Instant::now()) {
++                        eprintln!("spotify-плагин: звук Spotify: {e}");
++                    }
++                    tokio::time::sleep(Duration::from_millis(200)).await;
++                    continue;
++                }
++            },
++        };
++        pending = session_android(stream, &listener, volume, sink, core, &mut told).await;
++    }
++}
++
++fn drain_nonblocking(stream: &UnixStream, scratch: &mut [u8]) -> bool {
++    loop {
++        match stream.try_read(scratch) {
++            Ok(0) => return false,
++            Ok(_) => continue,
++            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return true,
++            Err(_) => return false,
++        }
++    }
++}
++
++async fn session_android(
++    mut stream: UnixStream,
++    listener: &UnixListener,
++    volume: &Volume,
++    sink: &OutputSink,
++    core: &Core,
++    told: &mut Told,
++) -> Option<UnixStream> {
++    let mut buf = vec![0u8; ANDROID_CHUNK];
++    let mut drain = vec![0u8; 4096];
++    let mut filled = 0usize;
++    loop {
++        // Ожидание первого ненулевого звука; новое соединение сразу вытесняет старое.
++        let mut audible_ready = false;
++        while !audible_ready {
++            tokio::select! {
++                accepted = listener.accept() => {
++                    if let Ok((next, _)) = accepted {
++                        return Some(next);
++                    }
++                }
++                res = stream.read(&mut buf[filled..]) => {
++                    match res {
++                        Ok(0) | Err(_) => return None,
++                        Ok(n) => filled += n,
++                    }
++                }
++            }
++            let whole = filled / FRAME * FRAME;
++            if whole > 0 {
++                if audible(&buf[..whole]) {
++                    audible_ready = true;
++                } else {
++                    buf.copy_within(whole..filled, 0);
++                    filled -= whole;
++                }
++            }
++        }
++
++        let mut out = Output::new(sink, core, volume);
++        let mut gain = volume.get();
++        let mut heard = Instant::now();
++        let mut last_flush = volume.flush_seq();
++        let began = Instant::now();
++        loop {
++            if volume.flush_seq() != last_flush {
++                out.abort_now().await;
++                if !drain_nonblocking(&stream, &mut drain) {
++                    return None;
++                }
++                filled = 0;
++                gain = volume.get();
++                last_flush = volume.flush_seq();
++                break;
++            }
++            let whole = filled / FRAME * FRAME;
++            if whole > 0 {
++                if audible(&buf[..whole]) {
++                    heard = Instant::now();
++                    volume.heard();
++                } else if heard.elapsed() >= IDLE {
++                    out.finish().await;
++                    filled = 0;
++                    break;
++                }
++                let next = next_gain(gain, volume.get());
++                scale(&mut buf[..whole], gain, next);
++                gain = next;
++                if let Err(e) = out.play(&buf[..whole]).await {
++                    if told.news(&e.to_string(), volume.heard_since(began), Instant::now()) {
++                        eprintln!("spotify-плагин: звук Spotify: {e}");
++                    }
++                    out.abort_now().await;
++                    filled = 0;
++                    break;
++                }
++                buf.copy_within(whole..filled, 0);
++                filled -= whole;
++            }
++            let notified = volume.5.notified();
++            tokio::pin!(notified);
++            notified.as_mut().enable();
++            if volume.flush_seq() != last_flush {
++                out.abort_now().await;
++                if !drain_nonblocking(&stream, &mut drain) {
++                    return None;
++                }
++                filled = 0;
++                gain = volume.get();
++                last_flush = volume.flush_seq();
++                break;
++            }
++            tokio::select! {
++                _ = &mut notified => {
++                    out.abort_now().await;
++                    if !drain_nonblocking(&stream, &mut drain) {
++                        return None;
++                    }
++                    filled = 0;
++                    gain = volume.get();
++                    last_flush = volume.flush_seq();
++                    break;
++                }
++                accepted = listener.accept() => {
++                    if let Ok((next, _)) = accepted {
++                        out.abort_now().await;
++                        return Some(next);
++                    }
++                }
++                read = tokio::time::timeout(IDLE, stream.read(&mut buf[filled..])) => {
++                    match read {
++                        Ok(Ok(0)) => {
++                            if volume.flush_seq() != last_flush {
++                                out.abort_now().await;
++                            } else {
++                                out.finish().await;
++                            }
++                            return None;
++                        }
++                        Ok(Ok(n)) => filled += n,
++                        Ok(Err(_)) => {
++                            out.abort_now().await;
++                            return None;
++                        }
++                        Err(_) => {
++                            out.finish().await;
++                            filled = 0;
++                            break;
++                        }
++                    }
++                }
++            }
++        }
++    }
++}
++
++async fn run(capture: &[String], volume: &Volume, sink: &OutputSink, core: &Core) -> std::io::Result<()> {
+     let mut rec = tokio::process::Command::new(&capture[0])
+         .args(&capture[1..])
+         .stdin(Stdio::null())
+@@ -290,7 +515,7 @@ async fn run(capture: &[String], volume: &Volume, aplay: &[String], core: &Core)
+             return Err(std::io::Error::other("arecord завершился"));
+         }
+         // Тишину не играем: вывод без музыки не держим.
+-        if audible(&buf[..n]) && !session(&mut input, &mut buf, n, volume, Output::new(aplay, core, volume)).await? {
++        if audible(&buf[..n]) && !session(&mut input, &mut buf, n, volume, Output::new(sink, core, volume)).await? {
+             return Err(std::io::Error::other("arecord завершился"));
+         }
+     }
+@@ -337,14 +562,16 @@ async fn session(
+     result
+ }
+ 
+-/// Куда уходит звук: ядру, а то, что оно вернуло, — системному `aplay`.
++/// Куда уходит звук: ядру, а то, что оно вернуло, — системному `aplay` или `aaudio-sink`.
+ struct Output<'a> {
+-    aplay: &'a [String],
++    sink: &'a OutputSink,
+     core: &'a Core,
+     volume: &'a Volume,
+     first: bool,
+     /// Ядро ведёт поток. None — играем сами и иногда спрашиваем снова.
+     active: bool,
++    /// Ядро само выводит звук с таймером (Bluetooth-микшер / мультирум): локальный вывод нужно закрыть.
++    paced: bool,
+     ask_at: Option<Instant>,
+     /// Bluetooth-выход, который назвало ядро. None — динамик Станции.
+     device: Option<String>,
+@@ -386,8 +613,8 @@ struct Local {
+ }
+ 
+ impl<'a> Output<'a> {
+-    fn new(aplay: &'a [String], core: &'a Core, volume: &'a Volume) -> Self {
+-        Self { aplay, core, volume, first: true, active: false, ask_at: Some(Instant::now()), device: None, local: None }
++    fn new(sink: &'a OutputSink, core: &'a Core, volume: &'a Volume) -> Self {
++        Self { sink, core, volume, first: true, active: false, paced: false, ask_at: Some(Instant::now()), device: None, local: None }
+     }
+ 
+     /// Спросить ядро, что играть здесь. None — всё, как есть.
+@@ -403,13 +630,15 @@ impl<'a> Output<'a> {
+             Err(e) => {
+                 // Без `music.pcm` в ядре больше не спрашиваем, а сбой бывает и разовым.
+                 self.ask_at = (!e.contains("недоступен")).then(|| Instant::now() + ASK_AGAIN);
+-                (self.active, self.device) = (false, None);
++                (self.active, self.paced, self.device) = (false, false, None);
+                 return None;
+             }
+         };
+         self.device = reply["device"].as_str().filter(|s| !s.is_empty()).map(String::from);
+         self.active = reply["active"].as_bool().unwrap_or(false);
++        self.paced = reply["paced"].as_bool().unwrap_or(false);
+         if !self.active {
++            self.paced = false;
+             self.ask_at = Some(Instant::now() + ASK_AGAIN);
+             return None;
+         }
+@@ -422,30 +651,55 @@ impl<'a> Output<'a> {
+     }
+ 
+     async fn write(&mut self, pcm: &[u8]) -> std::io::Result<()> {
+-        // Ядро играет само: свой вывод освобождаем, иначе он держал бы колонку или динамик.
+-        if pcm.is_empty() || self.local.as_ref().is_some_and(|l| l.device != self.device) {
++        // Ядро играет само (`paced: true`): свой вывод освобождаем, иначе он держал бы колонку или динамик.
++        // При пустом ответе с `paced: false` (пребуфер винила 0,55 с) `aaudio-sink` не закрываем.
++        if (pcm.is_empty() && self.paced) || self.local.as_ref().is_some_and(|l| l.device != self.device) {
+             self.close().await;
+         }
+         if pcm.is_empty() {
+             return Ok(());
+         }
+         if self.local.is_none() {
+-            let mut child = Player::start(
+-                tokio::process::Command::new(&self.aplay[0])
+-                    .args(&self.aplay[1..])
+-                    .args(["-D", self.device.as_deref().unwrap_or("default")])
+-                    .stdin(Stdio::piped())
+-                    .stdout(Stdio::null())
+-                    .stderr(Stdio::null()),
+-            )?;
+-            let input = child.0.stdin.take().ok_or_else(|| std::io::Error::other("нет входа aplay"))?;
++            let mut cmd = match self.sink {
++                OutputSink::Alsa(aplay) => {
++                    let mut c = tokio::process::Command::new(&aplay[0]);
++                    c.args(&aplay[1..]).args(["-D", self.device.as_deref().unwrap_or("default")]);
++                    c
++                }
++                OutputSink::Android(path) => {
++                    let mut c = tokio::process::Command::new(path);
++                    c.args(["--rate", "48000", "--channels", "2", "--chunk", "512", "--buffer-bursts", "2"])
++                        .env("PATH", "/system/bin:/vendor/bin")
++                        .env("ANDROID_ROOT", "/system")
++                        .env("ANDROID_DATA", "/data");
++                    c
++                }
++            };
++            let mut child = Player::start(cmd.stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::null()))?;
++            let input = child.0.stdin.take().ok_or_else(|| std::io::Error::other("нет входа вывода звука"))?;
+             self.local = Some(Local { child, input, device: self.device.clone() });
+             self.volume.3.store(self.device.is_none(), Ordering::Relaxed);
+         }
+         let Some(local) = self.local.as_mut() else { return Ok(()) };
+         tokio::time::timeout(WRITE_TIMEOUT, local.input.write_all(pcm))
+             .await
+-            .map_err(|_| std::io::Error::other("ALSA не принимает звук"))?
++            .map_err(|_| std::io::Error::other("вывод звука не принимает данные"))?
++    }
++
++    /// Немедленно оборвать текущий вывод без доигрывания хвоста (перемотка/сброс).
++    async fn abort_now(&mut self) {
++        self.first = true;
++        self.active = false;
++        self.paced = false;
++        self.ask_at = Some(Instant::now());
++        let Some(Local { mut child, input, .. }) = self.local.take() else { return };
++        // SIGINT до закрытия входа: aaudio-sink ставит g_stop=1 и пропускает ожидание requestStop.
++        child.interrupt();
++        drop(input);
++        if tokio::time::timeout(Duration::from_millis(300), child.0.wait()).await.is_err() {
++            let _ = child.0.kill().await;
++        }
++        self.volume.3.store(false, Ordering::Relaxed);
+     }
+ 
+     /// Конец звука: ядро и `aplay` доигрывают принятое.
+@@ -533,4 +787,87 @@ mod tests {
+         v.heard();
+         assert!(v.live());
+     }
++
++    #[tokio::test]
++    async fn android_relay_routes_music_pcm_keeps_sink_during_vinyl_prebuffer_and_flushes_on_seek() {
++        use std::os::unix::fs::PermissionsExt;
++        let dir = std::env::temp_dir().join(format!("spotify-android-relay-{}", std::process::id()));
++        let _ = std::fs::remove_dir_all(&dir);
++        std::fs::create_dir_all(&dir).unwrap();
++        let sock = dir.join("pcm.sock");
++        let log = dir.join("spawns.log");
++        let out_file = dir.join("out.pcm");
++        let fake_sink = dir.join("fake-sink");
++        std::fs::write(
++            &fake_sink,
++            format!("#!/bin/sh\nexport PATH=/usr/bin:/bin\necho start >> {}\nexec cat >> {}\n", log.display(), out_file.display()),
++        )
++        .unwrap();
++        std::fs::set_permissions(&fake_sink, std::fs::Permissions::from_mode(0o700)).unwrap();
++
++        let calls = Arc::new(Mutex::new(Vec::<(bool, usize)>::new()));
++        let calls_ref = calls.clone();
++        let core: Core = Arc::new(move |method, params| {
++            let calls_ref = calls_ref.clone();
++            Box::pin(async move {
++                assert_eq!(method, "music.pcm");
++                let first = params["first"].as_bool().unwrap_or(false);
++                let raw = params["pcm"].as_str().unwrap_or("").to_string();
++                let n = {
++                    let mut g = calls_ref.lock().unwrap();
++                    g.push((first, raw.len()));
++                    g.len()
++                };
++                if n == 2 {
++                    // Эмуляция пребуфера винила: active=true, paced=false, пустой pcm.
++                    return Ok(json!({"active": true, "paced": false, "pcm": ""}));
++                }
++                Ok(json!({"active": true, "paced": false, "pcm": raw}))
++            })
++        });
++
++        let listener = bind_android(&sock).unwrap();
++        let volume = Volume::default();
++        volume.set(0.5);
++        let task = spawn_android(listener, volume.clone(), fake_sink, core);
++
++        let mut client = UnixStream::connect(&sock).await.unwrap();
++        let sample = pcm(&[1000, -1000]).repeat(64); // 256 байт
++        client.write_all(&sample).await.unwrap();
++        tokio::time::sleep(Duration::from_millis(80)).await;
++        assert!(volume.live());
++
++        // Второй чанк получит пустой пребуфер винила, третий — обычный PCM.
++        client.write_all(&sample).await.unwrap();
++        tokio::time::sleep(Duration::from_millis(60)).await;
++        client.write_all(&sample).await.unwrap();
++        tokio::time::sleep(Duration::from_millis(80)).await;
++
++        let spawns_before = std::fs::read_to_string(&log).unwrap_or_default().lines().count();
++        assert_eq!(spawns_before, 1, "пребуфер винила не должен перезапускать sink");
++
++        // Сброс при перемотке обрывает текущий sink и на следующем звуке снова шлёт first=true.
++        volume.flush();
++        tokio::time::sleep(Duration::from_millis(80)).await;
++        client.write_all(&sample).await.unwrap();
++        tokio::time::sleep(Duration::from_millis(120)).await;
++
++        // Новое соединение (как из sink.c::stop_stream) также вытесняет старое и шлёт first=true.
++        let mut client2 = UnixStream::connect(&sock).await.unwrap();
++        tokio::time::sleep(Duration::from_millis(80)).await;
++        client2.write_all(&sample).await.unwrap();
++        tokio::time::sleep(Duration::from_millis(120)).await;
++        drop(client);
++        drop(client2);
++
++        let recorded = calls.lock().unwrap().clone();
++        assert!(recorded.len() >= 5, "recorded={recorded:?}");
++        assert!(recorded[0].0, "первый вызов должен иметь first=true");
++        assert!(!recorded[1].0 && !recorded[2].0, "recorded={recorded:?}");
++        assert_eq!(recorded.iter().filter(|(first, _)| *first).count(), 3, "после flush и reconnect должен быть first=true: {recorded:?}");
++        assert!(std::fs::read(&out_file).unwrap_or_default().len() > 0);
++
++        task.abort();
++        let _ = std::fs::remove_dir_all(&dir);
++    }
+ }
 diff --git a/src/setup.rs b/src/setup.rs
-index ffd1afb..070d0b1 100644
+index ffd1afb..31dd7e8 100644
 --- a/src/setup.rs
 +++ b/src/setup.rs
-@@ -1,6 +1,8 @@
+@@ -1,11 +1,13 @@
  //! Установка Soloist из мастера: скачать пакет, сверить контрольную сумму, запустить его установщик.
  //! Пакет сторонний (github.com/Horohi/soloist-station-lite), ставится только по кнопке человека.
-
+ 
 +pub(crate) mod android;
 +
  use sha2::{Digest, Sha256};
  use std::io::{Read, Write};
  use std::path::{Path, PathBuf};
+ use std::process::Stdio;
+-use std::sync::{Arc, Mutex, atomic::{AtomicU64, Ordering}};
++use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering}};
+ use std::time::Duration;
+ 
+ const RELEASE: &str = "https://github.com/Horohi/soloist-station-lite/releases/latest/download";
 @@ -41,7 +43,7 @@ sync
  : > "$player" || bad
  gunzip -c "$2" | tar -xOf - ./bin/soloist | while :; do
@@ -627,7 +1724,7 @@ index ffd1afb..070d0b1 100644
    sync
    [ "$(wc -c < "$player")" != "$was" ] || break
  done || bad
-@@ -143,6 +145,7 @@ enum Job {
+@@ -143,16 +145,38 @@ enum Job {
  #[derive(Clone)]
  pub struct Setup {
      env: Env,
@@ -635,16 +1732,39 @@ index ffd1afb..070d0b1 100644
      stage: Arc<Mutex<Stage>>,
      /// Прокси для Soloist, когда он ходит через VPN.
      via: Arc<Mutex<Option<String>>>,
-@@ -152,7 +155,7 @@ pub struct Setup {
-
++    /// Передавать ли звук Soloist на Android через сокет плагина.
++    duck: Arc<AtomicBool>,
++    /// PID процесса Soloist, запущенного плагином на Android.
++    android_pid: Arc<AtomicU32>,
+     /// Номер последней работы: результат новой не должен стереть таймер прежней.
+     turn: Arc<AtomicU64>,
+ }
+ 
  impl Setup {
      pub fn new(env: Env) -> Setup {
 -        Setup { env, stage: Arc::new(Mutex::new(Stage::Idle)), via: Arc::default(), turn: Arc::default() }
-+        Setup { env, child: Default::default(), stage: Arc::new(Mutex::new(Stage::Idle)), via: Arc::default(), turn: Arc::default() }
++        Setup {
++            env,
++            child: Default::default(),
++            stage: Arc::new(Mutex::new(Stage::Idle)),
++            via: Arc::default(),
++            duck: Arc::new(AtomicBool::new(true)),
++            android_pid: Arc::new(AtomicU32::new(0)),
++            turn: Arc::default(),
++        }
++    }
++
++    pub fn set_duck(&self, on: bool) {
++        self.duck.store(on, Ordering::Relaxed);
++    }
++
++    pub fn android_pid(&self) -> Option<u32> {
++        let pid = self.android_pid.load(Ordering::Relaxed);
++        (pid != 0).then_some(pid)
      }
-
+ 
      pub fn stage(&self) -> Stage {
-@@ -186,6 +189,7 @@ impl Setup {
+@@ -186,6 +210,7 @@ impl Setup {
      /// Soloist не запустился, потому что `nohup` получил его библиотеки: чинит `start.sh` и запускает.
      /// Так бывает на Станции Миди с GLIBC 2.30. Другие причины не трогает.
      pub fn mend(&self, dir: &Path) {
@@ -652,8 +1772,8 @@ index ffd1afb..070d0b1 100644
          let log = std::fs::read_to_string(&self.env.log).unwrap_or_default();
          let broken = log.lines().any(|l| l.starts_with("nohup:") && l.contains("GLIBC_") && l.contains("not found"));
          if broken && std::fs::read_to_string(dir.join("start.sh")).is_ok_and(|s| mended(&s).is_some()) {
-@@ -199,15 +203,16 @@ impl Setup {
-
+@@ -199,15 +224,16 @@ impl Setup {
+ 
      /// Перезапускает Soloist его же `start.sh`, теперь с прокси.
      pub fn reroute(&self, dir: &Path) {
 -        if dir.join("start.sh").is_file() {
@@ -661,7 +1781,7 @@ index ffd1afb..070d0b1 100644
              self.spawn(Job::Reroute(dir.to_path_buf()));
          }
      }
-
+ 
      pub fn expiry(&self) -> Expiry {
 +        let path = if android::enabled() { android::log() } else { self.env.log.clone() };
          let mut head = Vec::new();
@@ -671,7 +1791,7 @@ index ffd1afb..070d0b1 100644
          let head = String::from_utf8_lossy(&head);
          if head.contains("client expired") {
              Expiry::Over
-@@ -229,15 +234,20 @@ impl Setup {
+@@ -229,15 +255,20 @@ impl Setup {
          let turn = self.turn.fetch_add(1, Ordering::Relaxed) + 1;
          let me = self.clone();
          tokio::spawn(async move {
@@ -696,10 +1816,10 @@ index ffd1afb..070d0b1 100644
                      if done == Stage::Newest {
 diff --git a/src/setup/android.rs b/src/setup/android.rs
 new file mode 100644
-index 0000000..d55ff0d
+index 0000000..2ddf394
 --- /dev/null
 +++ b/src/setup/android.rs
-@@ -0,0 +1,726 @@
+@@ -0,0 +1,773 @@
 +//! Private Android player. No station-wide installer, boot scripts or changes to Alice.
 +//! Soloist stays in the plugin process group. Only the handle we own can stop it.
 +use super::{Job, Order, Setup, Stage, free_kb};
@@ -710,6 +1830,7 @@ index 0000000..d55ff0d
 +use std::path::{Path, PathBuf};
 +use std::process::Stdio;
 +use std::sync::OnceLock;
++use std::sync::atomic::Ordering;
 +use std::time::Duration;
 +use std::{env, fs};
 +use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
@@ -722,6 +1843,7 @@ index 0000000..d55ff0d
 +const MODULE: &str = "libasound_module_pcm_jarvis.so";
 +const CA_FILE: &str = "ca-certificates.crt";
 +const LOG_FILE: &str = "soloist.log";
++const RELAY_SOCK: &str = "pcm.sock";
 +const CA_DIRS: &[&str] = &[
 +    "/apex/com.android.conscrypt/cacerts",
 +    "/system/etc/security/cacerts",
@@ -766,6 +1888,26 @@ index 0000000..d55ff0d
 +
 +pub(crate) fn log() -> PathBuf {
 +    home().join(LOG_FILE)
++}
++
++pub(crate) fn relay_sock() -> PathBuf {
++    home().join(RELAY_SOCK)
++}
++
++pub(crate) fn aaudio_sink() -> Option<PathBuf> {
++    let cwd = env::current_dir().ok()?;
++    sink_for(&cwd)
++        .ok()
++        .filter(|p| p.file_name().and_then(|n| n.to_str()) == Some("aaudio-sink"))
++}
++
++pub(crate) fn supports_relay() -> bool {
++    managed() && aaudio_sink().is_some()
++}
++
++pub(crate) fn fits(env: &[u8], duck: bool) -> bool {
++    let var = format!("JARVIS_ANDROID_RELAY_SOCK={}", relay_sock().display());
++    crate::relay::has_var(env, &var) == duck
 +}
 +
 +pub(crate) fn managed() -> bool {
@@ -1108,6 +2250,7 @@ index 0000000..d55ff0d
 +    name: &str,
 +    via: Option<&str>,
 +    sink: &Path,
++    relay_sock: Option<&Path>,
 +) -> Result<Child> {
 +    let plugins = base.parent().and_then(Path::parent).ok_or(SINK)?;
 +    if !plugins
@@ -1145,11 +2288,14 @@ index 0000000..d55ff0d
 +        .env("APULSE_PLAYBACK_DEVICE", "default")
 +        .env("APULSE_EXTERNAL_VOLUME", "0")
 +        // Bound decoded audio queued before uncork and after seeks.
-+        .env("APULSE_MAX_TLENGTH_MS", "300")
++        .env("APULSE_MAX_TLENGTH_MS", "120")
 +        .env("APULSE_YIELD_PATH", base.join("unused-yield"))
 +        .env("JARVIS_ANDROID_SINK", sink)
 +        .stdout(Stdio::piped())
 +        .stderr(Stdio::piped());
++    if let Some(sock) = relay_sock {
++        cmd.env("JARVIS_ANDROID_RELAY_SOCK", sock);
++    }
 +    if let Some(dir) = ca_dir {
 +        cmd.env("SPOTIFY_SSL_CERT_DIR", &dir)
 +            .env("SSL_CERT_DIR", dir);
@@ -1230,10 +2376,14 @@ index 0000000..d55ff0d
 +    private_dir(&base)?;
 +    if matches!(job, Job::Remove(_)) {
 +        stop(&mut child).await?;
++        setup.android_pid.store(0, Ordering::Relaxed);
 +        fs::remove_dir_all(&base).map_err(|_| DISK)?;
 +        return Ok(Stage::Removed);
 +    }
 +    let sink = sink_for(&cwd)?;
++    let use_relay = setup.duck.load(Ordering::Relaxed)
++        && sink.file_name().and_then(|n| n.to_str()) == Some("aaudio-sink");
++    let sock = use_relay.then(|| base.join(RELAY_SOCK));
 +    private_dir(&base.join("data"))?;
 +    private_dir(&base.join("cache"))?;
 +    let old = active(&base);
@@ -1266,24 +2416,28 @@ index 0000000..d55ff0d
 +    }
 +    setup.say("Запускаю Soloist на Android");
 +    stop(&mut child).await?;
++    setup.android_pid.store(0, Ordering::Relaxed);
 +    let result = async {
 +        if let Some(Order { key, .. }) = order {
 +            set_key(&base.join(target), &base.join("data"), key).await?;
 +        }
-+        let started = start(&base, &base.join(target), new_name, via.as_deref(), &sink).await?;
++        let started = start(&base, &base.join(target), new_name, via.as_deref(), &sink, sock.as_deref()).await?;
 +        if to.is_some() {
 +            atomic(&base.join("device-name"), new_name)?;
 +            atomic(&base.join("active"), target)?;
 +        }
++        setup.android_pid.store(started.id().unwrap_or(0), Ordering::Relaxed);
 +        *child = Some(started);
 +        Ok::<(), &'static str>(())
 +    }
 +    .await;
 +    if let Err(e) = result {
 +        if running && let Some(prev) = old {
-+            *child = start(&base, &base.join(prev), &old_name, via.as_deref(), &sink)
++            *child = start(&base, &base.join(prev), &old_name, via.as_deref(), &sink, sock.as_deref())
 +                .await
 +                .ok();
++            let pid = child.as_ref().and_then(Child::id).unwrap_or(0);
++            setup.android_pid.store(pid, Ordering::Relaxed);
 +        }
 +        return Err(e);
 +    }
@@ -1317,6 +2471,19 @@ index 0000000..d55ff0d
 +        fs::set_permissions(&mini, fs::Permissions::from_mode(0o700)).unwrap();
 +        assert_eq!(sink_for(&data).unwrap(), mini);
 +        fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn fits_checks_android_relay_socket_env() {
++        let sock = relay_sock();
++        assert_eq!(sock, home().join("pcm.sock"));
++        let var = format!("JARVIS_ANDROID_RELAY_SOCK={}\0", sock.display());
++        let with = format!("PATH=/system/bin\0{var}JARVIS_ANDROID_SINK=/data/aaudio-sink\0");
++        let without = "PATH=/system/bin\0JARVIS_ANDROID_SINK=/data/aaudio-sink\0";
++        assert!(fits(with.as_bytes(), true));
++        assert!(!fits(with.as_bytes(), false));
++        assert!(!fits(without.as_bytes(), true));
++        assert!(fits(without.as_bytes(), false));
 +    }
 +
 +    fn package(body: &[u8]) -> Vec<u8> {
@@ -1432,7 +2599,7 @@ index 9d2dcd1..12bfe7b 100644
 +++ b/src/soloist.rs
 @@ -273,6 +273,11 @@ impl Soloist {
      }
-
+ 
      fn ctl_cmd(&self, args: &[&str]) -> tokio::process::Command {
 +        if crate::setup::android::managed() {
 +            let mut cmd = crate::setup::android::control();
@@ -1442,8 +2609,8 @@ index 9d2dcd1..12bfe7b 100644
          let mut cmd = tokio::process::Command::new(self.dir.join("bin/soloist"));
          cmd.args(["ctl", "-w", WS_ADDR]).args(args).env("LD_LIBRARY_PATH", self.dir.join("lib64"));
          without_rseq(&mut cmd);
-@@ -309,5 +314,8 @@ impl Soloist {
-
+@@ -309,6 +314,9 @@ impl Soloist {
+ 
      /// Имя этой колонки как устройства Spotify, если его удалось найти в настройках Soloist.
      pub fn device_name(&self) -> Option<String> {
 +        if crate::setup::android::installed() {
@@ -1451,3 +2618,87 @@ index 9d2dcd1..12bfe7b 100644
 +        }
          device_name_from(&std::fs::read_to_string(self.dir.join("data/settings")).ok()?)
      }
+ 
+diff --git a/tests/protocol.rs b/tests/protocol.rs
+index ac67a49..67e8fe2 100644
+--- a/tests/protocol.rs
++++ b/tests/protocol.rs
+@@ -108,7 +108,7 @@ mod harness {
+         w.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n").await.unwrap();
+         w.write_all(&message(&json!({"type": "auth_state", "logged_in": true}).to_string())).await.unwrap();
+         w.write_all(&message(&state(&solo))).await.unwrap();
+-        let (tx, mut commands) = tokio::sync::mpsc::unbounded_channel::<String>();
++        let (tx, mut commands) = tokio::sync::mpsc::unbounded_channel::<Value>();
+         let reader = tokio::spawn(async move {
+             while let Ok(first) = r.read_u8().await {
+                 let Ok(second) = r.read_u8().await else { return };
+@@ -120,7 +120,7 @@ mod harness {
+                 assert_eq!(data[..4], [0; 4]);
+                 match first {
+                     0x8a => assert_eq!(&data[4..], b"hi"),
+-                    _ => tx.send(serde_json::from_slice::<Value>(&data[4..]).unwrap()["command"].as_str().unwrap().into()).unwrap(),
++                    _ => tx.send(serde_json::from_slice::<Value>(&data[4..]).unwrap()).unwrap(),
+                 }
+             }
+         });
+@@ -139,14 +139,16 @@ mod harness {
+                 },
+                 c = commands.recv() => {
+                     let Some(c) = c else { break };
+-                    if c == "get_state" {
++                    let name = c["command"].as_str().unwrap().to_string();
++                    if name == "get_state" {
+                         w.write_all(&message(&state(&solo))).await.unwrap();
+                         continue;
+                     }
+-                    let (verb, becomes) = match c.as_str() {
+-                        "pause" => ("pause", "paused"),
+-                        "play" => ("play", "playing"),
+-                        "skip_next" => ("next", ""),
++                    let (verb, becomes) = match name.as_str() {
++                        "pause" => ("pause".to_string(), "paused"),
++                        "play" => ("play".to_string(), "playing"),
++                        "skip_next" => ("next".to_string(), ""),
++                        "seek" => (format!("seek {}", c["position_ms"].as_u64().unwrap()), ""),
+                         other => panic!("{other}"),
+                     };
+                     for file in ["log", "direct"] {
+@@ -160,7 +162,7 @@ mod harness {
+                     if std::fs::copy(solo.join(format!("{becomes}.json")), solo.join("now.json")).is_ok() {
+                         let _ = w.write_all(&message(&state(&solo))).await;
+                     }
+-                    let _ = w.write_all(&message(&json!({"type": "command_result", "command": c}).to_string())).await;
++                    let _ = w.write_all(&message(&json!({"type": "command_result", "command": name}).to_string())).await;
+                 }
+             }
+         }
+@@ -554,7 +556,7 @@ async fn repeat_stuck_at_the_end_starts_again() {
+         assert_eq!(p.music("state", json!(null)).await["state"]["active"], true);
+         ms(500).await;
+     }
+-    assert_eq!(p.log(), ["ctl seek 0"], "перемотка одна, пока Soloist её выполняет");
++    assert_eq!(p.log(), ["seek 0"], "перемотка одна, пока Soloist её выполняет");
+     p.finish().await;
+ }
+ 
+@@ -566,7 +568,7 @@ async fn repeat_waiting_on_the_last_seconds_starts_again() {
+         p.music("state", json!(null)).await;
+         ms(500).await;
+     }
+-    assert_eq!(p.log(), ["ctl seek 0"]);
++    assert_eq!(p.log(), ["seek 0"]);
+     p.finish().await;
+ }
+ 
+@@ -880,9 +882,10 @@ async fn transport_ops_reach_soloist() {
+     p.music("repeat", json!({"on": false})).await;
+     // Фикстура стоит на 62.762 с.
+     p.music("seek", json!({"delta": 10})).await;
++    p.wait_log(7).await;
+     // Так шлёт ядро: `abs` — признак, сама позиция в `delta`.
+     p.music("seek", json!({"delta": 5.0, "abs": true})).await;
+-    assert_eq!(p.wait_log(8).await, ["prev", "next", "pause", "play", "repeat track", "repeat off", "ctl seek 72762", "ctl seek 5000"]);
++    assert_eq!(p.wait_log(8).await, ["prev", "next", "pause", "play", "repeat track", "repeat off", "seek 72762", "seek 5000"]);
+     p.finish().await;
+ }
+ 

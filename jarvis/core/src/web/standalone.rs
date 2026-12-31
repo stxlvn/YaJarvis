@@ -1035,8 +1035,8 @@ pub async fn wifi_setup_get(State(app): State<App>) -> Json<Value> {
 }
 
 pub async fn wifi_setup_start(State(app): State<App>) -> Response {
-    if crate::hardware::is_android() {
-        return bad("На Станции Макс (Android) смена Wi-Fi выполняется через системные настройки колонки или приложение «Дом с Алисой»");
+    if crate::hardware::is_android() && crate::hardware::station_model().id != "max" {
+        return bad("На этой модели нет автономной настройки Wi-Fi");
     }
     if !cfg!(target_os = "linux") {
         return bad("Точка доступа Wi-Fi доступна только на колонке");

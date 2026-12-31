@@ -352,6 +352,116 @@ pub fn compose_wifi_connected_ip(
     Ok(DecodedSound { pcm, rate, native: true })
 }
 
+/// Собирает единый PCM-буфер для точки доступа Макса: готово + PIN (3-3-4) с повтором + IP (и порт, если не 80) с повтором.
+pub fn compose_max_wifi_ready(
+    pin: &str,
+    ip: std::net::Ipv4Addr,
+    port: u16,
+    target_rate: usize,
+) -> Result<DecodedSound, String> {
+    if pin.len() != 10 || !pin.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("некорректный PIN точки доступа".into());
+    }
+    let rate = normalize_opus_rate(target_rate);
+    let ready = load_wifi_prompt(WifiPrompt::ApReady, rate)?;
+    let intro = load_ip_prompt(IpPrompt::Intro, rate)?;
+    let repeat = load_ip_prompt(IpPrompt::Repeat, rate)?;
+    let dot = load_ip_prompt(IpPrompt::Dot, rate)?;
+    let speak_port = port > 0 && port != 80;
+    let port_clip = speak_port
+        .then(|| load_ip_prompt(IpPrompt::Port, rate))
+        .transpose()?;
+
+    let ip_str = ip.to_string();
+    let port_str = if speak_port { port.to_string() } else { String::new() };
+    let mut digits: [Option<Vec<i16>>; 10] = std::array::from_fn(|_| None);
+    for b in pin.bytes().chain(ip_str.bytes()).chain(port_str.bytes()) {
+        if let Some(d) = IpPrompt::from_digit(b) {
+            let idx = (b - b'0') as usize;
+            if digits[idx].is_none() {
+                digits[idx] = Some(load_ip_prompt(d, rate)?.pcm);
+            }
+        }
+    }
+
+    let push_silence = |pcm: &mut Vec<i16>, ms: usize| {
+        let count = (rate * ms) / 1000;
+        if count > 0 {
+            pcm.resize(pcm.len() + count, 0);
+        }
+    };
+    let push_pin = |pcm: &mut Vec<i16>| {
+        for (i, b) in pin.bytes().enumerate() {
+            if i == 3 || i == 6 {
+                push_silence(pcm, 320);
+            } else if i > 0 {
+                push_silence(pcm, 80);
+            }
+            if let Some(ref clip) = digits[(b - b'0') as usize] {
+                pcm.extend_from_slice(clip);
+            }
+        }
+    };
+    let push_ip_and_port = |pcm: &mut Vec<i16>| {
+        let mut prev_digit = false;
+        for b in ip_str.bytes() {
+            if b == b'.' {
+                if prev_digit {
+                    push_silence(pcm, 110);
+                }
+                pcm.extend_from_slice(&dot.pcm);
+                push_silence(pcm, 150);
+                prev_digit = false;
+            } else if b.is_ascii_digit() {
+                if prev_digit {
+                    push_silence(pcm, 65);
+                }
+                if let Some(ref clip) = digits[(b - b'0') as usize] {
+                    pcm.extend_from_slice(clip);
+                }
+                prev_digit = true;
+            }
+        }
+        if let Some(ref pclip) = port_clip {
+            push_silence(pcm, 240);
+            pcm.extend_from_slice(&pclip.pcm);
+            push_silence(pcm, 160);
+            let mut prev = false;
+            for b in port_str.bytes() {
+                if b.is_ascii_digit() {
+                    if prev {
+                        push_silence(pcm, 65);
+                    }
+                    if let Some(ref clip) = digits[(b - b'0') as usize] {
+                        pcm.extend_from_slice(clip);
+                    }
+                    prev = true;
+                }
+            }
+        }
+    };
+
+    let mut pcm = Vec::with_capacity(rate * 32);
+    pcm.extend_from_slice(&ready.pcm);
+    push_silence(&mut pcm, 400);
+    push_pin(&mut pcm);
+    push_silence(&mut pcm, 450);
+    pcm.extend_from_slice(&repeat.pcm);
+    push_silence(&mut pcm, 220);
+    push_pin(&mut pcm);
+    push_silence(&mut pcm, 500);
+    pcm.extend_from_slice(&intro.pcm);
+    push_silence(&mut pcm, 220);
+    push_ip_and_port(&mut pcm);
+    push_silence(&mut pcm, 450);
+    pcm.extend_from_slice(&repeat.pcm);
+    push_silence(&mut pcm, 220);
+    push_ip_and_port(&mut pcm);
+    push_silence(&mut pcm, 100);
+
+    Ok(DecodedSound { pcm, rate, native: true })
+}
+
 #[derive(Clone, Debug)]
 pub struct DecodedSound {
     pub pcm: Vec<i16>,
@@ -1894,5 +2004,22 @@ mod tests {
         assert_eq!(decoded.rate, NATIVE_RATE);
         assert!(decoded.pcm.len() >= 470 && decoded.pcm.len() <= 490);
         assert!(decoded.pcm.iter().any(|s| s.unsigned_abs() > 1000));
+    }
+
+    #[test]
+    fn compose_max_wifi_ready_renders_pin_and_ip_with_optional_port() {
+        let ip = std::net::Ipv4Addr::new(192, 168, 43, 1);
+        let s80 = compose_max_wifi_ready("1234567890", ip, 80, NATIVE_RATE).unwrap();
+        assert!(s80.native);
+        assert_eq!(s80.rate, NATIVE_RATE);
+        assert!(s80.pcm.len() > NATIVE_RATE * 5);
+
+        let s8081 = compose_max_wifi_ready("1234567890", ip, 8081, NATIVE_RATE).unwrap();
+        assert!(s8081.native);
+        assert_eq!(s8081.rate, NATIVE_RATE);
+        assert!(s8081.pcm.len() > s80.pcm.len());
+
+        assert!(compose_max_wifi_ready("123", ip, 80, NATIVE_RATE).is_err());
+        assert!(compose_max_wifi_ready("12345abcde", ip, 80, NATIVE_RATE).is_err());
     }
 }

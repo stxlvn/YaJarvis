@@ -58,7 +58,14 @@ impl TlsState {
         let key_path = data_dir.join(KEY_FILE);
         let loaded = load_bundle(&cert_path, &key_path, domain);
         let bundle = match loaded {
-            Ok(b) => b,
+            Ok(b) if sans_cover(&b.sans, &cert_sans(domain)) => b,
+            Ok(b) => {
+                log::info!("https: обновляю сертификат панели для домена {domain} (изменился домен или IP)");
+                create_and_save(data_dir, domain).unwrap_or_else(|e| {
+                    log::warn!("https: не удалось сохранить обновлённый сертификат ({e}), оставляю прежний");
+                    b
+                })
+            }
             Err(err) => {
                 if cert_path.exists() || key_path.exists() {
                     log::warn!("https: не удалось загрузить сертификат ({err}), создаю новый");
@@ -73,6 +80,17 @@ impl TlsState {
             data_dir: data_dir.to_path_buf(),
             bundle: RwLock::new(bundle),
         }
+    }
+
+    /// Перевыпускает сертификат, если в его SAN не хватает текущего домена или LAN IP.
+    pub fn ensure_domain(&self, domain: &str) -> Result<bool, String> {
+        let want = cert_sans(domain);
+        if sans_cover(&self.bundle.read().unwrap().sans, &want) {
+            return Ok(false);
+        }
+        let next = create_and_save(&self.data_dir, domain)?;
+        *self.bundle.write().unwrap() = next;
+        Ok(true)
     }
 
     pub fn acceptor(&self) -> TlsAcceptor {
@@ -113,6 +131,10 @@ fn sha256_colon(der: &[u8]) -> String {
         .map(|b| format!("{b:02X}"))
         .collect::<Vec<_>>()
         .join(":")
+}
+
+fn sans_cover(have: &[String], want: &[String]) -> bool {
+    want.iter().all(|w| have.iter().any(|h| h.eq_ignore_ascii_case(w)))
 }
 
 fn cert_sans(domain: &str) -> Vec<String> {
@@ -228,7 +250,7 @@ fn create_and_save(data_dir: &Path, domain: &str) -> Result<CertBundle, String> 
     Ok(bundle)
 }
 
-fn load_bundle(cert_path: &Path, key_path: &Path, domain: &str) -> Result<CertBundle, String> {
+fn load_bundle(cert_path: &Path, key_path: &Path, _domain: &str) -> Result<CertBundle, String> {
     let cert_pem = std::fs::read_to_string(cert_path).map_err(|e| e.to_string())?;
     let key_pem = std::fs::read_to_string(key_path).map_err(|e| e.to_string())?;
     let cert_bytes = decode_pem_block(&cert_pem, "CERTIFICATE")?;
@@ -241,12 +263,15 @@ fn load_bundle(cert_path: &Path, key_path: &Path, domain: &str) -> Result<CertBu
         .with_file_name("panel-tls.json")
         .pipe_read()
         .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or(Value::Null);
+        .ok_or_else(|| "нет метаданных SAN".to_string())?;
     let valid_until = meta["valid_until"].as_str().unwrap_or("").to_string();
     let sans = meta["sans"]
         .as_array()
-        .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect())
-        .unwrap_or_else(|| cert_sans(domain));
+        .ok_or_else(|| "нет метаданных SAN".to_string())?
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
     Ok(CertBundle {
         acceptor,
         cert_pem,
@@ -469,6 +494,25 @@ mod tests {
         assert_ne!(fp2, fp1, "после перевыпуска отпечаток должен измениться");
         let reloaded2 = TlsState::load_or_create(&dir, "yajarvis.local");
         assert_eq!(reloaded2.fingerprint(), fp2);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn cert_regenerates_when_domain_changes() {
+        let dir = std::env::temp_dir().join(format!("jarvis-tls-dom-{}", rand_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let state = TlsState::load_or_create(&dir, "yajarvis.local");
+        let fp1 = state.fingerprint();
+        let same = TlsState::load_or_create(&dir, "yajarvis.local");
+        assert_eq!(same.fingerprint(), fp1);
+
+        let updated = TlsState::load_or_create(&dir, "max.local");
+        let fp2 = updated.fingerprint();
+        assert_ne!(fp2, fp1, "сертификат должен перевыпускаться при смене домена");
+        assert!(updated.bundle.read().unwrap().sans.iter().any(|s| s == "max.local"));
+        assert_eq!(updated.ensure_domain("max.local"), Ok(false));
+        assert_eq!(updated.ensure_domain("kitchen.local"), Ok(true));
+        assert!(updated.bundle.read().unwrap().sans.iter().any(|s| s == "kitchen.local"));
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -409,6 +409,12 @@ pub async fn settings(State(app): State<App>, Json(v): Json<Value>) -> Response 
     }
     if v.get("local_domain").is_some() {
         app.mdns.notify_config_change();
+        let domain = format!("{}.local", app.mdns.configured_base());
+        match app.tls.ensure_domain(&domain) {
+            Ok(true) => log::info!("https: сертификат панели обновлён для {domain}"),
+            Ok(false) => {}
+            Err(e) => log::warn!("https: не удалось обновить сертификат для {domain}: {e}"),
+        }
     }
     if v.get("night").is_some() {
         let store = app.store.clone();
