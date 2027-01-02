@@ -42,7 +42,6 @@ impl Official {
         let (mut child, mut group) = Group::spawn(
             Command::new(crate::android_dns::plugin_exe(&exe, &data).await)
                 .current_dir(data)
-                .env_clear()
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::inherit())

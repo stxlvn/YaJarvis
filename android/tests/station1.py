@@ -66,6 +66,16 @@ QUIET_ACTIVE=$D/no-alice.active
         self.run_sh("android_boot_script on", False)
         self.assertFalse((self.root / "other").exists())
 
+    def test_microphone_must_belong_to_current_installation(self):
+        self.base += function("hook_state") + "\n"
+        maps = self.root / "maps"
+        current = f"fff000-fff123 r-xp 0 00:01 48 {self.root}/vqe_tap.so\n"
+        old = "fff000-fff123 r-xp 0 00:01 49 /data/opt/jarvisd/vqe_tap.so\n"
+        for rows, expected in [("", b"missing"), (current, b"loaded"), (old, b"deleted"),
+                               (old + current, b"deleted"), (current.strip() + " (deleted)\n", b"deleted")]:
+            maps.write_text(rows)
+            self.assertEqual(self.run_sh('hook_state "$D"').strip(), expected)
+
     def prepare_quiet(self):
         for name in ("vqe_tap.so", "alice_mute.so", "no-alice"):
             (self.root / name).touch()
@@ -113,6 +123,103 @@ fake_busybox() {
         self.assertFalse((self.root / "no-alice.trying").exists())
         self.assertFalse((self.root / "no-alice.active").exists())
         self.assertTrue((self.root / "no-alice.failed").exists())
+
+
+    def prepare_net(self):
+        self.base += """
+echo $$ > "$LOOP"
+ip() {
+    printf '%s\\n' "$*" >> "$D/ip.calls"
+    case "$1 $2" in
+        "route get")
+            if [ -f "$D/broken" ]; then
+                if [ -f "$D/route-still-broken" ] || [ ! -f "$D/rule-added" ]; then return 2; fi
+            fi
+            return 0 ;;
+        "route show")
+            if [ -f "$D/routes" ]; then cat "$D/routes"; return; fi
+            printf '%s\\n' "unreachable default dev lo table 0 proto unspec" "default via 192.168.1.1 dev wlan0 table wlan0 proto static" ;;
+        "rule show")
+            if [ -f "$D/other-rule" ]; then echo "22000: from all lookup eth0"; return; fi
+            [ -f "$D/rule-added" ] && printf '22000:\\tfrom all fwmark 0x0/0xffff lookup wlan0\\n' ;;
+        "rule add") touch "$D/rule-added" ;;
+    esac
+    return 0
+}
+dns_stub_on() { echo dns >> "$D/dns.calls"; }
+sleep() {
+    echo x >> "$D/sleeps"
+    [ "$(wc -l < "$D/sleeps")" -ge "${SLEEP_LIMIT:-1}" ] && touch "$D/disabled"
+}
+date() { echo DATE; }
+reboot() { echo REBOOT >> "$D/reboot.calls"; }
+"""
+        self.base += function("android_net_watch") + "\n"
+
+    def test_net_watch_restores_lost_rule(self):
+        self.prepare_net()
+        (self.root / "broken").touch()
+        self.run_sh("android_net_watch $$")
+        calls = (self.root / "ip.calls").read_text()
+        self.assertIn(
+            "rule add priority 22000 from all fwmark 0x0/0xffff lookup wlan0", calls
+        )
+        self.assertIn(
+            "сеть: добавлено правило 22000 через таблицу wlan0",
+            (self.root / "log").read_text(),
+        )
+        self.assertEqual((self.root / "dns.calls").read_text(), "dns\n")
+        self.assertFalse((self.root / "reboot.calls").exists())
+
+    def test_net_watch_leaves_healthy_network_alone(self):
+        self.prepare_net()
+        self.run_sh("android_net_watch $$")
+        self.assertEqual((self.root / "ip.calls").read_text(), "route get 1.1.1.1\n")
+
+    def test_net_watch_exits_when_loop_replaced(self):
+        self.prepare_net()
+        self.run_sh('echo 0 > "$LOOP"; android_net_watch $$')
+        self.assertFalse((self.root / "ip.calls").exists())
+        self.assertFalse((self.root / "dns.calls").exists())
+
+    def test_net_watch_does_not_override_another_rule(self):
+        self.prepare_net()
+        (self.root / "broken").touch()
+        (self.root / "other-rule").touch()
+        self.run_sh("android_net_watch $$")
+        self.assertFalse((self.root / "rule-added").exists())
+
+    def test_net_watch_ignores_other_interfaces_and_ambiguous_routes(self):
+        self.prepare_net()
+        (self.root / "broken").touch()
+        for routes in ["default via 192.0.2.1 dev eth0 table eth0",
+                       "default via 192.0.2.1 dev wlan0 table main",
+                       "default dev tun0 table 1020\ndefault via 192.0.2.1 dev wlan0 table wlan0"]:
+            (self.root / "disabled").unlink(missing_ok=True)
+            (self.root / "routes").write_text(routes)
+            self.run_sh("android_net_watch $$")
+            self.assertFalse((self.root / "rule-added").exists())
+
+    def test_net_watch_warns_once_without_reboot(self):
+        self.prepare_net()
+        (self.root / "broken").touch()
+        (self.root / "route-still-broken").touch()
+        self.run_sh("SLEEP_LIMIT=2; android_net_watch $$")
+        adds = [
+            line
+            for line in (self.root / "ip.calls").read_text().splitlines()
+            if line.startswith("rule add")
+        ]
+        self.assertEqual(
+            adds, ["rule add priority 22000 from all fwmark 0x0/0xffff lookup wlan0"]
+        )
+        lines = (self.root / "log").read_text().splitlines()
+        self.assertEqual(
+            [line for line in lines if "нет маршрута наружу" in line],
+            ["DATE сеть: нет маршрута наружу (таблица wlan0) — проверю снова"],
+        )
+        self.assertFalse((self.root / "reboot.calls").exists())
+        self.assertEqual((self.root / "dns.calls").read_text(), "dns\ndns\n")
 
 
 if __name__ == "__main__":

@@ -1562,19 +1562,34 @@ mod alarm_volume_tests {
 
     #[test]
     fn the_max_takes_one_step_or_goes_straight_to_the_level() {
-        let asked = |cur: f64, targets: &[i64], moves: bool| {
-            let (said, looks) = (std::cell::RefCell::new(vec![]), std::cell::Cell::new(0));
-            let wanted = || { looks.set(looks.get() + 1); targets[(looks.get() - 1).min(targets.len() - 1)] };
-            android_level(cur, wanted, |c, wait| { said.borrow_mut().push(format!("{c}{}", if wait { "" } else { ", не ждём" })); Ok(moves) }).unwrap();
-            said.into_inner()
+        let asked = |cur, target, step_works| {
+            let mut said = Vec::new();
+            android_level(Some(cur), target, |command| {
+                said.push(command.to_owned());
+                Ok(step_works || command.starts_with("громкость "))
+            }).unwrap();
+            said
         };
-        assert!(asked(6.0, &[6], true).is_empty());
-        assert_eq!(asked(7.0, &[6], true), ["тише"]);
-        assert_eq!(asked(5.0, &[6], false), ["громче", "громкость 6, не ждём"]);
-        assert_eq!(asked(7.0, &[3], true), ["громкость 3"]);
-        assert_eq!(asked(7.0, &[3], false), ["громкость 3"]);
-        assert_eq!(asked(7.0, &[3, 3, 5], true), ["громкость 3", "громкость 5"], "ползунок сдвинули ещё раз");
-        assert!(android_level(7.0, || 3, |_, _| Err("Алиса недоступна".into())).is_err());
+        assert!(asked(60, 6, true).is_empty());
+        assert!(asked(0, 0, true).is_empty());
+        assert_eq!(asked(3, 0, true), ["громкость 0"]);
+        assert_eq!(asked(97, 10, true), ["громкость 10"]);
+        assert_eq!(asked(70, 6, true), ["тише"]);
+        assert_eq!(asked(50, 6, false), ["громче", "громкость 6"]);
+        assert_eq!(asked(70, 3, true), ["громкость 3"]);
+        assert!(android_level(Some(70), 3, |_| Ok(false)).is_err());
+        assert!(android_level(None, 3, |_| Err("Алиса недоступна".into())).is_err());
+    }
+
+    #[test]
+    fn only_a_fresh_reading_at_the_target_confirms_the_volume() {
+        assert!(!android_at_level(None, 6));
+        assert!(!android_at_level(Some(51), 6));
+        assert!(android_at_level(Some(60), 6));
+        assert!(android_at_level(Some(0), 0));
+        assert!(!android_at_level(Some(3), 0));
+        assert!(!android_at_level(Some(97), 10));
+        assert!(android_at_level(Some(100), 10));
     }
 
     #[test]
@@ -2032,46 +2047,71 @@ fn finish_with(result: Result<i64, String>) {
     }
 }
 
-/// Попросить Алису и, если надо, до 2 с ждать, что громкость Android сдвинется.
-fn ask_and_watch(command: &str, wait: bool) -> Result<bool, String> {
-    let before = master_percent_now();
-    let start = Instant::now();
+fn android_at_level(pct: Option<i64>, level: i64) -> bool {
+    // У STREAM_MUSIC бывает всего 15 делений. Только края шкалы должны совпадать точно.
+    pct.is_some_and(|p| match level {
+        0 => p == 0,
+        10 => p == 100,
+        _ => (p + 5) / 10 == level,
+    })
+}
+
+fn ask_and_watch(command: &str, level: i64) -> Result<bool, String> {
     alice::text(command, true)?;
-    while wait && start.elapsed() < Duration::from_secs(2) {
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(2) {
         std::thread::sleep(Duration::from_millis(200));
-        if master_percent_now() != before { return Ok(true); }
+        // Новый запрос обработает тот же поток, не дожидаясь предыдущего уровня.
+        if VOL.lock().unwrap().set != Some(level) { return Err("запрошен другой уровень".into()); }
+        if android_at_level(master_percent_now(), level) { return Ok(true); }
     }
     Ok(false)
 }
 
-/// Станция Макс: журнала громкости Алисы нет, шаг виден только по громкости самой системы, а та плывёт —
-/// следующий шаг легко принять за продолжение прежнего. Поэтому шагом просим, только если он один
-/// (его Алиса делает и без облака), а дальше сразу «громкость N». Она всегда последняя: уровень в ней точный.
-fn android_level(cur: f64, wanted: impl Fn() -> i64, ask: impl Fn(&str, bool) -> Result<bool, String>) -> Result<(), String> {
-    let mut lvl = wanted();
-    let away = cur.round() as i64 - lvl;
-    if away == 0 { return Ok(()); }
-    let mut wait = true;
-    if away.abs() == 1 {
-        let word = if away > 0 { "тише" } else { "громче" };
-        if !ask(word, true)? {
-            log::info!("громкость: шаг «{word}» не сработал — прошу у Алисы «громкость {lvl}»");
-            wait = false;
-        } else if wanted() == lvl {
+// Один шаг Алиса умеет делать локально. При большом скачке или движении ползунка
+// сразу задаём точный уровень, чтобы не принять плавное изменение за несколько шагов.
+fn android_level(pct: Option<i64>, level: i64, mut ask: impl FnMut(&str) -> Result<bool, String>) -> Result<(), String> {
+    if android_at_level(pct, level) { return Ok(()); }
+    if let Some(cur) = pct {
+        let away = (cur + 5) / 10 - level;
+        if away.abs() == 1 && ask(if away > 0 { "тише" } else { "громче" })? {
             return Ok(());
         }
     }
-    // Пока ждали, ползунок могли подвинуть ещё раз.
-    for _ in 0..30 {
-        lvl = wanted();
-        ask(&format!("громкость {lvl}"), wait)?;
-        if wanted() == lvl { break; }
+    if ask(&format!("громкость {level}"))? {
+        Ok(())
+    } else {
+        Err("Алиса не подтвердила смену громкости".into())
     }
-    Ok(())
+}
+
+fn android_worker(mut cur: Option<i64>) {
+    let mut next = VOL.lock().unwrap().set.unwrap_or(0);
+    loop {
+        let result = android_level(cur, next, |cmd| ask_and_watch(cmd, next));
+        let mut v = VOL.lock().unwrap();
+        if let Some(new) = v.set && new != next {
+            next = new;
+            cur = None;
+            continue;
+        }
+        // Проверка последней цели и завершение атомарны относительно нового запроса.
+        if let Err(e) = &result { log::info!("громкость: {e}"); }
+        v.busy = false;
+        v.own = None;
+        v.set_at = None;
+        for tx in v.waiters.drain(..) {
+            let _ = tx.send(result.clone().map(|()| next));
+        }
+        return;
+    }
 }
 
 fn worker() {
-    firmware_volume_changed();
+    if has_android_media() && alice_volume_log().1.is_empty() {
+        android_worker(master_percent_now());
+        return;
+    }
     let Some(mut cur) = current_volume() else {
         let lvl = VOL.lock().unwrap().set.unwrap_or(0);
         let res = match alice::text(&format!("громкость {lvl}"), true) {
@@ -2082,15 +2122,6 @@ fn worker() {
         finish_with(res);
         return;
     };
-    if has_android_media() && alice_volume_log().1.is_empty() {
-        let wanted = || VOL.lock().unwrap().set.unwrap_or(0);
-        let res = android_level(cur, wanted, ask_and_watch);
-        if let Err(e) = &res { log::info!("громкость: {e}"); }
-        finish_with(res.map(|()| wanted()));
-        // Шкала Android известна точно: дальше верим ей, а не тому, что просили. Алиса могла и не справиться.
-        VOL.lock().unwrap().own = None;
-        return;
-    }
     for _ in 0..30 {
         let lvl = VOL.lock().unwrap().set.unwrap_or(0);
         if cur.round() as i64 == lvl {

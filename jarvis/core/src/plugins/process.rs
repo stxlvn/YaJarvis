@@ -35,8 +35,17 @@ enum Exit {
 /// (плееры, помощники). Иначе после отключения или удаления они остаются занимать память колонки.
 pub(super) struct Group(Option<u32>);
 
+// После env_clear() на Android нужны только системные пути для media и других утилит.
+fn plugin_env(command: &mut Command, android: bool) {
+    command.env_clear();
+    if android {
+        command.env("ANDROID_ROOT", "/system").env("ANDROID_DATA", "/data");
+    }
+}
+
 impl Group {
     pub(super) fn spawn(command: &mut Command) -> std::io::Result<(Child, Self)> {
+        plugin_env(command, crate::hardware::is_android());
         #[cfg(unix)]
         command.process_group(0);
         let child = command.spawn()?;
@@ -82,7 +91,6 @@ impl ChildProcess {
         let (mut child, group) = Group::spawn(
             Command::new(&exe)
                 .current_dir(data)
-                .env_clear()
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::inherit())
@@ -220,7 +228,6 @@ async fn launch_rpc(
     let (mut child, group) = Group::spawn(
         Command::new(&exe)
             .current_dir(data)
-            .env_clear()
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -752,6 +759,23 @@ impl Process {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plugin_environment_only_adds_system_paths_on_android() {
+        for android in [false, true] {
+            let mut command = Command::new("plugin");
+            command.env("PARENT_ONLY", "hidden");
+            plugin_env(&mut command, android);
+            let env: Vec<_> = command.as_std().get_envs().map(|(key, value)| {
+                (key.to_str().unwrap(), value.unwrap().to_str().unwrap())
+            }).collect();
+            if android {
+                assert_eq!(env, [("ANDROID_DATA", "/data"), ("ANDROID_ROOT", "/system")]);
+            } else {
+                assert!(env.is_empty());
+            }
+        }
+    }
 
     #[tokio::test]
     async fn cancels_blocked_play_and_recovers_after_a_timeout() {

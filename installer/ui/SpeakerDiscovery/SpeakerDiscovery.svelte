@@ -62,6 +62,7 @@
     checking = true;
     try {
       const speaker = await api("POST", "/api/check", conn);
+      if (speaker.transport === "ssh" && speaker.adb_address) conn.ip = speaker.adb_address;
       onSelect(attachConn(speaker, conn));
     } catch (error) {
       alert(error.message);
@@ -138,11 +139,10 @@
         onclick={() => (transport = "ssh")}
       >SSH (Android root)</button>
     </div>
-    <form class={styles.addressForm} style="flex-direction:column;align-items:stretch;" onsubmit={checkAddress}>
-      <div style="display:flex;gap:8px;">
+    <form class={styles.addressForm} onsubmit={checkAddress}>
+      <div class={styles.addressRow}>
         <input
           type="text"
-          style="flex:1;"
           placeholder={transport === "ssh" ? "192.168.1.50:2222" : "192.168.1.50:5556"}
           aria-label="Адрес колонки"
           bind:value={address}
@@ -150,13 +150,12 @@
         <button class="btn" type="submit" disabled={checking}>Проверить</button>
       </div>
       {#if transport === "ssh"}
-        <div style="display:grid;grid-template-columns:1fr 2fr;gap:8px;margin-top:8px;">
+        <div class={styles.sshFields}>
           <input type="text" placeholder="root" aria-label="Пользователь SSH" bind:value={sshUser}>
           <input type="text" placeholder="Путь к ключу (необязательно)" aria-label="Путь к SSH-ключу" bind:value={sshKey}>
         </div>
         <input
           type="password"
-          style="margin-top:8px;"
           autocomplete="off"
           placeholder="Пароль SSH (необязательно, если используется ключ)"
           aria-label="Пароль SSH"
@@ -166,7 +165,7 @@
     </form>
     <p class="hint">
       {#if transport === "ssh"}
-        Для рутованных Android-Станций с dropbear/SSH (обычно порт 2222). Если поле ключа пустое,
+        Без порта мастер проверит 2222 и 22. Для Станции 1 можно сразу ввести IP:22. Если поле ключа пустое,
         OpenSSH автоматически использует ключ из ~/.ssh/.
       {:else}
         IP есть в приложении «Дом с Алисой» → колонка → «Информация об устройстве».

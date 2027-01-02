@@ -85,10 +85,17 @@ is_voice_proc() {
     '
 }
 
-# Хук микрофона в процессе $1: loaded, deleted (библиотеку заменили после загрузки) или missing.
+# На Станции 1 библиотека из старой установки может по-прежнему быть на диске.
+# Учитываем её как устаревшую, даже если в maps нет пометки (deleted).
 hook_state() {
     if grep -q 'vqe_tap\.so (deleted)' "$1/maps" 2>/dev/null; then
         echo deleted
+    elif [ "$ANDROID" = 1 ] && grep -q '/vqe_tap\.so$' "$1/maps" 2>/dev/null; then
+        if awk -v expected="$D/vqe_tap.so" '$NF ~ /\/vqe_tap[.]so$/ && $NF != expected { exit 1 }' "$1/maps"; then
+            echo loaded
+        else
+            echo deleted
+        fi
     elif grep -q 'vqe_tap\.so' "$1/maps" 2>/dev/null; then
         echo loaded
     else
@@ -358,6 +365,7 @@ for arg in "\$@"; do
                 export LD_PRELOAD=\$LD_PRELOAD:$D/ring_guard.so
             fi
             export JARVIS_MIC_SOCKET=$RUN/mic.sock
+            export JARVIS_RAW_MIC_SOCKET=$RUN/raw_mic.sock
             if [ -f $D/alice_mute.so ] && [ -f $QUIET_ACTIVE ]; then
                 export LD_PRELOAD=\$LD_PRELOAD:$D/alice_mute.so
                 export JARVIS_ALICE_QUIET=1
@@ -494,15 +502,15 @@ apply_update() {
 }
 
 legacy_loop() {
+    # Один сторож на цикл запуска, в том числе сразу после установки без перезагрузки.
+    if [ "$ANDROID" = 1 ] && [ -f "$D/.station1" ]; then
+        android_net_watch "$$" &
+    fi
     while [ ! -f "$D/disabled" ]; do
         [ -f "$LOG" ] && [ "$(wc -c < "$LOG")" -gt 1048576 ] && mv -f "$LOG" "$LOG.1"
         apply_update
-        if [ "$ANDROID" = 1 ]; then
-            rm -f "$RUN/port"
-            "$D/jarvisd" -data "$D" -listen 0.0.0.0:8080 -mic "$RUN/mic.sock" >>"$LOG" 2>&1 &
-        else
-            "$D/jarvisd" -data "$D" -mic "$RUN/mic.sock" >>"$LOG" 2>&1 &
-        fi
+        [ "$ANDROID" = 1 ] && rm -f "$RUN/port"
+        "$D/jarvisd" -data "$D" -mic "$RUN/mic.sock" >>"$LOG" 2>&1 &
         echo $! > "$PID"
         wait $!
         sleep 3
@@ -632,6 +640,50 @@ dns_stub_on() {
         return 0
     done
     return 0
+}
+
+# После падения netd в ip rule пропадает правило на таблицу wlan0, хотя сам маршрут в ней жив.
+# Сторож возвращает правило 22000 и поддерживает dns-stub; перезагрузку не делает — только журнал.
+android_net_watch() {
+    [ "$ANDROID" = 1 ] || return 0
+    broken=0
+    while [ ! -f "$D/disabled" ] && [ "$(cat "$LOOP" 2>/dev/null)" = "$1" ] && kill -0 "$1" 2>/dev/null; do
+        dns_stub_on
+        if ip route get 1.1.1.1 >/dev/null 2>&1; then
+            if [ "$broken" = 1 ]; then
+                echo "$(date) сеть: маршрут снова работает" >>"$LOG"
+                broken=0
+            fi
+        else
+            # Восстанавливаем только выделенную таблицу Wi-Fi. Чужие правила,
+            # основную таблицу, VPN и неоднозначный выбор маршрута не меняем.
+            table=$(ip route show table all 2>/dev/null | awk '$1 == "default" {
+                t = ""; d = ""
+                for (i = 1; i <= NF; i++) {
+                    if ($i == "table") t = $(i + 1)
+                    if ($i == "dev") d = $(i + 1)
+                }
+                if (d != "wlan0" || $2 != "via" || !(t == "wlan0" || (t ~ /^[0-9]+$/ && t + 0 >= 1000))) other = 1
+                else if (wifi != "" && wifi != t) other = 1
+                else wifi = t
+            } END { if (!other) print wifi }')
+            added=0
+            if [ -n "$table" ] && rules=$(ip rule show 2>/dev/null) &&
+                ! printf '%s\n' "$rules" | grep -q '^22000:'; then
+                ip rule add priority 22000 from all fwmark 0x0/0xffff lookup "$table" 2>/dev/null && added=1
+            fi
+            if ip route get 1.1.1.1 >/dev/null 2>&1; then
+                if [ "$added" = 1 ]; then
+                    echo "$(date) сеть: добавлено правило 22000 через таблицу $table" >>"$LOG"
+                fi
+                broken=0
+            elif [ "$broken" = 0 ]; then
+                echo "$(date) сеть: нет маршрута наружу (таблица ${table:-не найдена}) — проверю снова" >>"$LOG"
+                broken=1
+            fi
+        fi
+        sleep 30
+    done
 }
 
 case "$1" in

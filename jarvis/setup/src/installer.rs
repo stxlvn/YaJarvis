@@ -188,6 +188,22 @@ impl ConnTarget {
         matches!(self.transport, Transport::Ssh { .. })
     }
 
+    fn needs_ssh_port(&self, input: &str) -> bool {
+        self.is_ssh() && self.addr.ip().is_private()
+            && input.trim().trim_start_matches("ssh://").trim_end_matches('/')
+                .rsplit('@').next().is_some_and(|host| !host.contains(':'))
+    }
+
+    async fn resolve_check_port(mut self, input: &str) -> Self {
+        // Выбираем порт до первого входа. Мастер сохранит его вместе с проверенным адресом.
+        if self.needs_ssh_port(input)
+            && let Some(port) = android_ssh_port(*self.addr.ip()).await
+        {
+            self.addr.set_port(port);
+        }
+        self
+    }
+
     fn transport_name(&self) -> &'static str {
         if self.is_ssh() { "ssh" } else { "adb" }
     }
@@ -477,7 +493,7 @@ pub enum CliMode {
 }
 
 pub async fn run_check_cli(raw_addr: &str) -> Result<(), Box<dyn std::error::Error>> {
-    let conn = parse_target_str(raw_addr, "", "", "", "")?;
+    let conn = parse_target_str(raw_addr, "", "", "", "")?.resolve_check_port(raw_addr).await;
     let app = Arc::new(Setup {
         token: token()?,
         address: SocketAddr::from((Ipv4Addr::LOCALHOST, 0)),
@@ -794,7 +810,9 @@ impl Setup {
             cmd.args(["-i", key_path]);
         }
         cmd.arg(format!("{user}@{}", conn.addr.ip()));
-        cmd.arg(remote_cmd);
+        // Dropbear на Android 6 может запускать команды с PATH без /system/bin.
+        // Применяем и к "sh -s", и к передаче файлов через cat.
+        cmd.arg(format!("if [ -d /system/bin ]; then export PATH=/system/bin:/system/xbin:$PATH ANDROID_ROOT=/system ANDROID_DATA=/data; fi; {remote_cmd}"));
         cmd.stdin(if stdin_bytes.is_some() { Stdio::piped() } else { Stdio::null() })
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -1037,44 +1055,45 @@ fi"#, None).await?;
         if !conn.is_ssh() && initial_uid.trim() != "0" {
             su_bin = self.probe_adb_su(target).await;
         }
-        let probe = r#"id -u
+        // Android 6 (Станция 1): busybox-smp даёт awk/df -P/sha256sum/head, которых нет в toolbox.
+        let probe = r#"if [ -x /system/bin/busybox-smp ]; then
+    b=/system/bin/busybox-smp
+    df() { "$b" df -P "$@"; }
+    awk() { "$b" awk "$@"; }
+    sha256sum() { "$b" sha256sum "$@"; }
+    head() { "$b" head "$@"; }
+    tr() { "$b" tr "$@"; }
+fi
+id -u
 uname -m
-df -k /data 2>/dev/null | awk 'END{print $4}'
-awk '/MemTotal/{print $2}' /proc/meminfo 2>/dev/null
-df -k /data/local/tmp 2>/dev/null | awk 'END{print $4}'
-getprop ro.product.model 2>/dev/null || true
-getprop ro.product.device 2>/dev/null || true
-getprop ro.yndx.quasar.platform 2>/dev/null || true
-getprop ro.build.version.sdk 2>/dev/null || true
-getprop ro.build.version.release 2>/dev/null || true
-getprop ro.boot.hardware.revision 2>/dev/null || true
-getprop ro.build.display.id 2>/dev/null || true
+# Одна строка на поле даже при пустом ответе. Иначе SDK и версия сдвигаются.
+printf '%s\n' "$(df -k /data 2>/dev/null | awk 'END{print $4}')" \
+    "$(awk '/MemTotal/{print $2}' /proc/meminfo 2>/dev/null)" \
+    "$(df -k /data/local/tmp 2>/dev/null | awk 'END{print $4}')"
+for prop in ro.product.model ro.product.device ro.yndx.quasar.platform ro.build.version.sdk \
+            ro.build.version.release ro.boot.hardware.revision ro.build.display.id; do
+    printf '%s\n' "$(getprop "$prop" 2>/dev/null)"
+done
 if [ -f /system/vendor/quasar/maind ]; then echo 1; else echo 0; fi
 if [ -f /system/lib64/libaaudio.so ]; then echo 1; else echo 0; fi
 if grep -q ' /vendor/lib/soundfx ' /proc/mounts 2>/dev/null; then
     echo mounted
 elif [ -r /vendor/lib/soundfx/libyandexvqe.so ]; then
-    sha256sum /vendor/lib/soundfx/libyandexvqe.so 2>/dev/null | awk '{print $1}'
+    printf '%s\n' "$(sha256sum /vendor/lib/soundfx/libyandexvqe.so 2>/dev/null | awk '{print $1}')"
 else
     echo unreadable
 fi
 head -c 160 /proc/device-tree/model 2>/dev/null | tr -d '\000\n' || true
 echo
-if [ -x /data/local/jarvis/jarvisd ]; then
-    /data/local/jarvis/jarvisd version 2>/dev/null || true
-elif [ -x /data/opt/jarvisd/jarvisd ]; then
-    /data/opt/jarvisd/jarvisd version 2>/dev/null || true
-elif [ -x /data/local/tmp/yj-rev5/jarvisd ]; then
-    /data/local/tmp/yj-rev5/jarvisd version 2>/dev/null || true
-else
-    echo
-fi
+# У превью свои настройки и модели. Установка в /data/opt тоже не является обновлением.
+d=/data/local/jarvis
+models="$d/data"
+if [ "$(id -u)" = 2000 ]; then d=/data/local/tmp/yj-rev5; models="$d"; fi
+version=""
+if [ -x "$d/jarvisd" ]; then version=$("$d/jarvisd" version 2>/dev/null || true); fi
+echo "$version"
 for model in wake.bin oww.bin wake_oww.bin; do
-    if [ -e "/data/local/jarvis/data/$model" ] || [ -e "/data/local/tmp/yj-rev5/$model" ]; then
-        echo 1
-    else
-        echo 0
-    fi
+    if [ -e "$models/$model" ]; then echo 1; else echo 0; fi
 done"#;
         let info = self.conn_shell(conn, probe, su_bin.as_deref()).await?;
         let lines: Vec<&str> = info.lines().collect();
@@ -1101,8 +1120,8 @@ done"#;
         let vqe_state = field(14);
         let dt_model = field(15);
         let installed = field(16);
-        let ssh_port = if !root && !conn.is_ssh() && probe_tcp_port(*target.ip(), DEFAULT_SSH_PORT).await {
-            Some(DEFAULT_SSH_PORT)
+        let ssh_port = if !root && !conn.is_ssh() {
+            android_ssh_port(*target.ip()).await
         } else {
             None
         };
@@ -1290,7 +1309,7 @@ fn ssh_connection_error(text: &str) -> Option<&'static str> {
     if text.contains("permission denied") || text.contains("authentication failed") {
         Some("Не удалось войти по SSH. Проверьте SSH-ключ, пользователя или пароль.")
     } else if text.contains("connection refused") {
-        Some("Колонка отклонила подключение к порту SSH. Проверьте, что dropbear/SSH запущен.")
+        Some("Колонка отклонила подключение по SSH. Проверьте Dropbear и укажите порт через двоеточие, например 192.168.1.50:22 или 192.168.1.50:2222.")
     } else if text.contains("timed out") {
         Some("Порт SSH не ответил вовремя. Проверьте IP и порт SSH колонки.")
     } else if text.contains("no route to host") || text.contains("unreachable") {
@@ -1300,6 +1319,15 @@ fn ssh_connection_error(text: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+async fn android_ssh_port(ip: Ipv4Addr) -> Option<u16> {
+    for port in [DEFAULT_SSH_PORT, 22] {
+        if probe_tcp_port(ip, port).await {
+            return Some(port);
+        }
+    }
+    None
 }
 
 async fn probe_tcp_port(ip: Ipv4Addr, port: u16) -> bool {
@@ -1424,7 +1452,7 @@ fn classify_android(
             problems,
         };
     }
-    let mut msg = "На Android-колонке нужен root-доступ (по ADB или SSH на порту 2222)".to_string();
+    let mut msg = "На Android-колонке нужен root-доступ (по ADB или SSH, обычно порт 2222 или 22)".to_string();
     if let Some(port) = ssh_port {
         msg.push_str(&format!(". Обнаружен открытый порт SSH {port} — попробуйте подключиться через SSH (root)"));
     }
@@ -1443,7 +1471,7 @@ async fn check(State(app): State<App>, input: Result<Json<Address>, JsonRejectio
         return bad(INVALID_ADB_ADDRESS);
     };
     let conn = match input.to_conn() {
-        Ok(c) => c,
+        Ok(c) => c.resolve_check_port(&input.ip).await,
         Err(e) => return bad(e),
     };
     match app.inspect_conn(&conn).await {
@@ -1493,6 +1521,30 @@ stop_jarvis_process() {
     done
     for p in $(jarvis_pids "$1" || true); do kill -9 "$p" 2>/dev/null || true; done
 }"#;
+
+// Чужую установку не останавливаем и не меняем. Даже при свободном запасном
+// порте запуск второго ядра оставил бы два обработчика микрофона и две панели.
+const ANDROID_CHECK_CONFLICT: &str = r#"for other in /data/opt/jarvisd /data/local/tmp/yj-rev5; do
+    if (d="$other"; jarvis_pids jarvisd >/dev/null); then
+        echo "YJ_OTHER_INSTALL=$other"
+        exit 0
+    fi
+done
+if [ -f /data/dropbear/start.sh ] &&
+    grep -Eq '^[^#]*/data/opt/jarvisd/jarvisd[.]sh[[:space:]]+(boot|start)([[:space:]]|$)' /data/dropbear/start.sh; then
+    echo "YJ_OLD_BOOT=1"
+    exit 0
+fi"#;
+
+fn check_android_conflict(output: &str) -> Result<(), String> {
+    if output.lines().any(|s| s.trim() == "YJ_OLD_BOOT=1") {
+        return Err("В /data/dropbear/start.sh включён автозапуск старой установки /data/opt/jarvisd. Сохраните резервную копию настроек и отключите старый автозапуск перед установкой. Данные не изменены.".into());
+    }
+    if let Some(dir) = output.lines().find_map(|s| s.trim().strip_prefix("YJ_OTHER_INSTALL=")) {
+        return Err(format!("Уже работает другая копия YaJarvis в {dir}. Сохраните резервную копию настроек, остановите старую установку и её автозапуск, затем повторите. Данные не изменены."));
+    }
+    Ok(())
+}
 
 fn android_uninstall_script(preview: bool) -> String {
     let (dir, stop) = if preview {
@@ -1745,7 +1797,7 @@ async fn wait_panel_after_reboot(app: App, ip: Ipv4Addr, old_boot_id: Option<Str
         }
         if old_boot_id.is_some() || started.elapsed() >= Duration::from_secs(12) {
             if let Some(port) =
-                probe_panel_port(&client, ip, PANEL_PORTS, old_boot_id.as_deref()).await
+                probe_panel_port(&client, ip, PANEL_PORTS, old_boot_id.as_deref(), None).await
             {
                 let mut job = app.job.lock().unwrap();
                 if !job.busy && job.adb_address.starts_with(&format!("{ip}:")) {
@@ -1990,6 +2042,21 @@ fn package_failure(name: &str, failure: fetch::Failure) -> String {
 #[cfg(test)]
 mod address_tests {
     use super::*;
+
+    #[test]
+    fn only_resolve_an_omitted_ssh_port_on_a_private_address() {
+        for (raw, transport, auto) in [
+            ("192.168.1.50", "ssh", true),
+            ("ssh://root@192.168.1.50/", "", true),
+            ("192.168.1.50:22", "ssh", false),
+            ("ssh://root@192.168.1.50:2222", "", false),
+            ("192.168.1.50", "adb", false),
+            ("ssh://192.0.2.1", "", false),
+        ] {
+            let conn = parse_target_str(raw, transport, "", "", "").unwrap();
+            assert_eq!(conn.needs_ssh_port(raw), auto, "{raw}");
+        }
+    }
 
     #[test]
     fn accepts_default_and_custom_adb_ports_in_requests() {
@@ -2494,12 +2561,16 @@ fi"#
         r#"set -eu
 d={ANDROID_ROOT_DIR}; data="$d/data"; s={stage}
 [ ! -L "$d" ] && [ ! -L "$data" ] || exit 1
+{ANDROID_PROCESS_SH}
+{ANDROID_CHECK_CONFLICT}
 mkdir -p "$data"
+if [ -x /system/bin/busybox-smp ]; then
+    awk() {{ /system/bin/busybox-smp awk "$@"; }}
+fi
 if [ ! -x /system/bin/busybox-smp ]; then
     mkdir -p /tmp/jarvisd
     chmod 755 /tmp/jarvisd
 fi
-{ANDROID_PROCESS_SH}
 if [ -f "$d/jarvisd" ]; then
     cp -f "$d/jarvisd" "$d/jarvisd.prev"
 fi
@@ -2540,7 +2611,7 @@ stop_jarvis_process jarvisd
 if [ -f "$data/.station1" ] && [ -x "$data/jarvisd.sh" ]; then
     /system/bin/sh "$data/jarvisd.sh" start
 else
-    setsid "$d/jarvisd" -data "$data" -listen 0.0.0.0:8080 </dev/null >>"$d/jarvisd.log" 2>&1 &
+    setsid "$d/jarvisd" -data "$data" </dev/null >>"$d/jarvisd.log" 2>&1 &
 fi
 sync"#
     )
@@ -2648,9 +2719,11 @@ async fn stage_install_android(
         app.log(&format!("Копирую {name}"));
         app.conn_push(conn, &temp.join(name), &format!("{stage}/{name}"))
             .await?;
-        let actual = app
-            .conn_shell(conn, &format!("sha256sum {stage}/{name}"), sp.su_bin.as_deref())
-            .await?;
+        // Android 6 (Станция 1): в toolbox нет sha256sum, busybox-smp даёт его без временных /usr/bin.
+        let sum = format!(
+            "if [ -x /system/bin/busybox-smp ]; then /system/bin/busybox-smp sha256sum {stage}/{name}; else sha256sum {stage}/{name}; fi"
+        );
+        let actual = app.conn_shell(conn, &sum, sp.su_bin.as_deref()).await?;
         if actual.split_whitespace().next() != Some(digest.as_str()) {
             return Err(format!("Файл {name} повреждён при передаче"));
         }
@@ -2722,6 +2795,7 @@ async fn stage_install_android(
         &script,
     )
     .await?;
+    check_android_conflict(&output)?;
     if output.lines().any(|line| line.trim() == "YJ_BOOT_UNAVAILABLE") {
         let msg = "Автозапуск Станции 1 недоступен. Проверьте busybox-smp и /data/dropbear/start.sh. Режим без Алисы не включён.";
         app.log(msg);
@@ -2734,34 +2808,11 @@ async fn stage_install_android(
         app.log("Готово. Превью-файлы проверены на колонке");
         return Ok(String::new());
     }
-    let url = format!("http://{}:8080/", conn.addr.ip());
-    if app.skip_panel_check {
-        app.job.lock().unwrap().panel_check_skipped = true;
-        app.log("Готово. Проверка панели с компьютера пропущена");
-        return Ok(String::new());
+    if sp.android_mode == "max-root" && !mic_on {
+        app.job.lock().unwrap().warning =
+            "Панель запущена без перехвата микрофона (режим --no-mic или неподдерживаемая сборка прошивки).".into();
     }
-    app.log("Проверяю запуск панели…");
-    let client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(2))
-        .no_proxy()
-        .build()
-        .map_err(|e| e.to_string())?;
-    for _ in 0..35 {
-        if let Ok(response) = client.get(format!("{url}healthz")).send().await
-            && let Ok(status) = response.json::<Value>().await
-            && status["ready"] == true
-            && status["version"] == image.version
-        {
-            if sp.android_mode == "max-root" && !mic_on {
-                app.job.lock().unwrap().warning =
-                    "Панель запущена без перехвата микрофона (режим --no-mic или неподдерживаемая сборка прошивки).".into();
-            }
-            app.log("Готово. Панель Джарвиса отвечает");
-            return Ok(url);
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    Err("Панель YaJarvis на Android не ответила вовремя. Проверьте /data/local/jarvis/jarvisd.log".into())
+    wait_android_panel(app, *conn.addr.ip(), &image.version, false).await
 }
 
 fn sh_quote(s: &str) -> String {
@@ -2893,7 +2944,7 @@ async fn restore_on(
         let stage = format!("{ANDROID_STAGE}-{}", token()?);
         app.conn_shell(conn, &format!("umask 077; mkdir -p {stage}"), speaker.su_bin.as_deref())
             .await?;
-        let result = stage_restore_android(app, conn, speaker.su_bin.as_deref(), &stage, &temp.0, &backup).await;
+        let result = stage_restore_android(app, conn, &speaker, &stage, &temp.0, &backup).await;
         let _ = app.conn_shell(conn, &format!("rm -rf {stage}"), speaker.su_bin.as_deref()).await;
         return result;
     }
@@ -2908,6 +2959,7 @@ fn android_restore_script(stage: &str) -> String {
     format!(
         r#"set -eu
 {ANDROID_PROCESS_SH}
+{ANDROID_CHECK_CONFLICT}
 d={ANDROID_ROOT_DIR}; data="$d/data"; s={stage}
 if [ -f "$data/.station1" ] && [ -x "$data/jarvisd.sh" ]; then
     /system/bin/sh "$data/jarvisd.sh" stop
@@ -2920,7 +2972,7 @@ sync
 if [ -f "$data/.station1" ] && [ -x "$data/jarvisd.sh" ]; then
     /system/bin/sh "$data/jarvisd.sh" start
 else
-    setsid "$d/jarvisd" -data "$data" -listen 0.0.0.0:8080 </dev/null >>"$d/jarvisd.log" 2>&1 &
+    setsid "$d/jarvisd" -data "$data" </dev/null >>"$d/jarvisd.log" 2>&1 &
 fi"#
     )
 }
@@ -2928,40 +2980,44 @@ fi"#
 async fn stage_restore_android(
     app: &Setup,
     conn: &ConnTarget,
-    su_bin: Option<&str>,
+    speaker: &Speaker,
     stage: &str,
     temp: &Path,
     backup: &StagedBackup,
 ) -> Result<String, String> {
+    let su_bin = speaker.su_bin.as_deref();
     stage_backup_files_conn(app, conn, su_bin, "/data/local/jarvis/data", stage, temp, backup).await?;
     app.log("Применяю данные на Android-колонке…");
     let script = android_restore_script(stage);
-    run_script_conn(app, conn, su_bin, stage, temp, "restore-android.sh", &script).await?;
-    let url = format!("http://{}:8080/", conn.addr.ip());
+    let output = run_script_conn(app, conn, su_bin, stage, temp, "restore-android.sh", &script).await?;
+    check_android_conflict(&output)?;
+    wait_android_panel(app, *conn.addr.ip(), &speaker.installed, true).await
+}
+
+async fn wait_android_panel(app: &Setup, ip: Ipv4Addr, version: &str, restoring: bool) -> Result<String, String> {
     if app.skip_panel_check {
         app.job.lock().unwrap().panel_check_skipped = true;
-        app.log("Готово. Бэкап применён (проверка по HTTP пропущена)");
+        app.log("Готово. Проверка панели с компьютера пропущена");
         return Ok(String::new());
     }
     app.log("Проверяю запуск панели…");
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
+        .redirect(reqwest::redirect::Policy::none())
         .no_proxy()
         .build()
         .map_err(|e| e.to_string())?;
-    for _ in 0..25 {
-        if let Ok(response) = client.get(format!("{url}healthz")).send().await
-            && response
-                .json::<Value>()
-                .await
-                .is_ok_and(|status| status["ready"] == true)
-        {
-            app.log("Готово. Бэкап восстановлен");
-            return Ok(url);
+    let limit = Duration::from_secs(if restoring { 25 } else { 35 });
+    let start = tokio::time::Instant::now();
+    while start.elapsed() < limit {
+        if let Some(port) = probe_panel_port(&client, ip, PANEL_PORTS, None, Some(version)).await {
+            app.log(&panel_port_log(port, false));
+            app.log(if restoring { "Готово. Бэкап восстановлен" } else { "Готово. Панель Джарвиса отвечает" });
+            return Ok(format!("http://{ip}:{port}/"));
         }
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
-    Err("Панель не ответила после восстановления бэкапа".into())
+    Err(format!("Панель YaJarvis {version} не ответила на портах 8080, 8088, 8081 и 8090. Проверьте журнал /dev/jarvisd/jarvisd.log на Станции 1 или /data/local/jarvis/jarvisd.log на Максе."))
 }
 
 async fn stage_backup_files(
@@ -3327,16 +3383,22 @@ async fn probe_panel_port(
     ip: Ipv4Addr,
     ports: &[u16],
     old_boot_id: Option<&str>,
+    version: Option<&str>,
 ) -> Option<u16> {
     for &port in ports {
         let url = format!("http://{ip}:{port}/healthz");
         let Ok(response) = client.get(url).send().await else {
             continue;
         };
+        if !response.status().is_success() {
+            continue;
+        }
         let Ok(status) = response.json::<Value>().await else {
             continue;
         };
-        if status["ready"] != true || !status["version"].is_string() {
+        if status["ready"] != true || !status["version"].is_string()
+            || version.is_some_and(|expected| status["version"] != expected)
+        {
             continue;
         }
         if let Some(old) = old_boot_id.filter(|s| !s.is_empty())
@@ -3792,13 +3854,21 @@ mod mic_and_script_tests {
             Ipv4Addr::LOCALHOST,
             &[p_other, p_old, p_new],
             Some("boot-old"),
+            None,
         )
         .await;
         assert_eq!(detected, Some(p_new));
 
-        let fallback = probe_panel_port(&client, Ipv4Addr::LOCALHOST, &[p_other, p_old], None).await;
+        let fallback = probe_panel_port(&client, Ipv4Addr::LOCALHOST, &[p_other, p_old], None, None).await;
         assert_eq!(fallback, Some(p_old));
 
+        let (p_updated, h_updated) = serve_once(
+            r#"{"ready":true,"version":"0.11.9-max.34"}"#, "application/json",
+        ).await;
+        let ports = [p_other, p_old, p_updated];
+        assert_eq!(probe_panel_port(&client, Ipv4Addr::LOCALHOST, &ports, None, Some("0.11.9-max.34")).await, Some(p_updated));
+        assert_eq!(probe_panel_port(&client, Ipv4Addr::LOCALHOST, &ports, None, Some("other")).await, None);
+        h_updated.abort();
         h_other.abort();
         h_old.abort();
         h_new.abort();
@@ -3906,6 +3976,32 @@ mod mic_and_script_tests {
             .output().unwrap();
         assert!(out.status.success());
         assert_eq!(out.stdout, b"22\n33\n55\n66\n");
+
+        let conflict = ANDROID_CHECK_CONFLICT.replace("/data/dropbear/start.sh", "./start.sh");
+        let check = || {
+            let out = Command::new("sh").current_dir(&scratch.0).arg("-c")
+                .arg(format!("set -eu\nd=/app\n{functions}\n{conflict}\necho proceed"))
+                .output().unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap()
+        };
+        assert_eq!(check(), "proceed\n");
+        let boot = scratch.0.join("start.sh");
+        let old = "[ ! -x /data/opt/jarvisd/jarvisd.sh ] || /system/bin/sh /data/opt/jarvisd/jarvisd.sh boot";
+        fs::write(&boot, old).unwrap();
+        let blocked = check();
+        assert!(!blocked.contains("proceed"));
+        assert!(check_android_conflict(&blocked).unwrap_err().contains("автозапуск"));
+        fs::write(&boot, format!("  # {old}\n/system/bin/sh /data/local/jarvis/data/jarvisd.sh boot")).unwrap();
+        assert_eq!(check(), "proceed\n");
+        for exe in ["/data/opt/jarvisd/jarvisd (deleted)", "/data/local/tmp/yj-rev5/dns/core/jarvisd"] {
+            let path = scratch.0.join("1/exe");
+            fs::remove_file(&path).unwrap();
+            symlink(exe, path).unwrap();
+            let output = check();
+            assert!(!output.contains("proceed"));
+            assert!(check_android_conflict(&output).unwrap_err().contains("другая копия"));
+        }
     }
 
     #[test]
@@ -3929,6 +4025,10 @@ mod mic_and_script_tests {
         // Станция 1: проигрыватель ставится под именем, которое ищет ядро.
         let st1 = android_install_script("/data/local/tmp/s", "station1-root", false, false, false, false);
         assert!(android_files_for_mode("station1-root", false, true).contains(&"android-pcm"));
+        for script in [&with_mic, &st1, &android_restore_script("/stage")] {
+            assert!(script.contains(ANDROID_CHECK_CONFLICT));
+            assert!(!script.contains("-listen 0.0.0.0:8080"));
+        }
         assert!(st1.contains("mv -f \"$data/mini1-pcm.new\" \"$data/mini1-pcm\""));
         assert!(!st1.contains("aaudio-sink"));
 
