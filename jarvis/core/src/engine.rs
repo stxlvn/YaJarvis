@@ -10563,7 +10563,8 @@ end}"#).unwrap();
             engine.store.update(|s| {
                 s.mic_boost_db = 12;
                 s.voice_barge_in = true;
-            });
+                Ok::<_, std::io::Error>(())
+            }).unwrap();
             engine.run(crate::wake::Detector::empty());
             let spy = Arc::new(GeminiSpy {
                 dialog: crate::session::Dialog::new(Arc::new(super::Journal::default()), "gemini", "test"),
