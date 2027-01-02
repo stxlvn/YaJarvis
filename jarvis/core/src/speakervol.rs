@@ -1582,6 +1582,40 @@ mod alarm_volume_tests {
     }
 
     #[test]
+    fn the_max_sets_the_level_itself_when_alice_keeps_silent() {
+        let direct = AtomicBool::new(false);
+        let change = |pct, level, alice: Result<bool, String>, works: bool| {
+            let (mut said, mut set) = (Vec::new(), false);
+            let result = android_level_or_direct(Some(pct), level, &direct, |command| {
+                said.push(command.to_owned());
+                alice.clone()
+            }, || {
+                set = true;
+                if works { Ok(()) } else { Err("громкость Android не изменилась".into()) }
+            });
+            (result.is_ok(), said, set)
+        };
+        let said = |commands: &[&str]| commands.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        assert_eq!(change(26, 4, Ok(true), true), (true, said(&["громче"]), false), "Алиса справилась сама");
+        assert_eq!(change(26, 4, Ok(false), false), (false, said(&["громче", "громкость 4"]), true), "не вышло ни так, ни так — честная ошибка");
+        assert_eq!(change(26, 6, Ok(false), true), (true, said(&["громкость 6"]), true), "она молчит — ставим сами");
+        assert_eq!(change(60, 2, Ok(true), true), (true, said(&[]), true), "и больше её не ждём");
+        assert_eq!(change(20, 2, Ok(true), true), (true, said(&[]), false), "уровень уже такой");
+        direct.store(false, Ordering::Relaxed);
+        assert_eq!(change(26, 4, Err("Алиса недоступна".into()), true), (true, said(&["громче"]), true));
+    }
+
+    #[test]
+    fn levels_set_on_android_are_read_back_as_the_same_levels() {
+        for max in [15, 25, 100] {
+            for level in 0..=10 {
+                let raw = android_pct_to_raw(MINI1_MASTER_PCT[level as usize], 0, max);
+                assert!(android_at_level(Some(android_raw_to_pct(raw, 0, max)), level), "{level} из 10, делений {max}");
+            }
+        }
+    }
+
+    #[test]
     fn only_a_fresh_reading_at_the_target_confirms_the_volume() {
         assert!(!android_at_level(None, 6));
         assert!(!android_at_level(Some(51), 6));
@@ -2085,10 +2119,41 @@ fn android_level(pct: Option<i64>, level: i64, mut ask: impl FnMut(&str) -> Resu
     }
 }
 
+/// Алиса промолчала, а громкость Android поставили без неё: дальше ставим сами, не тратя время на просьбы.
+static ANDROID_DIRECT: AtomicBool = AtomicBool::new(false);
+
+/// Громкость Android — та же шкала, которую двигает Алиса. Верим не ответу `media`, а самой системе.
+fn android_set_direct(level: i64) -> Result<(), String> {
+    if VOL.lock().unwrap().set != Some(level) { return Err("запрошен другой уровень".into()); }
+    android_media_set(direct_master_pct(level))?;
+    if android_at_level(master_percent_now(), level) {
+        Ok(())
+    } else {
+        Err("громкость Android не изменилась".into())
+    }
+}
+
+/// Сначала просим Алису. Не вышло или она уже однажды промолчала — ставим уровень сами.
+fn android_level_or_direct(
+    pct: Option<i64>,
+    level: i64,
+    direct: &AtomicBool,
+    ask: impl FnMut(&str) -> Result<bool, String>,
+    set: impl FnOnce() -> Result<(), String>,
+) -> Result<(), String> {
+    if android_at_level(pct, level) { return Ok(()); }
+    if !direct.load(Ordering::Relaxed) && android_level(pct, level, ask).is_ok() { return Ok(()); }
+    set()?;
+    if !direct.swap(true, Ordering::Relaxed) {
+        log::info!("громкость: Алиса не подтвердила смену громкости, дальше ставлю сам");
+    }
+    Ok(())
+}
+
 fn android_worker(mut cur: Option<i64>) {
     let mut next = VOL.lock().unwrap().set.unwrap_or(0);
     loop {
-        let result = android_level(cur, next, |cmd| ask_and_watch(cmd, next));
+        let result = android_level_or_direct(cur, next, &ANDROID_DIRECT, |cmd| ask_and_watch(cmd, next), || android_set_direct(next));
         let mut v = VOL.lock().unwrap();
         if let Some(new) = v.set && new != next {
             next = new;
